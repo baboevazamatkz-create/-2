@@ -122,6 +122,16 @@ def examples():
     ]
 
 
+@lru_cache(maxsize=1)
+def parsed_examples():
+    # Only the bundled fixtures are shared. Each browser gets new project and
+    # document IDs, plus its own copy of fields, edits and review decisions.
+    return [
+        (name, blocks, blob, Reader().read(name.split(".")[-1], blob))
+        for name, blocks, blob in examples()
+    ]
+
+
 def demo():
     specs = [
         ("client", "organization", "Заказчик", "ТОО «Астана Девелопмент»"),
@@ -151,8 +161,7 @@ def demo():
         )
     )
     binaries = []
-    for i, (name, blocks, blob) in enumerate(examples()):
-        parsed = Reader().read(name.split(".")[-1], blob)
+    for i, (name, blocks, blob, parsed) in enumerate(parsed_examples()):
         doc, _ = add_document(p, name, blob, deepcopy(parsed), blocks)
         if i < 9:
             doc.update(status="confirmed", reviewer="Демо", checked=doc["added"])

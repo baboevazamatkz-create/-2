@@ -1,16 +1,14 @@
 """Small single-host workspace API. One isolated database namespace per browser."""
 
 import json
-import os
 import secrets
-import sqlite3
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, Request, Response, UploadFile
+from fastapi import FastAPI, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -19,43 +17,40 @@ from pydantic import Field
 from . import knowledge
 from . import orchestrator as tasks
 from . import projects as graph
+from .bridge import authorize_mcp, endpoint, mcp
 from .demo import demo
 from .documents import Placement, Review, add_document, attach, review
 from .extraction import KEYS, MAX_BYTES, extract, render_scan
+from .integrations import router as integrations
 from .projects import find, require
+from .storage import Owner, database, project
 from .word import word_export
 
 ROOT = Path(__file__).resolve().parents[1]
-DB = Path(os.environ.get("STROYSVOD_DB", ROOT / ".data" / "state.sqlite3"))
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@asynccontextmanager
+async def lifespan(application):
+    async with mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.include_router(integrations)
+app.mount("/mcp", endpoint)
 workers = BoundedSemaphore(2)
-
-
-@contextmanager
-def database():
-    DB.parent.mkdir(exist_ok=True)
-    con = sqlite3.connect(DB, timeout=15)
-    try:
-        with con:
-            yield con
-    finally:
-        con.close()
-
-
-with database() as db:
-    db.executescript("""
-        PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS owners(id TEXT PRIMARY KEY,role TEXT,active TEXT);
-        CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,owner TEXT,name TEXT,state TEXT);
-        CREATE INDEX IF NOT EXISTS project_owners ON projects(owner);
-        CREATE TABLE IF NOT EXISTS files(project TEXT,doc TEXT,data BLOB, PRIMARY KEY(project,doc));
-    """)
 
 
 @app.middleware("http")
 async def headers(request: Request, call_next):
+    if request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
+        blocked = authorize_mcp(request)
+        if blocked is not None:
+            return blocked
     if request.method not in ("GET", "HEAD"):
-        size = request.headers.get("content-length", "")
+        size = request.headers.get(
+            "content-length", "0" if request.method == "DELETE" else ""
+        )
         if not size.isdecimal() or int(size) > MAX_BYTES + 65536:
             return JSONResponse({"detail": "Слишком большой запрос"}, 413)
     response = await call_next(request)
@@ -66,7 +61,7 @@ async def headers(request: Request, call_next):
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'",
         }
     )
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith(("/api/", "/mcp")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -77,29 +72,6 @@ async def invalid(request, exc):
     return JSONResponse(
         {"detail": "Проверьте формат данных" + (f" ({path})" if path else "")}, 422
     )
-
-
-def identity(authorization: Annotated[str, Header()] = ""):
-    token = authorization.removeprefix("Bearer ")
-    owner = sha256(token.encode()).hexdigest()
-    with database() as con:
-        require(
-            con.execute("SELECT 1 FROM owners WHERE id=?", (owner,)).fetchone(),
-            "Откройте новую сессию",
-            401,
-        )
-    return owner
-
-
-Owner = Annotated[str, Depends(identity)]
-
-
-def project(con, owner, pid):
-    row = con.execute(
-        "SELECT state FROM projects WHERE id=? AND owner=?", (pid, owner)
-    ).fetchone()
-    require(row, "Проект не найден", 404)
-    return json.loads(row[0])
 
 
 def store(con, owner, p):
@@ -159,6 +131,11 @@ def snapshot(con, owner, p=None):
         roles=graph.ROLES,
         keys=list(KEYS),
         semantic=knowledge.semantic_enabled(),
+        connected=bool(
+            con.execute(
+                "SELECT 1 FROM connectors WHERE project=? LIMIT 1", (p["id"],)
+            ).fetchone()
+        ),
     )
 
 

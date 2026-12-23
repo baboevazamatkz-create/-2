@@ -122,6 +122,7 @@ export type State = {
   projects: Named[]
   role: string
   semantic: boolean
+  connected: boolean
   roles: string[]
   keys: string[]
   uploaded?: string
@@ -141,6 +142,7 @@ export type Layer = {
     | 'draft'
     | 'search'
     | 'link'
+    | 'integrations'
   id?: string
   kind?: Kind
   query?: string
@@ -159,6 +161,7 @@ export type Context = {
   save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<void>
   command: (query: string) => void
+  connected: (v: boolean) => void
 }
 export const AppContext = createContext<Context>(null!)
 export const useApp = () => useContext(AppContext)

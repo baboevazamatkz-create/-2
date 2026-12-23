@@ -4,6 +4,7 @@ import {
   ChevronsUpDown,
   CircleHelp,
   CloudCheck,
+  Plug,
   LoaderCircle,
   PanelLeft,
   Plus,
@@ -85,6 +86,10 @@ function Sidebar() {
           </>
         )}
       </nav>
+      <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
+        <Plug />
+        ИИ и MCP {state.connected && <i aria-label="Есть подключения" />}
+      </button>
       <button className="help" onClick={() => open({ type: 'help' })}>
         <CircleHelp />
         Помощь
@@ -167,7 +172,7 @@ function App({ initial }: { initial: State }) {
         ? 'act'
         : ''
     if (!type || /^(как|где|что|кто|како|найди|когда|сколько)/.test(s)) {
-      open({ type: 'search', query })
+      open({ type: state.connected ? 'integrations' : 'search', query })
       return
     }
     const saved = await save('/orders', { query, type })
@@ -187,7 +192,9 @@ function App({ initial }: { initial: State }) {
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   }, [])
-  const value = { state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy }
+  const connected = (v: boolean) =>
+    setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
+  const value = { connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>

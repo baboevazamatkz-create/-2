@@ -172,7 +172,9 @@ export function Composer() {
           } else open({ type: 'search' })
         }}
       >
-        <Sparkles className="magic" />
+        <button type="button" title="ИИ и MCP" onClick={() => open({ type: 'integrations', query: text })}>
+          <Sparkles className="magic" />
+        </button>
         <input
           value={text}
           maxLength={600}

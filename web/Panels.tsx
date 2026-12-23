@@ -28,6 +28,7 @@ import {
   type Result,
 } from './model'
 import { DocRow, Empty } from './Pages'
+import { Integrations } from './Integrations'
 import { Review, DraftView } from './Review'
 
 export function Modal({
@@ -571,6 +572,8 @@ export function Panels({ layer: l }: { layer: Layer }) {
   const { state, p, open, close, save } = useApp()
   const b = p.blocks.find((b) => b.id === l.id)
   switch (l.type) {
+    case 'integrations':
+      return <Integrations initial={l.query || ''} />
     case 'projects':
     case 'create':
       return <Projects create={l.type === 'create'} />
@@ -663,8 +666,9 @@ export function Panels({ layer: l }: { layer: Layer }) {
             <h3>Автоматические действия</h3>
             <p>
               Доступны письмо о приостановлении, акт монтажа опоры, спецификация из таблиц и поиск фрагментов
-              по вопросу. Тексты документов не отправляются внешней модели. Проверяйте черновики до
-              подписания.
+              по вопросу. Подключить свою модель или обмениваться заданиями с агентами можно в разделе «ИИ и
+              MCP». Для вопросов с документами сначала просмотрите выдержки и подтвердите отправку. Проверяйте
+              черновики до подписания.
             </p>
             <p>
               Тестовые проекты привязаны к хранилищу этого браузера. После очистки данных сайта доступ к ним
