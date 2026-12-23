@@ -1,0 +1,162 @@
+from copy import deepcopy
+from functools import lru_cache
+from io import BytesIO
+
+from docx import Document
+from openpyxl import Workbook
+
+from .documents import add_document
+from .extraction import Reader
+from .orchestrator import ACT, LETTER
+from .projects import Import, new_project
+
+
+def word(text):
+    doc = Document()
+    for l in text.splitlines():
+        doc.add_paragraph(l)
+    out = BytesIO()
+    doc.save(out)
+    return out.getvalue()
+
+
+def excel(title, rows):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = title
+    for row in rows:
+        sheet.append(row)
+    for col in "ABCDE":
+        sheet.column_dimensions[col].width = 26
+    out = BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+@lru_cache(maxsize=1)
+def examples():
+    return [
+        (
+            "Договор генподряда № 24.docx",
+            ["client", "company", "project"],
+            word("""ДОГОВОР ГЕНЕРАЛЬНОГО ПОДРЯДА
+Договор: 24-ГП
+Заказчик: ТОО «Астана Девелопмент»
+Генподрядчик: ТОО «Монолит Строй»
+Адресат: Директору А. А. Примерову
+Контакты: office@example.org
+Реквизиты: БИН 000000000000
+Уведомления направляются на адрес заказчика, указанный выше."""),
+        ),
+        (
+            "Карточка организации.docx",
+            ["company"],
+            word("""Генподрядчик: ТОО «Монолит Строй»
+Подписант: Директор И. И. Тестов
+Условные данные для проверки работы приложения."""),
+        ),
+        ("Шаблон письма.docx", ["knowledge"], word(LETTER)),
+        ("Форма акта монтажа.docx", ["knowledge", "pto"], word(ACT)),
+        (
+            "Паспорт объекта.docx",
+            ["project", "building", "client"],
+            word("""Объект: ЖК «Орбита», корпус А
+Застройщик: ТОО «Астана Девелопмент»
+Подрядчик: ТОО «Монолит Строй»
+Проектировщик: ТОО «Город Проект»
+Чертёж: КМ-12, лист 4"""),
+        ),
+        (
+            "Журнал работ.xlsx",
+            ["building", "pto"],
+            excel(
+                "Монтаж",
+                [
+                    ["Опора", "Дата работ", "Работы"],
+                    ["7", "12.05.2026", "Монтаж стальной опоры"],
+                ],
+            ),
+        ),
+        (
+            "Ведомость объёмов.xlsx",
+            ["pto", "building", "supplier"],
+            excel(
+                "Материалы",
+                [
+                    ["Наименование", "Ед. изм.", "Количество"],
+                    ["Опора стальная ОГК-7", "шт.", 4],
+                    ["Кабель ВВГнг 3×2,5", "м", 120],
+                    ["Анкер М16", "шт.", 16],
+                    ["Бетон В25", "м³", 2.5],
+                    ["Кабель ВВГнг 3×2,5", "м", 25],
+                ],
+            ),
+        ),
+        (
+            "Договор поставки.docx",
+            ["project", "supplier"],
+            word("""Поставщик: ТОО «СтальКомплект»
+Условия поставки согласуются по заявке."""),
+        ),
+        (
+            "Регламент документооборота.docx",
+            ["knowledge"],
+            word(
+                "Правило проекта. До передачи заказчику проверить реквизиты и контактное лицо."
+            ),
+        ),
+        (
+            "Уведомление по объекту.docx",
+            ["client", "building"],
+            word("""Основание: ожидание согласования новой схемы
+Период: с 14 мая до получения согласования"""),
+        ),
+        (
+            "Заявка на материалы.xlsx",
+            ["pto", "supplier"],
+            excel(
+                "Заявка",
+                [["Поставщик", "ТОО «СтальКомплект»"], ["Срок поставки", "15 мая"]],
+            ),
+        ),
+    ]
+
+
+def demo():
+    specs = [
+        ("client", "organization", "Заказчик", "ТОО «Астана Девелопмент»"),
+        ("company", "organization", "Генподрядчик", "ТОО «Монолит Строй»"),
+        ("supplier", "organization", "Поставщик", "ТОО «СтальКомплект»"),
+        ("knowledge", "knowledge", "", "База знаний"),
+        ("building", "object", "", "Корпус А"),
+        ("pto", "pto", "", "Отдел ПТО"),
+    ]
+    p = new_project(
+        Import.model_validate(
+            dict(
+                project=dict(id="project", name="ЖК «Орбита»", city="Астана"),
+                blocks=[
+                    dict(
+                        id=id,
+                        type=typ,
+                        kind=kind,
+                        name=name,
+                        pinned=i >= 3,
+                        x=-360 if i < 3 else 390,
+                        y=54 + (i % 3 - 1) * 174,
+                    )
+                    for i, (id, typ, kind, name) in enumerate(specs)
+                ],
+            )
+        )
+    )
+    binaries = []
+    for i, (name, blocks, blob) in enumerate(examples()):
+        parsed = Reader().read(name.split(".")[-1], blob)
+        doc, _ = add_document(p, name, blob, deepcopy(parsed), blocks)
+        if i < 9:
+            doc.update(status="confirmed", reviewer="Демо", checked=doc["added"])
+            for f in doc["facts"]:
+                f["state"] = "confirmed"
+        binaries.append((doc["id"], blob))
+    return p, binaries

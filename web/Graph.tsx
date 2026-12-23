@@ -1,0 +1,416 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  ReactFlow,
+  getViewportForBounds,
+  Background,
+  BackgroundVariant,
+  Handle,
+  Position,
+  ConnectionMode,
+  useNodesState,
+  useReactFlow,
+  ReactFlowProvider,
+  type Node,
+  type NodeProps,
+  useStore,
+} from '@xyflow/react'
+import {
+  ArrowUp,
+  ChevronDown,
+  Ellipsis,
+  FileText,
+  Hand,
+  LayoutGrid,
+  Network,
+  List,
+  Mail,
+  MapPin,
+  Maximize,
+  Minus,
+  MousePointer2,
+  Paperclip,
+  Plus,
+  ScrollText,
+  Sparkles,
+  Table2,
+} from 'lucide-react'
+import { type Block, count, describe, layout, useApp } from './model'
+
+type Card = Node<{ b: Block }, 'card'>
+const anchors = ['l', 'r']
+function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
+  const { p, open } = useApp(),
+    b = data.b
+  const [label, Icon, color] = describe(b)
+  const project = b.type === 'project'
+  const docs = project ? p.docs : p.docs.filter((d) => d.blocks.includes(b.id))
+  const pending = docs.filter((d) => d.status === 'review').length
+  const text =
+    b.type === 'organization'
+      ? b.name
+      : {
+          knowledge: 'Шаблоны и регламенты',
+          pto: 'Исполнительная документация',
+          object: 'Объект строительства',
+          section: 'Участок',
+          part: 'Подобъект',
+          supply: 'Закупки и поставки',
+          project: '',
+        }[b.type]
+  return (
+    <div
+      className={'card ' + (project ? 'project-card' : '')}
+      data-card={b.id}
+      role="button"
+      aria-label={b.name}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') open({ type: 'block', id: b.id })
+      }}
+    >
+      {anchors.flatMap((a) =>
+        (project ? [-1, 0, 1] : [0]).map((k) => (
+          <Handle
+            key={a + k}
+            id={a + k}
+            className={
+              p.links.some((l) => {
+                const other = p.blocks.find(
+                  (n) => n.id === (l.from === b.id ? l.to : l.to === b.id ? l.from : ''),
+                )
+                return other && (other.x > b.x ? 'r' : 'l') === a
+              })
+                ? 'linked'
+                : ''
+            }
+            type="source"
+            position={a === 'l' ? Position.Left : Position.Right}
+            style={{ top: 50 + k * 29 + '%' }}
+          />
+        )),
+      )}
+      <button
+        className="icon more nodrag"
+        title="Изменить блок"
+        onClick={(e) => {
+          e.stopPropagation()
+          open({ type: 'edit', id: b.id })
+        }}
+      >
+        <Ellipsis size={19} />
+      </button>
+      {project ? (
+        <>
+          <div className="art">
+            <span>Проект</span>
+          </div>
+          <div className="root-text">
+            <strong>{b.name}</strong>
+            <div className="info">
+              {b.kind && (
+                <>
+                  <MapPin />
+                  <span className="city">{b.kind}</span>
+                  <i />
+                </>
+              )}
+              <FileText />
+              {count(docs.length)}
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="card-heading">
+            <span className={'badge ' + color}>
+              <Icon />
+            </span>
+            <strong>{b.type === 'organization' ? label : b.name}</strong>
+          </div>
+          <div className="card-desc">{text}</div>
+          <div className="info">
+            <FileText />
+            {count(docs.length)}
+            {pending > 0 && (
+              <span title="Требуют проверки" className="small-pending">
+                <i />
+                {pending} на проверке
+              </span>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+const nodeTypes = { card: CardNode }
+export function Composer() {
+  const { open, command, busy } = useApp()
+  const [text, setText] = useState('')
+  return (
+    <div className="composer">
+      <div className="shortcuts">
+        <button onClick={() => command('Составить письмо о приостановлении работ')}>
+          <Mail />
+          Составить письмо
+        </button>
+        <button onClick={() => command('Подготовить акт монтажа опоры')}>
+          <ScrollText />
+          Подготовить акт
+        </button>
+        <button onClick={() => command('Собрать спецификацию')}>
+          <Table2 />
+          Собрать спецификацию
+        </button>
+      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (text.trim()) {
+            command(text.trim())
+            setText('')
+          } else open({ type: 'search' })
+        }}
+      >
+        <Sparkles className="magic" />
+        <input
+          value={text}
+          maxLength={600}
+          onChange={(e) => setText(e.target.value)}
+          aria-label="Поручение"
+          placeholder="Дайте поручение или задайте вопрос по проекту"
+        />
+        <button
+          type="button"
+          className="icon"
+          title="Прикрепить документ"
+          onClick={() => open({ type: 'upload' })}
+        >
+          <Paperclip size={19} />
+        </button>
+        <button className="icon send" disabled={busy} title="Выполнить">
+          <ArrowUp size={21} />
+        </button>
+      </form>
+    </div>
+  )
+}
+function Board() {
+  const { p, open, save, tell } = useApp()
+  const [hand, setHand] = useState(false)
+  const [nodes, setNodes, onChange] = useNodesState<Card>([])
+  const { zoomIn, zoomOut, setViewport, zoomTo } = useReactFlow()
+  const zoom = useStore((s) => s.transform[2])
+  const width = useStore((s) => s.width)
+  const height = useStore((s) => s.height)
+  function fit(duration = 280, blocks = p.blocks) {
+    const x = Math.min(...blocks.map((b) => b.x)),
+      y = Math.min(...blocks.map((b) => b.y))
+    const bounds = {
+      x,
+      y,
+      width: Math.max(...blocks.map((b) => b.x + (b.type === 'project' ? 272 : 242))) - x,
+      height: Math.max(...blocks.map((b) => b.y + (b.type === 'project' ? 234 : 126))) - y,
+    }
+    const top = 64
+    const bottom = width < 900 ? 169 : height < 740 ? 118 : 140
+    const viewport = getViewportForBounds(
+      bounds,
+      width,
+      Math.max(120, height - top - bottom),
+      0.16,
+      1.22,
+      0.09,
+    )
+    setViewport({ ...viewport, y: viewport.y + top }, { duration })
+  }
+  useEffect(() => {
+    setNodes(
+      p.blocks.map((b) => ({
+        id: b.id,
+        type: 'card',
+        position: { x: b.x, y: b.y },
+        data: { b },
+        width: b.type === 'project' ? 272 : 242,
+        height: b.type === 'project' ? 234 : 126,
+      })),
+    )
+  }, [p.blocks])
+  useEffect(() => {
+    if (width && height) requestAnimationFrame(() => fit(0))
+  }, [width, height, p.blocks.length])
+  const edges = useMemo(
+    () =>
+      p.links.flatMap((l, i) => {
+        const s = nodes.find((n) => n.id === l.from),
+          t = nodes.find((n) => n.id === l.to)
+        if (!s || !t) return []
+        function port(a: Card, b: Card) {
+          const pos = b.position.x > a.position.x ? 'r' : 'l'
+          const delta = b.position.y + b.height! / 2 - a.position.y - a.height! / 2
+          return pos + (a.data.b.type === 'project' && Math.abs(delta) > 60 ? Math.sign(delta) : 0)
+        }
+        return [
+          {
+            source: s.id,
+            target: t.id,
+            id: String(i),
+            sourceHandle: port(s, t),
+            targetHandle: port(t, s),
+            type: 'default',
+            interactionWidth: 18,
+          },
+        ]
+      }),
+    [nodes, p.links],
+  )
+  return (
+    <div className={'board ' + (hand ? 'grabbing' : '')}>
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        onNodesChange={onChange}
+        minZoom={0.16}
+        maxZoom={2}
+        attributionPosition="bottom-right"
+        nodesDraggable={!hand}
+        nodesConnectable={!hand}
+        elementsSelectable={false}
+        deleteKeyCode={null}
+        panOnDrag={hand ? true : [0, 1]}
+        zoomOnDoubleClick={false}
+        nodeClickDistance={4}
+        connectionMode={ConnectionMode.Loose}
+        onConnect={(c) => save('/links', [...p.links, { from: c.source, to: c.target, relation: 'связь' }])}
+        onEdgeClick={(_, e) => open({ type: 'link', id: e.id })}
+        onNodeClick={(_, n) => {
+          if (!hand) open({ type: 'block', id: n.id })
+        }}
+        onNodeDragStop={(_, n) =>
+          save('/positions', [{ id: n.id, ...n.position }]).then((r) => {
+            if (!r)
+              setNodes((ns) =>
+                ns.map((a) => (a.id === n.id ? { ...a, position: { x: n.data.b.x, y: n.data.b.y } } : a)),
+              )
+          })
+        }
+      >
+        <Background variant={BackgroundVariant.Dots} color="#c9d4e6" gap={20} size={1.15} />
+      </ReactFlow>
+      <div className="tools mode">
+        <button
+          className={!hand ? 'selected' : ''}
+          title="Выбор и перемещение блоков"
+          onClick={() => setHand(false)}
+        >
+          <MousePointer2 fill={!hand ? 'currentColor' : 'none'} />
+        </button>
+        <button className={hand ? 'selected' : ''} title="Перемещение холста" onClick={() => setHand(true)}>
+          <Hand />
+        </button>
+      </div>
+      <button
+        className="tools arrange"
+        title="Расположить блоки на схеме"
+        onClick={async () => {
+          const result = await save('/positions', layout(p.blocks))
+          if (result) {
+            fit(280, result.project.blocks)
+            tell('Блоки упорядочены')
+          }
+        }}
+      >
+        <LayoutGrid />
+        <span>Упорядочить</span>
+      </button>
+      <div className="tools zoom">
+        <button onClick={() => zoomOut({ duration: 180 })} title="Отдалить">
+          <Minus />
+        </button>
+        <button onClick={() => zoomTo(1, { duration: 180 })} title="Масштаб 100%">
+          {Math.round(zoom * 100)}%
+        </button>
+        <button onClick={() => zoomIn({ duration: 180 })} title="Приблизить">
+          <Plus />
+        </button>
+        <i />
+        <button onClick={() => fit()} title="Показать всё">
+          <Maximize />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function PhoneCards() {
+  const { p, open } = useApp()
+  return (
+    <div className="phone-cards">
+      {p.blocks.map((b) => {
+        const [label, Icon, color] = describe(b)
+        const docs = b.type === 'project' ? p.docs : p.docs.filter((d) => d.blocks.includes(b.id))
+        return (
+          <button key={b.id} onClick={() => open({ type: 'block', id: b.id })}>
+            {b.type === 'project' ? (
+              <img src="/building.svg" />
+            ) : (
+              <span className={'badge ' + color}>
+                <Icon />
+              </span>
+            )}
+            <div className="grow">
+              <b>{b.type === 'organization' ? label : b.name}</b>
+              <small>{b.type === 'organization' ? b.name : count(docs.length)}</small>
+            </div>
+            {docs.some((d) => d.status === 'review') && <i aria-label="Требует проверки" />}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+export function Canvas() {
+  const [phone, setPhone] = useState(() => matchMedia('(max-width: 700px)').matches)
+  const [list, setList] = useState(true)
+  const { open, p } = useApp()
+  useEffect(() => {
+    const media = matchMedia('(max-width: 700px)')
+    const resize = () => setPhone(media.matches)
+    media.addEventListener('change', resize)
+    return () => media.removeEventListener('change', resize)
+  }, [])
+  return (
+    <div className={'canvas ' + (phone ? 'phone' : '')}>
+      {phone && (
+        <div className="mobile-header">
+          <button className="switch" onClick={() => open({ type: 'projects' })}>
+            {p.blocks[0].name}
+            <ChevronDown size={16} />
+          </button>
+          <button className="btn" onClick={() => setList(!list)}>
+            {list ? (
+              <>
+                <Network />
+                Схема
+              </>
+            ) : (
+              <>
+                <List />
+                Список
+              </>
+            )}
+          </button>
+        </div>
+      )}
+      {phone && list ? (
+        <PhoneCards />
+      ) : (
+        <ReactFlowProvider>
+          <Board />
+        </ReactFlowProvider>
+      )}
+      <Composer />
+    </div>
+  )
+}

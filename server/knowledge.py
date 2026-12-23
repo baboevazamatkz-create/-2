@@ -1,0 +1,173 @@
+"""Hybrid retrieval over one authorised project. Never send data to an external API."""
+
+import math
+import os
+import re
+from collections import Counter, OrderedDict
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+from threading import Lock
+
+from .documents import confirmed
+
+MODEL = Path(__file__).resolve().parents[1] / ".data/e5"
+LOCK = Lock()
+CACHE = OrderedDict()
+PRIVATE_FIELDS = {"Контакты", "Подписант", "Адресат", "Реквизиты"}
+HIDDEN = re.compile(
+    r"\S+@\S+|(?<!\w)(?:\+?\d[\d \-()]*){8,}(?!\w)|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё]+|\b[А-ЯЁ][а-яё]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\."
+)
+
+
+def mask(text):
+    """Partial masking of common contact fields. Original remains visible to its owner."""
+    return HIDDEN.sub("[данные]", text)
+
+
+def terms(text):
+    return Counter(
+        w[i : i + 3]
+        for w in re.findall(r"[\w-]{3,}", text.lower())
+        for i in range(len(w) - 2)
+    )
+
+
+def fragments(p):
+    for d in confirmed(p):
+        seen = set()
+        for f in d["facts"]:
+            seen.add(f["ref"])
+            if f["state"] == "confirmed":
+                text = f["key"] + ": " + f["value"]
+                clean = f["key"] if f["key"] in PRIVATE_FIELDS else mask(text)
+                yield d, f["ref"], text, clean
+        for line in d["lines"]:
+            text = line["text"]
+            if line["ref"] not in seen and "{{" not in text:
+                for offset in range(0, len(text), 500):
+                    excerpt = text[offset : offset + 560]
+                    yield d, line["ref"], excerpt, mask(excerpt)
+
+
+def semantic_enabled():
+    return (MODEL / "model_quantized.onnx").is_file() and (
+        MODEL / "tokenizer.json"
+    ).is_file()
+
+
+@lru_cache(maxsize=1)
+def model():
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+
+    ort.disable_telemetry_events()
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 2
+    opts.inter_op_num_threads = 1
+    session = ort.InferenceSession(
+        str(MODEL / "model_quantized.onnx"), opts, providers=["CPUExecutionProvider"]
+    )
+    tokenizer = Tokenizer.from_file(str(MODEL / "tokenizer.json"))
+    tokenizer.enable_truncation(max_length=192)
+    tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
+    return session, tokenizer
+
+
+def encode(texts):
+    import numpy as np
+
+    session, tokenizer = model()
+    parts = tokenizer.encode_batch(texts)
+    ids = np.asarray([p.ids for p in parts], dtype=np.int64)
+    attention = np.asarray([p.attention_mask for p in parts], dtype=np.int64)
+    output = session.run(
+        None,
+        {
+            "input_ids": ids,
+            "attention_mask": attention,
+            "token_type_ids": np.zeros_like(ids),
+        },
+    )[0]
+    pooled = (output * attention[:, :, None]).sum(axis=1).astype(np.float32)
+    return pooled / np.maximum(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-8)
+
+
+def neural_scores(pid, query, passages):
+    # Cache only vectors and opaque, project-scoped keys. Reusing unchanged
+    # text is safe because the current review decisions supply the candidates.
+    keys = [(pid, sha256(s.encode()).digest()) for s in passages]
+    with LOCK:
+        missing = {k: s for k, s in zip(keys, passages) if k not in CACHE}
+        unique = list(missing)
+        for start in range(0, len(unique), 16):
+            batch = unique[start : start + 16]
+            vectors = encode(["passage: " + missing[k] for k in batch])
+            for k, v in zip(batch, vectors):
+                CACHE[k] = v
+        q = encode(["query: " + mask(query)])[0]
+        scores = [float(q @ CACHE[k]) for k in keys]
+        while len(CACHE) > 16000:
+            CACHE.popitem(last=False)
+        return scores
+
+
+def retrieve(p, q):
+    if not q.strip():
+        return []
+    query = terms(mask(q))
+    aliases = {
+        "подпис": "Подписант",
+        "номер договор": "Договор",
+        "дата": "Дата работ",
+        "когда": "Дата работ",
+        "контакт": "Контакты",
+        "телефон": "Контакты",
+        "реквизит": "Реквизиты",
+        "получател": "Адресат",
+    }
+    focus = {v for k, v in aliases.items() if k in q.casefold()}
+    candidates = []
+    for d, loc, text, clean in fragments(p):
+        tokens = terms(clean)
+        common = tokens.keys() & query.keys()
+        lexical = sum(tokens[k] * query[k] for k in common) / math.sqrt(
+            max(
+                1,
+                sum(n * n for n in tokens.values())
+                * sum(n * n for n in query.values()),
+            )
+        )
+        if len(q.strip()) < 3 and q.lower() in text.lower():
+            lexical = 1
+        candidates.append(
+            (
+                lexical,
+                clean,
+                dict(
+                    doc=d["id"],
+                    name=d["name"],
+                    version=d["version"],
+                    ref=loc,
+                    text=text,
+                ),
+            )
+        )
+    # Bound CPU cost on very large schedules. Rerank the strongest lexical candidates.
+    candidates.sort(key=lambda row: -row[0])
+    candidates = candidates[:192]
+    if not candidates:
+        return []
+    use_model = semantic_enabled()
+    scores = (
+        neural_scores(p["id"], q, [row[1] for row in candidates])
+        if use_model
+        else [0] * len(candidates)
+    )
+    result = []
+    for (lexical, _, source), semantic in zip(candidates, scores):
+        bonus = 0.45 if source["text"].partition(":")[0] in focus else 0
+        if lexical >= 0.16 or semantic >= 0.845 or bonus:
+            result.append((lexical + 4 * semantic + bonus, source))
+    return [v for _, v in sorted(result, key=lambda x: -x[0])[:8]]

@@ -1,0 +1,677 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Check,
+  Download,
+  FileJson,
+  FolderOpen,
+  FolderPlus,
+  Link2,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react'
+import {
+  blockTypes,
+  describe,
+  download,
+  orgs,
+  request,
+  useApp,
+  type Block,
+  type Kind,
+  type Layer,
+  type Result,
+} from './model'
+import { DocRow, Empty } from './Pages'
+import { Review, DraftView } from './Review'
+
+export function Modal({
+  title,
+  children,
+  wide = false,
+}: {
+  title: string
+  children: ReactNode
+  wide?: boolean
+}) {
+  const { close } = useApp()
+  const dialog = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const last = document.activeElement as HTMLElement
+    const first = dialog.current?.querySelector<HTMLElement>('[data-focus]')
+    ;(first || dialog.current)?.focus()
+    return () => last?.focus()
+  }, [])
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      tabIndex={-1}
+      ref={dialog}
+      className={'modal ' + (wide ? 'wide' : '')}
+      onKeyDown={(e) => {
+        if (e.key !== 'Tab') return
+        const items = dialog.current!.querySelectorAll<HTMLElement>(
+          'button:not(:disabled),input:not([hidden]):not(:disabled),select,textarea',
+        )
+        const first = items[0],
+          last = items[items.length - 1]
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault()
+          last.focus()
+        }
+        if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault()
+          first.focus()
+        }
+      }}
+    >
+      <div className="modal-head">
+        <h2>{title}</h2>
+        <button className="icon" onClick={close} title="Закрыть">
+          <X />
+        </button>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function Projects({ create }: { create: boolean }) {
+  const { p, state, save, open, go, busy, tell } = useApp()
+  const [name, setName] = useState(''),
+    [city, setCity] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const submit = async (path: string, data?: unknown) => {
+    if (await save('@' + path, data)) go('canvas')
+  }
+  const load = async (f: File) => {
+    if (f.size > 500000) return tell('Размер проекта превышает 500 КБ')
+    try {
+      await submit('/projects', JSON.parse(await f.text()))
+    } catch {
+      tell('Проверьте формат JSON')
+    }
+  }
+  function exportMap() {
+    const [root, ...blocks] = p.blocks
+    const spec = { project: { id: root.id, name: root.name, city: root.kind }, blocks, links: p.links }
+    download(new Blob([JSON.stringify(spec, null, 2)], { type: 'application/json' }), root.name + '.json')
+  }
+  if (create)
+    return (
+      <Modal title="Новый проект">
+        <form
+          className="pad stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            submit('/projects', { project: { name, city } })
+          }}
+        >
+          <label>
+            Название проекта
+            <input
+              required
+              data-focus
+              value={name}
+              maxLength={100}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Например, ЖК «Рассвет»"
+            />
+          </label>
+          <label>
+            Город
+            <input
+              value={city}
+              maxLength={80}
+              onChange={(e) => setCity(e.target.value)}
+              placeholder="Город строительства"
+            />
+          </label>
+          <button className="btn primary" disabled={busy || !name.trim()}>
+            Создать проект
+          </button>
+        </form>
+      </Modal>
+    )
+  return (
+    <Modal title="Мои проекты">
+      <div className="pad stack">
+        <div className="options">
+          {state.projects.map((item, i) => (
+            <button
+              key={item.id}
+              className={item.id === p.id ? 'chosen' : ''}
+              onClick={() => submit('/p/' + item.id + '/activate')}
+            >
+              <img src="/building.svg" />
+              {item.name}
+              {state.projects.filter((s) => s.name === item.name).length > 1 && (
+                <small>№ {state.projects.length - i}</small>
+              )}
+              {item.id === p.id && <Check />}
+            </button>
+          ))}
+        </div>
+        <button className="btn primary" onClick={() => open({ type: 'create' })}>
+          <Plus />
+          Новый проект
+        </button>
+        <button className="btn" onClick={() => input.current?.click()}>
+          <FileJson />
+          Загрузить проект из JSON
+        </button>
+        <input
+          ref={input}
+          type="file"
+          hidden
+          accept=".json"
+          onChange={(e) => {
+            if (e.target.files?.[0]) load(e.target.files[0])
+            e.target.value = ''
+          }}
+        />
+        <button className="btn" onClick={exportMap}>
+          <Download />
+          Скачать схему без документов
+        </button>
+        <button className="btn" disabled={busy} onClick={() => submit('/example')}>
+          <FolderPlus />
+          Создать копию учебного проекта
+        </button>
+        <p>
+          Файл JSON содержит блоки и связи. Документы добавляются отдельно. Все проекты доступны в этом
+          браузере.
+        </p>
+      </div>
+    </Modal>
+  )
+}
+
+function Edit({ b, kind }: { b?: Block; kind?: Kind }) {
+  const { p, save, go, close, tell, busy } = useApp()
+  const type = b?.type || kind!
+  const [name, setName] = useState(
+    b?.name || (['knowledge', 'supply', 'pto'].includes(type) ? blockTypes[type][0] : ''),
+  )
+  const [extra, setExtra] = useState(b?.kind || (type === 'organization' ? 'Заказчик' : ''))
+  const [pin, setPin] = useState(b?.pinned || false)
+  const [remove, setRemove] = useState(false)
+  async function commit() {
+    const id = b?.id || crypto.randomUUID()
+    const root = p.blocks[0]
+    let y = root.y - 120
+    const x = root.x + 390
+    while (p.blocks.some((n) => Math.abs(n.x - x) < 270 && Math.abs(n.y - y) < 155)) y += 174
+    const data = { id, type, kind: extra, name, x: b?.x ?? x, y: b?.y ?? y, pinned: pin }
+    if (await save('/blocks', data)) {
+      if (!b) go('canvas')
+      else close()
+      tell(b ? 'Блок обновлён' : 'Блок добавлен')
+    }
+  }
+  return (
+    <Modal title={b ? 'Изменить блок' : blockTypes[type][0]}>
+      <form
+        className="pad stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          commit()
+        }}
+      >
+        {type === 'organization' && (
+          <label>
+            Роль организации
+            <select value={extra} onChange={(e) => setExtra(e.target.value)}>
+              {['', ...Object.keys(orgs)].map((k) => (
+                <option key={k} value={k}>
+                  {k || 'Другая организация'}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label>
+          Название
+          <input
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Укажите название"
+            data-focus
+            maxLength={100}
+          />
+        </label>
+        {type === 'project' && (
+          <label>
+            Город
+            <input value={extra} onChange={(e) => setExtra(e.target.value)} maxLength={80} />
+          </label>
+        )}
+        <label className="tick">
+          <input type="checkbox" checked={pin} onChange={() => setPin(!pin)} />В быстром доступе
+        </label>
+        <button disabled={!name.trim() || busy} className="btn primary">
+          {b ? 'Сохранить' : 'Добавить на схему'}
+        </button>
+        {b && type !== 'project' && (
+          <button
+            className="btn danger"
+            type="button"
+            onClick={async () => {
+              if (!remove) return setRemove(true)
+              if (await save('/blocks/' + b.id, undefined, 'DELETE')) go('canvas')
+            }}
+          >
+            <Trash2 />
+            {remove ? 'Подтвердить удаление' : 'Удалить блок'}
+          </button>
+        )}
+      </form>
+    </Modal>
+  )
+}
+function BlockView({ b }: { b: Block }) {
+  const { p, open, save } = useApp()
+  const [title, Icon, color] = describe(b)
+  const docs = b.type === 'project' ? p.docs : p.docs.filter((d) => d.blocks.includes(b.id))
+  const related = p.links.filter((l) => [l.from, l.to].includes(b.id))
+  return (
+    <Modal title={b.name}>
+      <div className="pad stack">
+        <div className="row">
+          <span className={'badge ' + color}>
+            <Icon />
+          </span>
+          <b className="grow">{title}</b>
+          <button
+            className="icon"
+            title="Быстрый доступ"
+            onClick={() => save('/blocks', { ...b, pinned: !b.pinned })}
+          >
+            {b.pinned ? <PinOff /> : <Pin />}
+          </button>
+          <button className="btn" onClick={() => open({ type: 'edit', id: b.id })}>
+            <Pencil />
+            Изменить
+          </button>
+        </div>
+        {related.length > 0 && (
+          <div className="tags">
+            {related.map((l) => (
+              <button
+                className="chip"
+                key={l.from + '-' + l.to}
+                onClick={() => open({ type: 'link', id: String(p.links.indexOf(l)) })}
+              >
+                <Link2 />
+                {p.blocks.find((n) => n.id === (l.from === b.id ? l.to : l.from))?.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="row">
+          <h3>Документы · {docs.length}</h3>
+          <button className="btn primary" onClick={() => open({ type: 'upload', id: b.id })}>
+            <Upload />
+            Загрузить
+          </button>
+        </div>
+        <div className="surface">
+          {docs.length ? (
+            docs.map((d) => <DocRow key={d.id} d={d} />)
+          ) : (
+            <Empty text="В блоке пока нет документов" />
+          )}
+        </div>
+      </div>
+    </Modal>
+  )
+}
+function UploadFiles({ id }: { id?: string }) {
+  const { p, save, open, go, close, tell } = useApp()
+  const [block, setBlock] = useState(id || '')
+  const [pending, setPending] = useState('')
+  const [log, setLog] = useState<string[]>([])
+  const input = useRef<HTMLInputElement>(null),
+    folder = useRef<HTMLInputElement>(null)
+  async function upload(files: FileList | null) {
+    if (!files?.length || pending) return
+    const list = Array.from(files)
+    if (list.length > 100) return tell('Выберите до 100 файлов')
+    const ids: string[] = []
+    setLog([])
+    for (const f of list) {
+      setPending(list.indexOf(f) + 1 + ' / ' + list.length + ' · ' + f.name)
+      const data = new FormData()
+      data.set('file', f)
+      const result =
+        f.size <= 12582912 ? await save('/upload?block=' + encodeURIComponent(block), data) : null
+      const status = result?.duplicate
+        ? 'Уже загружен'
+        : result
+          ? 'Обработан'
+          : f.size > 12582912
+            ? 'Больше 12 МБ'
+            : 'Ошибка обработки'
+      setLog((old) => [...old, status + ' · ' + f.name])
+      if (result?.uploaded) ids.push(result.uploaded)
+    }
+    setPending('')
+    if (list.length === 1 && ids.length) {
+      close()
+      open({ type: 'document', id: ids[0] })
+    } else if (ids.length) tell('Обработано файлов: ' + ids.length + ' из ' + list.length)
+  }
+  return (
+    <Modal title="Загрузить документы">
+      <div className="pad stack">
+        <label>
+          Куда добавить
+          <select disabled={!!pending} value={block} onChange={(e) => setBlock(e.target.value)}>
+            <option value="">Определить блоки автоматически</option>
+            {p.blocks.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          disabled={!!pending}
+          className="dropzone"
+          onClick={() => input.current?.click()}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault()
+            upload(e.dataTransfer.files)
+          }}
+        >
+          <Upload />
+          <b>{pending ? 'Чтение данных…' : 'Выберите файлы или перетащите сюда'}</b>
+          <small>{pending || 'PDF, DOCX, XLSX, CSV, TXT, PNG, JPG · до 12 МБ каждый'}</small>
+        </button>
+        <input
+          hidden
+          multiple
+          ref={input}
+          type="file"
+          accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"
+          onChange={(e) => {
+            upload(e.target.files)
+            e.target.value = ''
+          }}
+        />
+        <input
+          hidden
+          multiple
+          ref={folder}
+          type="file"
+          {...{ webkitdirectory: '' }}
+          onChange={(e) => {
+            upload(e.target.files)
+            e.target.value = ''
+          }}
+        />
+        <button className="btn" disabled={!!pending} onClick={() => folder.current?.click()}>
+          <FolderOpen />
+          Загрузить папку
+        </button>
+        {!pending && (
+          <button className="source" onClick={() => open({ type: 'projects' })}>
+            <FileJson size={16} /> Импорт схемы проекта из JSON
+          </button>
+        )}
+        <p>
+          Используйте тестовые данные. Распознавание выполняется на сервере приложения. В черновики попадут
+          только подтверждённые значения.
+        </p>
+        {log.length > 0 && (
+          <>
+            <div className="log">
+              {log.map((s, i) => (
+                <div key={i}>{s}</div>
+              ))}
+            </div>
+            {!pending && (
+              <button className="btn primary" onClick={() => go('review')}>
+                Перейти к проверке
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+function SearchPanel({ query }: { query: string }) {
+  const { p, base, open, tell, state } = useApp()
+  const [q, setQ] = useState(query)
+  const [loading, setLoading] = useState(false)
+  const [results, setResults] = useState<Result[]>([])
+  const s = q.trim().toLowerCase()
+  useEffect(() => {
+    let valid = true
+    setResults([])
+    setLoading(s.length >= 3)
+    const timer = setTimeout(async () => {
+      if (s.length < 3) return
+      try {
+        const found = await request(base + '/search?q=' + encodeURIComponent(s))
+        if (valid) setResults(found)
+      } catch (e) {
+        tell((e as Error).message)
+      } finally {
+        if (valid) setLoading(false)
+      }
+    }, 250)
+    return () => {
+      valid = false
+      clearTimeout(timer)
+    }
+  }, [s])
+  const blocks = p.blocks.filter((b) => (b.name + ' ' + describe(b)[0]).toLowerCase().includes(s))
+  const docs = p.docs.filter((d) => d.name.toLowerCase().includes(s))
+  return (
+    <Modal title="Поиск по проекту">
+      <div className="pad stack">
+        <label className="filter">
+          <Search />
+          <input
+            data-focus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Блок, документ или вопрос по проекту"
+          />
+        </label>
+        {loading && <p>Ищу в проверенных источниках…</p>}
+        {results.length > 0 && (
+          <>
+            <h3>{state.semantic ? 'Смысловой поиск' : 'Поиск по тексту'} · проверенные источники</h3>
+            {results.map((r, i) => (
+              <button
+                key={i}
+                className="result"
+                onClick={() => open({ type: 'document', id: r.doc, ref: r.ref })}
+              >
+                {r.text}
+                <small>
+                  {r.name} · {r.ref}
+                </small>
+              </button>
+            ))}
+          </>
+        )}
+        {!loading && !docs.length && !blocks.length && !results.length && (
+          <Empty text="Совпадений пока нет" />
+        )}
+        {blocks.length > 0 && (
+          <div className="options">
+            {blocks.map((b) => {
+              const [, Icon, color] = describe(b)
+              return (
+                <button key={b.id} onClick={() => open({ type: 'block', id: b.id })}>
+                  <Icon className={color} />
+                  {b.name}
+                </button>
+              )
+            })}
+          </div>
+        )}
+        {docs.length > 0 && (
+          <div className="surface">
+            {docs.map((d) => (
+              <DocRow key={d.id} d={d} />
+            ))}
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}
+function LinkEdit({ index }: { index: number }) {
+  const { p, save, close } = useApp()
+  const link = p.links[index]
+  const [relation, set] = useState(link?.relation || '')
+  if (!link) return null
+  const commit = async (remove: boolean) => {
+    const next = [...p.links]
+    if (remove) next.splice(index, 1)
+    else next[index] = { ...link, relation }
+    if (await save('/links', next)) close()
+  }
+  return (
+    <Modal title="Связь блоков">
+      <div className="pad stack">
+        <b>
+          {p.blocks.find((b) => b.id === link.from)?.name} — {p.blocks.find((b) => b.id === link.to)?.name}
+        </b>
+        <label>
+          Назначение связи
+          <input data-focus maxLength={60} value={relation} onChange={(e) => set(e.target.value)} />
+        </label>
+        <button className="btn primary" onClick={() => commit(false)}>
+          Сохранить
+        </button>
+        <button className="btn danger" onClick={() => commit(true)}>
+          Убрать связь
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+export function Panels({ layer: l }: { layer: Layer }) {
+  const { state, p, open, close, save } = useApp()
+  const b = p.blocks.find((b) => b.id === l.id)
+  switch (l.type) {
+    case 'projects':
+    case 'create':
+      return <Projects create={l.type === 'create'} />
+    case 'roles':
+      return (
+        <Modal title="Выберите роль">
+          <div className="pad stack">
+            <p>
+              В учебном проекте роли используются для отметки проверяющего. Все роли работают с данными вашей
+              сессии.
+            </p>
+            <div className="options">
+              {state.roles.map((k) => (
+                <button
+                  className={state.role === k ? 'chosen' : ''}
+                  key={k}
+                  onClick={async () => {
+                    if (await save('@/role/' + encodeURIComponent(k))) close()
+                  }}
+                >
+                  {k}
+                  {state.role === k && <Check />}
+                </button>
+              ))}
+            </div>
+          </div>
+        </Modal>
+      )
+    case 'add':
+      return (
+        <Modal title="Добавить блок">
+          <div className="pad stack">
+            <div className="grid">
+              {(Object.keys(blockTypes) as Kind[]).map((k) => {
+                const [label, Icon, color] = blockTypes[k]
+                return (
+                  <button
+                    key={k}
+                    onClick={() => open(k === 'project' ? { type: 'create' } : { type: 'edit', kind: k })}
+                  >
+                    <span className={'badge ' + color}>
+                      <Icon />
+                    </span>
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+            <p>
+              Новый блок свяжется с проектом автоматически. Выбор «Проект» создаст отдельное рабочее
+              пространство.
+            </p>
+          </div>
+        </Modal>
+      )
+    case 'block':
+      return b ? <BlockView b={b} /> : null
+    case 'edit':
+      return <Edit b={b} kind={l.kind} />
+    case 'document':
+      return <Review id={l.id!} focus={l.ref} />
+    case 'draft':
+      return <DraftView id={l.id!} />
+    case 'link':
+      return <LinkEdit index={Number(l.id)} />
+    case 'upload':
+      return <UploadFiles id={l.id} />
+    case 'search':
+      return <SearchPanel query={l.query || ''} />
+    case 'help':
+      return (
+        <Modal title="Как работать в СтройСводе">
+          <div className="pad stack guide">
+            <h3>Начните со схемы</h3>
+            <p>
+              Перемещайте блоки мышью. Прокрутка меняет масштаб, зажатое колёсико двигает холст. Протяните
+              линию между точками двух блоков, чтобы связать их. Нажмите на связь для редактирования.
+            </p>
+            <h3>Проверьте учебный проект</h3>
+            <p>
+              Откройте «Проверка» и подтвердите уведомление по объекту. Затем выберите «Составить письмо».
+              Реквизиты и основание подтянутся автоматически.
+            </p>
+            <h3>Загрузите свои тестовые данные</h3>
+            <p>
+              Нажмите на название проекта, создайте новый или импортируйте JSON. Для извлечения реквизитов
+              используйте строки вида «Заказчик: ТОО Пример». В бланках обозначайте поля двойными фигурными
+              скобками, например {'{{Заказчик}}'}. Примеры доступны в базе знаний.
+            </p>
+            <h3>Автоматические действия</h3>
+            <p>
+              Доступны письмо о приостановлении, акт монтажа опоры, спецификация из таблиц и поиск фрагментов
+              по вопросу. Тексты документов не отправляются внешней модели. Проверяйте черновики до
+              подписания.
+            </p>
+            <p>
+              Тестовые проекты привязаны к хранилищу этого браузера. После очистки данных сайта доступ к ним
+              будет потерян.
+            </p>
+          </div>
+        </Modal>
+      )
+  }
+}

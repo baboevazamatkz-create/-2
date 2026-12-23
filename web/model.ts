@@ -1,0 +1,223 @@
+import { createContext, useContext } from 'react'
+import {
+  BookOpen,
+  Building2,
+  Boxes,
+  DraftingCompass,
+  Factory,
+  FileCheck2,
+  Files,
+  HardHat,
+  Layers,
+  Map,
+  Network,
+  SquareStack,
+  Truck,
+  Warehouse,
+  ClipboardList,
+  LandPlot,
+  UsersRound,
+  type LucideIcon,
+} from 'lucide-react'
+
+export const blockTypes = {
+  project: ['Проект', Layers, 'blue'],
+  knowledge: ['База знаний', BookOpen, 'purple'],
+  organization: ['Организация', UsersRound, 'blue'],
+  object: ['Объект', Building2, 'teal'],
+  section: ['Участок', LandPlot, 'green'],
+  part: ['Подобъект', Boxes, 'sky'],
+  pto: ['Отдел ПТО', DraftingCompass, 'rose'],
+  supply: ['Отдел снабжения', Warehouse, 'orange'],
+} satisfies Record<string, [string, LucideIcon, string]>
+export type Kind = keyof typeof blockTypes
+export type Point = { id: string; x: number; y: number }
+export type Block = Point & { type: Kind; kind: string; name: string; pinned: boolean }
+export type Link = { from: string; to: string; relation: string }
+export const orgs: Record<string, [string, LucideIcon, string]> = {
+  Заказчик: ['Заказчик', Building2, 'blue'],
+  Генподрядчик: ['Генподрядчик', HardHat, 'orange'],
+  Субподрядчик: ['Субподрядчик', Factory, 'teal'],
+  Поставщик: ['Поставщик', Truck, 'cyan'],
+  Подрядчик: ['Подрядчик', HardHat, 'orange'],
+  Застройщик: ['Застройщик', Building2, 'blue'],
+  Проектировщик: ['Проектировщик', Map, 'purple'],
+  Технадзор: ['Технадзор', FileCheck2, 'green'],
+}
+export function describe(b: Block) {
+  return b.type === 'organization' && Object.hasOwn(orgs, b.kind) ? orgs[b.kind] : blockTypes[b.type]
+}
+export const nav = {
+  canvas: ['Схема проекта', Network],
+  docs: ['Документы', Files],
+  review: ['Проверка', FileCheck2],
+  orders: ['Поручения', ClipboardList],
+  spec: ['Спецификация', SquareStack],
+} satisfies Record<string, [string, LucideIcon]>
+export type Page = keyof typeof nav
+export type Doc = {
+  id: string
+  name: string
+  status: 'confirmed' | 'review' | 'rejected'
+  size: number
+  ocr: boolean
+  added: string
+  version: number
+  revision: string
+  blocks: string[]
+  warnings: string[]
+  reviewer?: string
+}
+export type Fact = {
+  key: string
+  value: string
+  state: 'pending' | 'confirmed' | 'rejected'
+  ref: string
+  raw: string
+}
+type Item = { name: string; qty: string; unit: string }
+export type Detail = Doc & {
+  uncertain?: string[]
+  lines: { ref: string; text: string }[]
+  facts: Fact[]
+  items: (Item & { ref: string })[]
+}
+export type Source = { doc: string; name: string; ref: string; version: number }
+export type Result = Source & { text: string }
+type Value = Source & { id: string; value: string }
+export type Order = {
+  type: 'letter' | 'act'
+  query: string
+  template: string
+  record: string
+  block: string
+  selections: Record<string, string>
+}
+type Named = { id: string; name: string }
+export type Draft = Order & {
+  pending?: (Named & { keys: string[] })[]
+  id: string
+  body: string
+  created: string
+  title: string
+  templates: Named[]
+  activeRecord: string
+  activeBlock: string
+  activeTemplate: string
+  records: { id: string; label: string }[]
+  fields: Record<string, Value | null>
+  values: Record<string, Value[]>
+}
+export type Project = {
+  id: string
+  version: number
+  blocks: Block[]
+  links: Link[]
+  docs: Doc[]
+  drafts: Draft[]
+  spec: (Item & { sources: (Source & { qty: string })[] })[]
+}
+export type State = {
+  project: Project
+  projects: Named[]
+  role: string
+  semantic: boolean
+  roles: string[]
+  keys: string[]
+  uploaded?: string
+  duplicate?: boolean
+}
+export type Layer = {
+  type:
+    | 'projects'
+    | 'create'
+    | 'help'
+    | 'roles'
+    | 'add'
+    | 'upload'
+    | 'block'
+    | 'edit'
+    | 'document'
+    | 'draft'
+    | 'search'
+    | 'link'
+  id?: string
+  kind?: Kind
+  query?: string
+  ref?: string
+}
+export type Context = {
+  state: State
+  p: Project
+  base: string
+  page: Page
+  go: (page: Page) => void
+  open: (l: Layer) => void
+  close: () => void
+  tell: (text: string) => void
+  busy: boolean
+  save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
+  file: (path: string, name: string) => Promise<void>
+  command: (query: string) => void
+}
+export const AppContext = createContext<Context>(null!)
+export const useApp = () => useContext(AppContext)
+export const fmt = (s: string) =>
+  new Date(s).toLocaleDateString('ru', { day: 'numeric', month: 'short', year: 'numeric' })
+export function count(n: number) {
+  return (
+    n +
+    ' ' +
+    (n % 100 >= 11 && n % 100 <= 14
+      ? 'документов'
+      : n % 10 === 1
+        ? 'документ'
+        : n % 10 > 1 && n % 10 < 5
+          ? 'документа'
+          : 'документов')
+  )
+}
+export function layout(blocks: Block[]): Point[] {
+  const n = Math.ceil((blocks.length - 1) / 2)
+  return blocks.map(({ id }, i) =>
+    i === 0
+      ? { id, x: 0, y: 0 }
+      : {
+          id,
+          x: i <= n ? -360 : 390,
+          y: 54 + 174 * (((i - 1) % n) - ((i <= n ? n : blocks.length - 1 - n) - 1) / 2),
+        },
+  )
+}
+
+const auth = 'stroysvod.session'
+export async function request(path: string, method = 'GET', data?: unknown, binary = false) {
+  const token = localStorage.getItem(auth)
+  const headers: Record<string, string> = {}
+  if (token) headers.Authorization = 'Bearer ' + token
+  if (data && !(data instanceof FormData)) headers['Content-Type'] = 'application/json'
+  const res = await fetch('/api' + path, {
+    method,
+    headers,
+    body: data instanceof FormData ? data : JSON.stringify(data),
+  })
+  if (!res.ok) {
+    if (res.status === 401) localStorage.removeItem(auth)
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.detail || 'Не удалось выполнить запрос')
+  }
+  return binary ? res.blob() : res.json()
+}
+export async function start(): Promise<State> {
+  if (localStorage.getItem(auth)) return request('/workspace')
+  const { token, ...state } = await request('/session', 'POST')
+  localStorage.setItem(auth, token)
+  return state
+}
+export function download(blob: Blob, name: string) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+}

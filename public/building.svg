@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 270" fill="none">
+<defs>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#b8d9ff"/><stop offset="1" stop-color="#edf6ff"/></linearGradient>
+ <linearGradient id="glass" x2=".9" y2="1"><stop stop-color="#285683"/><stop offset="1" stop-color="#78b4ea"/></linearGradient>
+ <linearGradient id="wall"><stop stop-color="#abc8e6"/><stop offset="1" stop-color="#d3e4f6"/></linearGradient>
+ <pattern id="win" patternUnits="userSpaceOnUse" width="34" height="27">
+   <rect width="34" height="27" fill="#f7faff"/><rect x="4" y="3" width="23" height="20" fill="url(#glass)"/><path d="M5 4h21M5 4v18" stroke="#244974" stroke-width="2"/><path d="M13 3v20" stroke="#c9e6ff" stroke-width="2"/>
+ </pattern>
+ <pattern id="side" patternUnits="userSpaceOnUse" width="29" height="27">
+  <rect width="29" height="27" fill="url(#wall)"/><rect x="4" y="3" width="17" height="20" fill="#336395"/><path stroke="#739fd0" stroke-width="2" d="M10 3v20M0 25h29"/>
+ </pattern>
+ <pattern id="band" patternUnits="userSpaceOnUse" width="50" height="27">
+  <rect width="50" height="27" fill="url(#glass)"/><path stroke="#224678" stroke-width="2" d="M1 0v27M17 0v27M33 0v27"/><path d="M0 23h50" stroke="#e9f6ff" stroke-width="5"/>
+ </pattern>
+ <pattern id="city" patternUnits="userSpaceOnUse" width="62" height="104">
+  <path fill="#aac8ed" d="M0 14h22v32h9V6h16v36h15v62H0z"/><path stroke="#d1e8fd" stroke-width="5" stroke-dasharray="6 5" d="M6 22v84M14 22v84M40 12v97"/>
+ </pattern>
+ <pattern id="brace" patternUnits="userSpaceOnUse" width="24" height="14"><path stroke="#fcac29" stroke-width="3" d="M0 14 12 0l12 14"/></pattern>
+ <g id="tree"><path stroke="#517795" stroke-width="5" d="M0 0v-40"/><ellipse fill="#468d98" cy="-37" rx="19" ry="27"/><ellipse fill="#76bdac" cy="-43" cx="-6" rx="14" ry="21"/></g>
+ <g id="tower">
+  <path d="M0 0 131 -37l100 26L103 26z" fill="#d6e9ff"/>
+  <g transform="matrix(1 .25 0 1 0 0)">
+   <path fill="url(#side)" d="M0 0h104v380H0z"/>
+   <path fill="#557fac" d="M24 0h16v380H24zM81 0h20v380H81z"/>
+   <path fill="#91b6de" d="M0 0h105v9H0z"/>
+  </g>
+  <g transform="matrix(1 -.29 0 1 103 26)">
+   <path fill="url(#win)" d="M0 0h129v380H0z"/>
+   <path fill="url(#band)" d="M0 0h55v380H0z"/>
+   <path fill="#fff" d="M0 0h5v380H0zM51 0h12v380H51zM125 0h6v380h-6zM0 0h131v9H0z"/>
+   <path fill="#90b2d8" d="M0 9h131v3H0z"/>
+  </g>
+ </g>
+</defs>
+<rect width="540" height="270" fill="url(#sky)"/>
+<g opacity=".68" fill="white">
+ <path d="M-22 94Q-6 68 18 79 32 48 64 73 78 72 86 94zM350 48Q355 29 373 34 389 2 415 23 443 21 448 48zM433 117Q441 98 456 102 472 73 500 98 525 93 537 117z"/>
+</g>
+<path d="M0 180h540v90H0z" fill="url(#city)" opacity=".58"/>
+<g transform="translate(19 34)" stroke="#ec9422" stroke-linejoin="round">
+ <g stroke-width="3"><path d="M70 260V43h15v217M70 46l15 15-15 15 15 15-15 15 15 15-15 15 15 15-15 15 15 15-15 15 15 15-15 15"/>
+ <path d="m16 42 60-40 138 40M76 2l64 40M66 42 76 2l11 40" stroke-width="2"/>
+ <path d="M0 42h246v13H0z" fill="url(#brace)"/>
+ <path d="M-2 57h249" stroke-width="5" stroke="#ffc64e"/><path fill="#ffc14d" d="M2 58h36v19H2zM62 43h32v17H62z"/></g>
+ <path d="M87 62h18v21H87z" fill="#fff6df" stroke-width="3"/><path d="M88 63h13v12H88z" fill="#446888"/>
+ <path d="M165 58v54l4 4 4-4V58" stroke="#587391" stroke-width="1.6"/><path d="M163 107h12l-6 13z" fill="#ffa600"/><path d="M169 118q6 12-4 6" stroke="#46648b" stroke-width="2"/>
+</g>
+<use href="#tower" transform="translate(196 71) scale(.97 1)"/>
+<g transform="matrix(1 .25 0 1 196 71)"><path fill="#386392" opacity=".25" d="M0 60 102 97v170H0z"/></g>
+<use href="#tower" transform="translate(324 152) scale(.74 .86)"/>
+<use href="#tower" transform="translate(76 190) scale(.77 .86)"/>
+<path d="M476 267h65v7h-65z" fill="#5e999c"/>
+<use href="#tree" transform="translate(14 287) scale(1.35)"/>
+<use href="#tree" transform="translate(48 288) scale(1.6)"/>
+<use href="#tree" transform="translate(89 286) scale(1.15)"/>
+<use href="#tree" transform="translate(496 293) scale(1.4)"/>
+<use href="#tree" transform="translate(532 286) scale(1.7)"/>
+</svg>

@@ -1,0 +1,8 @@
+{
+  "project": {"name":"Учебная подстанция", "city":"Караганда"},
+  "blocks":[
+    {"id":"site","type":"object","name":"Площадка Б","x":-360,"y":54},
+    {"id":"vendor","type":"organization","kind":"Поставщик","name":"ТОО «Учебный завод»","x":390,"y":54}
+  ],
+  "links":[{"from":"site","to":"vendor","relation":"поставка"}]
+}

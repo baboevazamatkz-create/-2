@@ -1,0 +1,442 @@
+import { useEffect, useState } from 'react'
+import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-react'
+import { Modal } from './Panels'
+import { Status } from './Pages'
+import { request, useApp, type Detail, type Fact, type Order } from './model'
+
+function Scan({ doc, active }: { doc: Detail; active: string }) {
+  const { base } = useApp()
+  const [url, setUrl] = useState('')
+  const [enlarge, setEnlarge] = useState(false)
+  const number = active.match(/^Стр\. (\d+)/)?.[1] || '1'
+  useEffect(() => {
+    let visible = true,
+      source = ''
+    setUrl('')
+    request(base + '/docs/' + doc.id + '/scan/' + number, 'GET', undefined, true)
+      .then((blob) => {
+        if (visible) {
+          source = URL.createObjectURL(blob)
+          setUrl(source)
+        }
+      })
+      .catch(() => {
+        if (visible) setUrl('error')
+      })
+    return () => {
+      visible = false
+      if (source) URL.revokeObjectURL(source)
+    }
+  }, [doc.id, number])
+  if (url === 'error') return <p>Для сверки скачайте оригинал.</p>
+  if (!url) return <small>Подготовка страницы…</small>
+  return (
+    <button
+      title="Изменить масштаб страницы"
+      className={'scan-image ' + (enlarge ? 'magnified' : '')}
+      onClick={() => setEnlarge(!enlarge)}
+    >
+      <img src={url} alt={'Оригинал, страница ' + number} />
+    </button>
+  )
+}
+export function Review({ id, focus }: { id: string; focus?: string }) {
+  const { base, p, save, file, state, close, tell, busy } = useApp()
+  const [doc, setDoc] = useState<Detail>()
+  const [facts, set] = useState<Fact[]>([])
+  const [active, select] = useState(focus || '')
+  const [links, setLinks] = useState<string[]>([])
+  const [error, setError] = useState('')
+  const [expanded, expand] = useState(false)
+  const [automatic, setAutomatic] = useState(true)
+  const canBuild = facts.some(
+    (f) =>
+      f.state !== 'rejected' &&
+      [
+        'Объект',
+        'Заказчик',
+        'Генподрядчик',
+        'Подрядчик',
+        'Поставщик',
+        'Проектировщик',
+        'Застройщик',
+      ].includes(f.key),
+  )
+  useEffect(() => {
+    request(base + '/docs/' + id)
+      .then((d: Detail) => {
+        setDoc(d)
+        set(d.facts)
+        setLinks(d.blocks)
+      })
+      .catch((e: Error) => setError(e.message))
+  }, [id])
+  useEffect(() => {
+    if (active) document.querySelector('.original .marked')?.scrollIntoView({ block: 'center' })
+  }, [active, doc])
+  if (!doc)
+    return (
+      <Modal title="Документ">
+        <div className="pad">{error || 'Загрузка…'}</div>
+      </Modal>
+    )
+  const update = (i: number, patch: Partial<Fact>) =>
+    set((old) => old.map((f, j) => (j === i ? { ...f, ...patch } : f)))
+  const commit = async (status: string) => {
+    if (links.length === 0) return tell('Выберите блок для документа')
+    const confirm = facts.map(({ key, value, state, ref }) => ({
+      key,
+      value,
+      state: state === 'rejected' ? state : 'confirmed',
+      ref,
+    }))
+    if (status === 'confirmed' && confirm.some((f) => f.state !== 'rejected' && !f.value.trim()))
+      return tell('Заполните или отклоните пустое поле')
+    const result = await save('/docs/' + id + '/review', {
+      status,
+      version: doc.revision,
+      facts: confirm,
+      blocks: links,
+      build_graph: automatic && canBuild,
+    })
+    if (result) {
+      const added = result.project.blocks.length - p.blocks.length
+      close()
+      tell(
+        added
+          ? 'Данные подтверждены. Добавлено блоков: ' + added
+          : status === 'confirmed'
+            ? 'Данные подтверждены. Черновики обновлены'
+            : 'Документ исключён из заполнения',
+      )
+    }
+  }
+  return (
+    <Modal title={doc.name} wide>
+      <div className="strip">
+        <Status status={doc.status} />
+        <span>Версия {doc.version}</span>
+        {doc.ocr && <b className="orange">Скан · OCR</b>}
+        <button className="source" onClick={() => file('/docs/' + id + '/file', doc.name)}>
+          <Download />
+          Оригинал
+        </button>
+      </div>
+      <div className="split">
+        <div className="original">
+          <h3>Текст источника</h3>
+          {/\.(png|jpe?g|pdf)$/i.test(doc.name) && <Scan doc={doc} active={active} />}
+          {doc.lines.map((l, i) => (
+            <button
+              key={i}
+              onClick={() => select(l.ref)}
+              className={
+                active === l.ref
+                  ? 'marked'
+                  : doc.uncertain?.includes(l.ref)
+                    ? 'uncertain'
+                    : facts.some((f) => f.ref === l.ref)
+                      ? 'highlight'
+                      : ''
+              }
+            >
+              <small>
+                {l.ref}
+                {doc.uncertain?.includes(l.ref) && ' · Низкая уверенность OCR'}
+              </small>
+              {l.text}
+            </button>
+          ))}
+          {doc.lines.length === 0 && <p>Извлечённого текста нет.</p>}
+        </div>
+        <div className="review-fields stack">
+          <button className="link-toggle" onClick={() => expand(!expanded)}>
+            <Link2 />
+            Связанные блоки · {links.length}
+            <ChevronDown />
+          </button>
+          {expanded && (
+            <div className="stack">
+              {p.blocks.map((b) => (
+                <label className="tick" key={b.id}>
+                  <input
+                    type="checkbox"
+                    checked={links.includes(b.id)}
+                    onChange={() =>
+                      setLinks(links.includes(b.id) ? links.filter((l) => l !== b.id) : [...links, b.id])
+                    }
+                  />
+                  {b.name}
+                </label>
+              ))}
+              <button
+                className="btn"
+                disabled={!links.length || busy}
+                onClick={async () => {
+                  if (await save('/docs/' + id + '/blocks', { blocks: links })) {
+                    tell('Связи обновлены')
+                    expand(false)
+                  }
+                }}
+              >
+                Сохранить связи
+              </button>
+            </div>
+          )}
+          {canBuild && (
+            <label className="tick auto">
+              <input type="checkbox" checked={automatic} onChange={() => setAutomatic(!automatic)} />
+              Связать организации и объекты по реквизитам, создать недостающие блоки
+            </label>
+          )}
+          <h3>Проверка данных</h3>
+          {doc.ocr && (
+            <div className="notice">
+              Текст распознан с изображения. Сверьте значения с оригиналом. Строки с низкой уверенностью
+              отмечены отдельно.
+            </div>
+          )}
+          {doc.warnings.map((s) => (
+            <div className="notice" key={s}>
+              {s}
+            </div>
+          ))}
+          {doc.items.length > 0 && (
+            <div>
+              <b>Позиций для спецификации · {doc.items.length}</b>
+              {doc.items.map((item, i) => (
+                <button key={i} className="line-item" onClick={() => select(item.ref)}>
+                  {item.name}
+                  <b>
+                    {item.qty} {item.unit}
+                  </b>
+                </button>
+              ))}
+            </div>
+          )}
+          {!facts.length && !doc.items.length ? (
+            <p>
+              Реквизиты не найдены. Можно подтвердить текст для поиска или выделить строку слева и добавить
+              поле.
+            </p>
+          ) : (
+            facts.length > 0 && (
+              <p>Сверьте важные поля. Исправьте значения или исключите их крестиком перед подтверждением.</p>
+            )
+          )}
+          {facts.map((f, i) => (
+            <div
+              key={i}
+              className={'field ' + (f.state === 'rejected' ? 'off' : '')}
+              onFocus={() => select(f.ref)}
+            >
+              <div className="row">
+                <select
+                  aria-label="Тип поля"
+                  value={f.key}
+                  onChange={(e) => update(i, { key: e.target.value })}
+                >
+                  {state.keys.map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </select>
+                <button className="source" onClick={() => select(f.ref)}>
+                  {f.ref}
+                </button>
+              </div>
+              <div className="row">
+                <input
+                  aria-label={f.key}
+                  maxLength={500}
+                  value={f.value}
+                  disabled={f.state === 'rejected'}
+                  onChange={(e) => update(i, { value: e.target.value })}
+                />
+                <button
+                  className="icon"
+                  title={f.state === 'rejected' ? 'Восстановить' : 'Отклонить поле'}
+                  onClick={() => update(i, { state: f.state === 'rejected' ? 'pending' : 'rejected' })}
+                >
+                  {f.state === 'rejected' ? <Check /> : <X />}
+                </button>
+              </div>
+              {f.raw && f.raw !== f.value && <small>Было: {f.raw}</small>}
+            </div>
+          ))}
+          <button
+            className="btn"
+            onClick={() =>
+              set([
+                ...facts,
+                {
+                  key: state.keys[0],
+                  value: doc.lines.find((l) => l.ref === active)?.text.slice(0, 500) || '',
+                  ref: active || 'Вручную',
+                  raw: '',
+                  state: 'pending',
+                },
+              ])
+            }
+          >
+            <Plus />
+            Добавить поле
+          </button>
+        </div>
+      </div>
+      <div className="footer">
+        <button className="btn danger" disabled={busy} onClick={() => commit('rejected')}>
+          Отклонить
+        </button>
+        <button className="btn primary" disabled={busy} onClick={() => commit('confirmed')}>
+          <Check />
+          Подтвердить данные
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+export function DraftView({ id }: { id: string }) {
+  const { p, save, open, file, close, busy } = useApp()
+  const d = p.drafts.find((item) => item.id === id)
+  const [remove, setRemove] = useState(false)
+  if (!d) return null
+  const { type, query, template, record, block, selections } = d
+  const update = (patch: Partial<Order>) =>
+    save('/orders?key=' + id, { type, query, template, record, block, selections, ...patch })
+  const sites = p.blocks.filter((b) => ['object', 'part', 'section'].includes(b.type))
+  const entries = Object.entries(d.fields)
+  const missing = entries.filter(([, v]) => !v).length
+  return (
+    <Modal title={d.title} wide>
+      <div className="strip">
+        <span className="status review">Черновик</span>
+        <span>
+          Заполнено полей · {entries.length - missing} из {entries.length}
+        </span>
+      </div>
+      <div className="split">
+        <div className="paper">
+          {d.body.split(/(⟦[^⟧]+⟧)/g).map((text, i) => (i % 2 ? <mark key={i}>{text}</mark> : text))}
+        </div>
+        <div className="review-fields stack">
+          <h3>Источники данных</h3>
+          {missing > 0 && (
+            <div className="notice">
+              Проверьте документы или выберите источник для выделенных полей. Пропуски сохранятся в черновике.
+            </div>
+          )}
+          {d.pending?.map((doc) => (
+            <button
+              key={doc.id}
+              className="result suggestion"
+              onClick={() => open({ type: 'document', id: doc.id })}
+            >
+              <b>Проверить «{doc.name}»</b>
+              <small>Найдены поля · {doc.keys.join(', ')}</small>
+            </button>
+          ))}
+          {sites.length > 0 && (
+            <label>
+              Объект
+              <select
+                value={d.activeBlock}
+                onChange={(e) => update({ block: e.target.value, record: '', selections: {} })}
+              >
+                <option value="">Выберите объект</option>
+                {sites.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label>
+            Форма
+            <select value={d.activeTemplate} onChange={(e) => update({ template: e.target.value })}>
+              <option value="builtin">Встроенный образец</option>
+              {d.templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {d.activeTemplate !== 'builtin' && (
+            <button className="source" onClick={() => open({ type: 'document', id: d.activeTemplate })}>
+              Открыть бланк
+            </button>
+          )}
+          {d.records.length > 0 && (
+            <label>
+              Запись журнала
+              <select
+                value={d.activeRecord}
+                onChange={(e) => update({ record: e.target.value, selections: {} })}
+              >
+                <option value="">Выберите запись</option>
+                {d.records.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {entries.map(([k, v]) => (
+            <div key={k} className="fact">
+              <b>{k}</b>
+              {d.values[k].length > 1 || (!v && d.values[k].length) ? (
+                <select
+                  value={v?.id || ''}
+                  onChange={(e) => update({ selections: { ...selections, [k]: e.target.value } })}
+                >
+                  <option value="">Выберите значение</option>
+                  {d.values[k].map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.value} — {o.name}
+                    </option>
+                  ))}
+                </select>
+              ) : v ? (
+                <span>{v.value}</span>
+              ) : (
+                <span className="orange">Нет подтверждённых данных</span>
+              )}
+              {v && (
+                <button className="source" onClick={() => open({ type: 'document', id: v.doc, ref: v.ref })}>
+                  {v.name} · {v.ref}
+                </button>
+              )}
+            </div>
+          ))}
+          <button className="btn" onClick={() => open({ type: 'upload' })}>
+            <Plus />
+            Добавить источник
+          </button>
+        </div>
+      </div>
+      <div className="footer">
+        <button
+          className="btn danger"
+          onClick={async () => {
+            if (!remove) return setRemove(true)
+            if (await save('/orders/' + id, undefined, 'DELETE')) close()
+          }}
+        >
+          <Trash2 />
+          {remove ? 'Подтвердить' : 'Удалить'}
+        </button>
+        <button
+          disabled={busy}
+          className="btn primary"
+          onClick={() => file('/orders/' + id + '/word', d.title + '.docx')}
+        >
+          <Download />
+          Скачать Word
+        </button>
+      </div>
+    </Modal>
+  )
+}
