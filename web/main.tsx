@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import {
   AppContext,
+  labMode,
   describe,
   download,
   nav,
@@ -42,7 +43,7 @@ function Sidebar() {
     <aside>
       <div className="brand">
         <img src="/logo.svg" />
-        СтройСвод
+        {labMode ? 'BIS · Стенд' : 'СтройСвод'}
       </div>
       <button className="switch" onClick={() => open({ type: 'projects' })}>
         <img alt="" src="/building.svg" />

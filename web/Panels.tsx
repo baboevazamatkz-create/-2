@@ -183,6 +183,10 @@ function Projects({ create }: { create: boolean }) {
           <Download />
           Скачать схему без документов
         </button>
+        <a className="btn" style={{ textDecoration: 'none' }} href="/bis-web.html" download="BIS-Web.html">
+          <Download />
+          Скачать BIS Web для просмотра схем
+        </a>
         <button className="btn lab-btn" disabled={busy} onClick={() => submit('/lab')}>
           <FolderPlus />
           Хандыга · учебный комплект ПТО

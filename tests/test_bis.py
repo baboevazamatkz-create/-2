@@ -53,8 +53,12 @@ class Safety(unittest.TestCase):
         worker.start()
         self.addCleanup(worker.stop)
 
-    def new(self, blocks=()):
-        model = {"project": {"name": "Стенд"}, "blocks": list(blocks)}
+    def new(self, blocks=(), links=()):
+        model = {
+            "project": {"name": "Стенд"},
+            "blocks": list(blocks),
+            "links": list(links),
+        }
         self.p = (
             self.client.post("/api/projects", json=model)
             .raise_for_status()
@@ -225,6 +229,72 @@ class Safety(unittest.TestCase):
                 state["project"]["drafts"][0]["fields"]["Подписант"]["value"],
                 "сотрудник-" + k,
             )
+
+    def test_typed_edges_narrow_scope_without_granting_authority(self):
+        self.new(
+            [
+                dict(id=k, name="Союз", type="organization", kind="Генподрядчик")
+                for k in ("a", "b")
+            ]
+            + [dict(id="site", type="object", name="Север")],
+            [
+                {"from": "a", "to": "site", "relation": "генподряд"},
+                {"from": "site", "to": "b", "relation": "поставка"},
+            ],
+        )
+        self.upload(
+            "чужой.txt", "Приказ: Т-б\nФИО: другой\nПолномочия: АОСР", block="b"
+        )
+        self.assertIsNone(self.draft()["fields"]["Подписант"])
+        self.upload("наш.txt", "Приказ: Т-а\nФИО: верный\nПолномочия: АОСР", block="a")
+        self.assertEqual(self.draft()["fields"]["Подписант"]["value"], "верный")
+        changed = (
+            self.client.post(
+                self.url + "/links",
+                json=[{"from": "site", "to": "b", "relation": "генподрядчик"}],
+            )
+            .raise_for_status()
+            .json()
+        )
+        old = changed["project"]["drafts"][0]
+        self.assertEqual(old["stage"], "blocked")
+        self.assertEqual(self.download(old).status_code, 409)
+        self.assertNotIn("верный", old["body"])
+
+    def test_protect_against_stationery_with_foreign_printed_identity(self):
+        self.upload("Договор.txt", "Договор: 24\nЗаказчик: Верный")
+        form = Document()
+        form.add_paragraph("Заказчик: Чужой")
+        form.add_paragraph("{{Текст письма}}")
+        self.upload("Бланк письма.docx", package(form))
+        order = self.draft("Письмо заказчику о переносе сроков")
+        self.assertEqual(order["stage"], "blocked")
+        self.assertIn("несогласованное", str(order["warnings"]))
+        self.assertEqual(self.download(order).status_code, 409)
+
+    def test_unreviewed_amendment_and_foreman(self):
+        self.upload("Договор.txt", "Договор: ХТ-01\nАванс: 6 %")
+        self.upload(
+            "Дополнительное соглашение.txt",
+            "Договор: ХТ-01\nАванс: 39 %",
+            confirm=False,
+        )
+        reply = self.ask("Какой аванс?")
+        self.assertNotIn("%", reply["answer"])
+        self.assertIn("изменение договора", reply["answer"])
+        self.upload(
+            "Журнал.txt",
+            "Работы: Армирование фундаментной плиты\nУчасток: С-4\nПартия: А2\nМатериал: А500С",
+        )
+        self.upload(
+            "Паспорт качества.txt", "Материал: А500С\nСертификат: С-24\nПартия: А2"
+        )
+        draft = self.draft("Завершили армирование фундаментной плиты на участке С-4.")
+        self.assertEqual(draft["type"], "aosr")
+        self.assertIn("С-24", draft["body"])
+        self.assertIsNone(draft["fields"]["Дата работ"])
+        other = self.draft("Завершили армирование фундаментной плиты на участке С-3.")
+        self.assertNotIn("С-24", other["body"])
 
     def test_unknown_form_mapping_history_and_revoke(self):
         label = "Точка-" + secrets.token_hex(5)

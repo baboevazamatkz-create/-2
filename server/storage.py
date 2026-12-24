@@ -14,7 +14,15 @@ from .documents import describe_source
 from .projects import require
 
 ROOT = Path(__file__).resolve().parents[1]
-DB = Path(os.environ.get("STROYSVOD_DB", ROOT / ".data" / "state.sqlite3"))
+LAB = os.environ.get("BIS_LAB") == "1"
+DB = Path(
+    os.environ.get(
+        "STROYSVOD_DB",
+        ROOT / ".data" / ("bis2-lab.sqlite3" if LAB else "state.sqlite3"),
+    )
+)
+if LAB and DB.resolve() == (ROOT / ".data" / "state.sqlite3").resolve():
+    raise RuntimeError("Укажите отдельную базу для учебного стенда")
 
 
 @contextmanager

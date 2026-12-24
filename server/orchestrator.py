@@ -11,7 +11,7 @@ from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
 from .documents import confirmed
-from .evidence import Evidence, mentioned, ref, unique
+from .evidence import Evidence, mentioned, norm, ref, unique
 from .extraction import KEYS
 from .forms import form_text
 from .projects import Model, find, now, require, uid
@@ -298,6 +298,44 @@ def assemble(p, order):
         if keys:
             pending.append({"id": d["id"], "name": d["name"], "keys": keys})
     warning = list(dict.fromkeys(graph.issues))
+    if template:
+        # An existing printed value survives XML substitution. Reviewing the extracted
+        # text does not edit the original, so check its raw value even after correction.
+        protected = {
+            "Генподрядчик",
+            "Заказчик",
+            "Технический заказчик",
+            "Застройщик",
+            "Подрядчик",
+            "Адресат",
+            "Контакты",
+            "Реквизиты",
+            "Подписант",
+            "ФИО",
+            "Договор",
+            "Приказ",
+            "Дата работ",
+        }
+        for fact in template["facts"]:
+            raw, k = fact.get("raw"), fact["key"]
+            if not raw or k not in protected:
+                continue
+            if fact["ref"].startswith("Рисунок Word"):
+                warning.append(
+                    "Сверьте надписи в изображении бланка с реквизитами сторон · "
+                    + fact["ref"]
+                )
+                continue
+            current = fields.get(k) or unique(source(k))
+            if not current or norm(current["value"]) != norm(raw):
+                error = (
+                    "На бланке есть несогласованное значение «"
+                    + k
+                    + "» · "
+                    + fact["ref"]
+                    + ". Замените его полем в исходной форме."
+                )
+                break
     if template_id == "builtin":
         warning.append("Используется встроенный образец. Проверьте применимость формы.")
     if kind == "aosr" and not job:

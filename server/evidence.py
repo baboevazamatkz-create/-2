@@ -128,6 +128,7 @@ def work_match(work, query):
             for w in re.findall(r"[а-яa-z]{4,}", norm(text))
             if not w.startswith(
                 (
+                    "аоср",
                     "работ",
                     "оформ",
                     "подгот",
@@ -206,7 +207,31 @@ class Evidence:
             return ""
 
         self.site = resolve(sites, block, "Объект")
-        self.company = resolve(companies, organization, "Генподрядчик")
+        # A typed, direct edge can narrow the context. It grants no permission
+        # and supplies neither a legal name nor a signatory on its own.
+        associated = set()
+        for edge in p["links"]:
+            endpoints = {edge["from"], edge["to"]}
+            if self.site in endpoints and norm(edge["relation"]) in {
+                "генподряд",
+                "генподрядчик",
+            }:
+                associated.update(companies & endpoints)
+        self.company = resolve(
+            companies if organization else (associated or companies),
+            organization,
+            "Генподрядчик",
+        )
+        if organization and associated and organization not in associated:
+            self.issues.append("Выбранная организация больше не связана с объектом")
+        if (
+            associated
+            and any(
+                mentioned(self.blocks[k]["name"], query) for k in companies - associated
+            )
+            and not any(mentioned(self.blocks[k]["name"], query) for k in associated)
+        ):
+            self.issues.append("Указанный генподрядчик не связан с объектом")
         self.blocked = bool(self.issues)
         if (
             not block
@@ -228,8 +253,12 @@ class Evidence:
             if (
                 len(companies) > 1
                 and not owners
-                and d["kind"] in {"card", "authority", "contract", "amendment"} | FORMS
-                and d["scope"] != "knowledge"
+                and (
+                    d["kind"]
+                    in {"card", "authority", "contract", "amendment", "other", "record"}
+                    or d["kind"] in FORMS
+                    and d["scope"] != "knowledge"
+                )
             ):
                 self.excluded.append(d)
                 continue
@@ -310,6 +339,17 @@ class Evidence:
     def contractual(self, key):
         if len(self.contract_ids) != 1:
             return []
+        if key in {"Период", "Аванс", "Новый срок"}:
+            for doc in self.pending:
+                if doc["kind"] != "amendment":
+                    continue
+                numbers = {f["value"] for f in doc["facts"] if f["key"] == "Договор"}
+                if not numbers or numbers & self.contract_ids:
+                    self.conflicts.append(
+                        "Сначала проверьте возможное изменение договора · "
+                        + doc["name"]
+                    )
+                    return []
         clauses = [r for r in self.amendments if r.get(key)]
         if clauses:
             if any(not r.valid(explicit=True) for r in clauses):
@@ -400,7 +440,14 @@ class Evidence:
         if len(self.contract_ids) > 1:
             return []
         values = self.contractual(key)
-        if values or any(r.get(key) for r in self.amendments):
+        if (
+            values
+            or any(r.get(key) for r in self.amendments)
+            or (
+                key in {"Период", "Новый срок"}
+                and any(d["kind"] == "amendment" for d in self.pending)
+            )
+        ):
             return values
         rows = self.rows("other", "record", "card") + [
             r for r in self.rows("contract") if not r.get("Договор") and r.valid()

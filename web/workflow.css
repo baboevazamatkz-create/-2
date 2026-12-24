@@ -180,6 +180,11 @@
   flex-shrink: 0;
 }
 @media (max-width: 700px) {
+  .phone .shortcuts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 6px;
+  }
   .next-command {
     padding: 4px 5px 4px 9px;
     margin: 8px 12px;

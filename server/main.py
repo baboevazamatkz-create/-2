@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
@@ -32,7 +32,7 @@ from .documents import (
 from .extraction import KEYS, MAX_BYTES, extract, render_scan
 from .integrations import router as integrations
 from .projects import find, require
-from .storage import Owner, database, project
+from .storage import LAB, Owner, database, project
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -172,7 +172,7 @@ def edit(owner, pid):
 def session():
     token = secrets.token_urlsafe(32)
     owner = sha256(token.encode()).hexdigest()
-    pair = demo()
+    pair = field_lab() if LAB else demo()
     with database() as con:
         con.execute("INSERT INTO owners VALUES (?,?,?)", (owner, graph.ROLES[0], ""))
         create(con, owner, pair)
@@ -410,5 +410,21 @@ def search(pid: str, q: str, owner: Owner):
         return knowledge.retrieve(project(con, owner, pid), q[:300])
 
 
+@app.get("/bis-web.html")
+def portable():
+    path = ROOT / "dist-web" / "index.html"
+    require(path.is_file(), "Соберите BIS Web командой npm run build:web", 404)
+    return FileResponse(path, filename="BIS-Web.html", media_type="text/html")
+
+
 if (ROOT / "dist").exists():
+
+    @app.get("/")
+    @app.get("/index.html")
+    def home():
+        html = (ROOT / "dist" / "index.html").read_text("utf-8")
+        if LAB:
+            html = html.replace("<head>", '<head><meta name="bis-lab" content="1">')
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
     app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="web")

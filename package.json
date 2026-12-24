@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build:web": "node scripts/viewer.mjs",
+    "build": "tsc --noEmit && vite build && npm run build:web",
     "start": "python -m uvicorn server.main:app --host 0.0.0.0 --port 3000 --no-access-log",
     "test": "python -m unittest discover -s tests",
+    "test:web": "node tests/viewer.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

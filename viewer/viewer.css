@@ -1,0 +1,143 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  font:
+    14px 'Inter Variable',
+    sans-serif;
+  color: #192d48;
+  background: #f5f8fd;
+}
+main {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.bar,
+.context,
+.info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 4%;
+  background: white;
+  border-bottom: 1px solid #dee5ef;
+}
+.bar b {
+  font-size: 19px;
+}
+.bar svg {
+  color: #2962ea;
+}
+.bar span,
+.info span {
+  color: #708299;
+  margin-right: auto;
+}
+button {
+  cursor: pointer;
+  font: inherit;
+}
+.bar button,
+.info button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  background: #eef3ff;
+  color: #2355bb;
+  border-radius: 10px;
+  border: 0;
+}
+.bar button:last-of-type {
+  color: white;
+  background: #245fdf;
+}
+.bar button:last-of-type svg {
+  color: white;
+}
+.bar button svg {
+  width: 17px;
+  height: 17px;
+}
+.context {
+  display: block;
+  padding-block: 18px;
+}
+h1 {
+  margin: 0 0 5px;
+  font-size: 21px;
+}
+p {
+  margin: 0;
+  color: #536783;
+  line-height: 1.6;
+}
+.board {
+  flex: 1;
+  min-height: 0;
+}
+.react-flow__node-default {
+  width: 224px;
+  padding: 0;
+  border: 1px solid #d0dbef;
+  border-radius: 14px;
+  box-shadow: 0 3px 12px #1d376410;
+}
+.block {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 17px;
+  overflow-wrap: anywhere;
+}
+.block svg {
+  flex-shrink: 0;
+  width: 29px;
+  height: 29px;
+  color: #2860dd;
+}
+.block strong,
+.block small {
+  display: block;
+}
+.block strong {
+  font-size: 15px;
+}
+.block small {
+  color: #6a7b97;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+.info {
+  border-top: 1px solid #dee5ef;
+  max-height: 25dvh;
+  overflow: auto;
+}
+.info span {
+  margin-left: auto;
+  margin-right: 0;
+  font-size: 13px;
+}
+@media (max-width: 610px) {
+  .bar {
+    gap: 8px;
+  }
+  .bar span {
+    width: 30%;
+  }
+  .bar button {
+    flex: 1;
+    justify-content: center;
+    white-space: nowrap;
+  }
+  .context {
+    font-size: 12px;
+    padding-block: 10px;
+  }
+  .info {
+    gap: 6px;
+  }
+}

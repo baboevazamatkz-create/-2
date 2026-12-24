@@ -33,6 +33,8 @@ import {
   ScrollText,
   Sparkles,
   Table2,
+  ClipboardCheck,
+  Banknote,
 } from 'lucide-react'
 import { type Block, count, describe, layout, useApp } from './model'
 
@@ -145,27 +147,51 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
 }
 const nodeTypes = { card: CardNode }
 export function Composer() {
-  const { open, command, busy } = useApp()
+  const { open, command, busy, p } = useApp()
+  const hasActs = p.docs.some((d) => d.kind === 'aosr_form' && d.status === 'confirmed')
   const [text, setText] = useState('')
   return (
     <div className="composer">
       <div className="shortcuts">
-        <button onClick={() => command('Составить письмо о приостановлении работ')}>
-          <Mail />
-          Составить письмо
-        </button>
-        <button onClick={() => command('Подготовить акт монтажа опоры')}>
-          <ScrollText />
-          Подготовить акт
-        </button>
-        <button onClick={() => command('Подготовь АОСР')}>
-          <FileText />
-          АОСР
-        </button>
-        <button onClick={() => command('Собрать спецификацию')}>
-          <Table2 />
-          Собрать спецификацию
-        </button>
+        {hasActs ? (
+          <>
+            <button onClick={() => command('Подготовь АОСР')}>
+              <FileText />
+              АОСР
+            </button>
+            <button onClick={() => command('Подготовь письмо заказчику о переносе сроков')}>
+              <Mail />
+              Письмо о переносе
+            </button>
+            <button onClick={() => command('Проверь комплектность исполнительной документации')}>
+              <ClipboardCheck />
+              Комплектность
+            </button>
+            <button onClick={() => command('Какой у нас аванс по этому объекту?')}>
+              <Banknote />
+              Аванс
+            </button>
+          </>
+        ) : (
+          <>
+            <button onClick={() => command('Составить письмо о приостановлении работ')}>
+              <Mail />
+              Составить письмо
+            </button>
+            <button onClick={() => command('Подготовить акт монтажа опоры')}>
+              <ScrollText />
+              Подготовить акт
+            </button>
+            <button onClick={() => command('Подготовь АОСР')}>
+              <FileText />
+              АОСР
+            </button>
+            <button onClick={() => command('Собрать спецификацию')}>
+              <Table2 />
+              Собрать спецификацию
+            </button>
+          </>
+        )}
       </div>
       <form
         onSubmit={(e) => {

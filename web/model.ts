@@ -225,7 +225,8 @@ export function layout(blocks: Block[]): Point[] {
   )
 }
 
-const auth = 'stroysvod.session'
+export const labMode = Boolean(document.querySelector('meta[name=bis-lab]'))
+const auth = labMode ? 'stroysvod.bis2.lab' : 'stroysvod.session'
 export async function request(path: string, method = 'GET', data?: unknown, binary = false) {
   const token = localStorage.getItem(auth)
   const headers: Record<string, string> = {}

@@ -61,3 +61,23 @@ test('Выбор бланка, координаты поля, мобильный
   await expect(page.getByText('Скачать Word')).toBeVisible()
   expect(await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
 })
+
+test('Комплектность, скачиваемая версия просмотра схем и кнопки ПТО на телефоне', async ({ page }) => {
+  await lab(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const rail = page.locator('.phone .shortcuts')
+  await expect(rail).toBeVisible()
+  expect(await rail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
+  await rail.getByText('Комплектность').click()
+  await expect(page.locator('.reply-body')).toContainText('схем')
+  await page.keyboard.press('Escape')
+  await rail.getByText('Аванс').click()
+  await expect(page.locator('.reply-body')).toContainText('15 %')
+  await page.keyboard.press('Escape')
+  await page.locator('.phone .switch').click()
+  const file = page.waitForEvent('download')
+  await page.getByText('Скачать BIS Web для просмотра схем').click()
+  const saved = await file
+  expect(saved.suggestedFilename()).toEqual('BIS-Web.html')
+  expect((await readFile(await saved.path())).equals(await readFile('dist-web/index.html'))).toBeTruthy()
+})
