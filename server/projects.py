@@ -221,6 +221,7 @@ def from_document(p, doc):
         return " ".join(re.findall(r"[\w-]+", name.casefold()))
 
     parties = {
+        "Технический заказчик",
         "Заказчик",
         "Генподрядчик",
         "Поставщик",
@@ -236,21 +237,16 @@ def from_document(p, doc):
         if not normalize(name) or len(name) > 100:
             continue
         typ = "object" if f["key"] == "Объект" else "organization"
-        match = next(
-            (
-                b
-                for b in p["blocks"]
-                if b["type"] == typ
-                and (
-                    normalize(name) == normalize(b["name"])
-                    or (
-                        typ == "object"
-                        and normalize(name).endswith(" " + normalize(b["name"]))
-                    )
-                )
-            ),
-            None,
-        )
+        matches = [
+            b
+            for b in p["blocks"]
+            if b["type"] == typ
+            and (typ == "object" or b["kind"] == f["key"])
+            and normalize(name) == normalize(b["name"])
+        ]
+        if len(matches) > 1:
+            continue
+        match = matches[0] if matches else None
         if match is None:
             if len(p["blocks"]) >= MAX_BLOCKS or len(p["links"]) >= 300:
                 break

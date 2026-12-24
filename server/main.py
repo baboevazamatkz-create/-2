@@ -19,7 +19,7 @@ from . import orchestrator as tasks
 from . import projects as graph
 from .bridge import authorize_mcp, endpoint, mcp
 from .demo import demo
-from .documents import Placement, Review, add_document, attach, review
+from .documents import KINDS, SCOPES, Placement, Review, add_document, attach, review
 from .extraction import KEYS, MAX_BYTES, extract, render_scan
 from .integrations import router as integrations
 from .projects import find, require
@@ -117,7 +117,17 @@ def snapshot(con, owner, p=None):
             {
                 k: v
                 for k, v in d.items()
-                if k not in ("lines", "facts", "items", "digest", "uncertain")
+                if k
+                not in (
+                    "lines",
+                    "facts",
+                    "items",
+                    "digest",
+                    "uncertain",
+                    "slots",
+                    "layout",
+                    "history",
+                )
             }
             for d in p["docs"]
         ],
@@ -130,6 +140,8 @@ def snapshot(con, owner, p=None):
         role=role,
         roles=graph.ROLES,
         keys=list(KEYS),
+        kinds=KINDS,
+        scopes=SCOPES,
         semantic=knowledge.semantic_enabled(),
         connected=bool(
             con.execute(
@@ -245,6 +257,13 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = ""):
     name = Path((file.filename or "").replace("\\", "/")).name.strip()
     require(0 < len(name) <= 180 and name.isprintable(), "Проверьте имя файла")
     data = file.file.read(MAX_BYTES + 1)
+    digest = sha256(data).hexdigest()
+    with database() as con:
+        p = project(con, owner, pid)
+        existing = next((d for d in p["docs"] if d["digest"] == digest), None)
+    if existing:
+        # Duplicate bytes do not automatically authorise an additional site.
+        return dict(**snapshot_for(owner, p), uploaded=existing["id"], duplicate=True)
     with workers:
         parsed = extract(name, data)
     with edit(owner, pid) as (con, p):

@@ -14,7 +14,7 @@ from .documents import confirmed
 MODEL = Path(__file__).resolve().parents[1] / ".data/e5"
 LOCK = Lock()
 CACHE = OrderedDict()
-PRIVATE_FIELDS = {"Контакты", "Подписант", "Адресат", "Реквизиты"}
+PRIVATE_FIELDS = {"Контакты", "Подписант", "Адресат", "Реквизиты", "ФИО"}
 HIDDEN = re.compile(
     r"\S+@\S+|(?<!\w)(?:\+?\d[\d \-()]*){8,}(?!\w)|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё]+|\b[А-ЯЁ][а-яё]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\."
 )
@@ -33,21 +33,20 @@ def terms(text):
     )
 
 
-def fragments(p):
-    for d in confirmed(p):
-        seen = set()
-        for f in d["facts"]:
-            seen.add(f["ref"])
-            if f["state"] == "confirmed":
-                text = f["key"] + ": " + f["value"]
-                clean = f["key"] if f["key"] in PRIVATE_FIELDS else mask(text)
-                yield d, f["ref"], text, clean
-        for line in d["lines"]:
-            text = line["text"]
-            if line["ref"] not in seen and "{{" not in text:
-                for offset in range(0, len(text), 500):
-                    excerpt = text[offset : offset + 560]
-                    yield d, line["ref"], excerpt, mask(excerpt)
+def fragments(d):
+    seen = set()
+    for f in d["facts"]:
+        seen.add(f["ref"])
+        if f["state"] == "confirmed":
+            text = f["key"] + ": " + f["value"]
+            clean = f["key"] if f["key"] in PRIVATE_FIELDS else mask(text)
+            yield d, f["ref"], text, clean
+    for line in d["lines"]:
+        text = line["text"]
+        if line["ref"] not in seen and "{{" not in text:
+            for offset in range(0, len(text), 500):
+                excerpt = text[offset : offset + 560]
+                yield d, line["ref"], excerpt, mask(excerpt)
 
 
 def semantic_enabled():
@@ -113,6 +112,38 @@ def neural_scores(pid, query, passages):
         return scores
 
 
+POSTINGS = OrderedDict()
+INDEX_LOCK = Lock()
+
+
+def indexed(pid, d, query, focus, short):
+    # Each revision has its own index. Rejected versions never enter the current candidate set.
+    key = (pid, d["id"], d["revision"])
+    with INDEX_LOCK:
+        if key not in POSTINGS:
+            entries = []
+            reverse = {}
+            for _, loc, text, clean in fragments(d):
+                tokens = terms(clean)
+                for token in tokens:
+                    reverse.setdefault(token, []).append(len(entries))
+                entries.append(
+                    (loc, text, clean, tokens, sum(n * n for n in tokens.values()))
+                )
+            POSTINGS[key] = (entries, reverse)
+            while len(POSTINGS) > 32:
+                POSTINGS.popitem(last=False)
+        entries, reverse = POSTINGS[key]
+        POSTINGS.move_to_end(key)
+    hits = {i for term in query for i in reverse.get(term, ())}
+    if short or focus or len(entries) <= 24:
+        hits.update(range(len(entries)))
+    elif semantic_enabled():
+        hits.update(range(min(8, len(entries))))
+    for i in sorted(hits):
+        yield entries[i]
+
+
 def retrieve(p, q):
     if not q.strip():
         return []
@@ -129,31 +160,32 @@ def retrieve(p, q):
     }
     focus = {v for k, v in aliases.items() if k in q.casefold()}
     candidates = []
-    for d, loc, text, clean in fragments(p):
-        tokens = terms(clean)
-        common = tokens.keys() & query.keys()
-        lexical = sum(tokens[k] * query[k] for k in common) / math.sqrt(
-            max(
-                1,
-                sum(n * n for n in tokens.values())
-                * sum(n * n for n in query.values()),
+    for d in confirmed(p):
+        for loc, text, clean, tokens, size in indexed(
+            p["id"], d, query, focus, len(q.strip()) < 3
+        ):
+            common = tokens.keys() & query.keys()
+            lexical = sum(tokens[k] * query[k] for k in common) / math.sqrt(
+                max(
+                    1,
+                    size * sum(n * n for n in query.values()),
+                )
             )
-        )
-        if len(q.strip()) < 3 and q.lower() in text.lower():
-            lexical = 1
-        candidates.append(
-            (
-                lexical,
-                clean,
-                dict(
-                    doc=d["id"],
-                    name=d["name"],
-                    version=d["version"],
-                    ref=loc,
-                    text=text,
-                ),
+            if len(q.strip()) < 3 and q.lower() in text.lower():
+                lexical = 1
+            candidates.append(
+                (
+                    lexical,
+                    clean,
+                    dict(
+                        doc=d["id"],
+                        name=d["name"],
+                        version=d["version"],
+                        ref=loc,
+                        text=text,
+                    ),
+                )
             )
-        )
     # Bound CPU cost on very large schedules. Rerank the strongest lexical candidates.
     candidates.sort(key=lambda row: -row[0])
     candidates = candidates[:192]

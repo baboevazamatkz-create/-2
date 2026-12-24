@@ -17,6 +17,30 @@ DATA = Path(__file__).resolve().parents[1] / ".data" / "tessdata"
 EXTENSIONS = {"pdf", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "csv"}
 MAX_BYTES = 12 * 1024 * 1024
 KEYS = {
+    "Дата": ["дата документа"],
+    "Технический заказчик": ["техзаказчик"],
+    "Аванс": ["авансовый платеж", "авансовый платёж", "размер аванса", "предоплата"],
+    "Приказ": ["приказ о назначении", "номер приказа", "доверенность"],
+    "Должность": ["должность подписанта"],
+    "ФИО": ["фио представителя", "ф.и.о.", "фио подписанта"],
+    "Полномочия": ["право подписи", "область полномочий"],
+    "Действует с": ["начало действия"],
+    "Действует до": ["срок полномочий", "окончание действия"],
+    "Статус": ["статус документа"],
+    "Материал": ["материалы", "марка материала"],
+    "Партия": ["номер партии", "партия материала"],
+    "Сертификат": ["паспорт качества", "сертификат качества", "документ качества"],
+    "Исполнительная схема": ["исполнительная съёмка"],
+    "Протокол": ["протокол испытаний"],
+    "Требуется": ["требования к комплекту", "приложения", "испытания"],
+    "Оси": ["в осях", "оси конструкции"],
+    "Отметка": ["отметки"],
+    "Участок": ["зона работ"],
+    "Конструкция": ["элемент"],
+    "Лист": ["номер листа"],
+    "Редакция": ["изм.", "ревизия"],
+    "Текст письма": ["содержание письма", "тема письма", "текст обращения"],
+    "Новый срок": ["предлагаемый срок", "срок переноса"],
     "Заказчик": ["организация заказчика"],
     "Застройщик": [],
     "Генподрядчик": ["генеральный подрядчик", "наша организация", "отправитель"],
@@ -43,10 +67,15 @@ KEYS = {
     "Реквизиты": ["реквизиты заказчика", "бин", "инн"],
     "Подписант": ["директор", "руководитель", "представитель подрядчика"],
     "Основание": ["причина", "причина приостановки"],
-    "Период": ["срок", "период приостановки"],
+    "Период": [
+        "срок",
+        "период приостановки",
+        "срок выполнения",
+        "срок выполнения работ",
+    ],
     "Опора": ["номер опоры", "опора №", "№ опоры"],
     "Работы": ["вид работ", "виды работ", "наименование работ"],
-    "Дата работ": ["дата", "дата монтажа", "дата выполнения работ", "даты работ"],
+    "Дата работ": ["дата монтажа", "дата выполнения работ", "даты работ"],
     "Чертёж": ["чертеж", "шифр", "схема", "проектная документация"],
 }
 ALIASES = {
@@ -75,6 +104,8 @@ def cell(value):
 class Reader:
     def __init__(self):
         self.lines = []
+        self.layout = []
+        self.slots = []
         self.facts = []
         self.items = []
         self.chars = 0
@@ -92,20 +123,29 @@ class Reader:
                 raise ValueError("Слишком много текста. Разделите файл на части.")
             loc = f"{ref} · {n}" if "\n" in raw else ref
             self.lines.append(dict(ref=loc, text=text))
-            if not extract_pairs or "{{" in text or len(text) > 600:
+            if (
+                not extract_pairs
+                or any(tag in text for tag in ("{{", "[[", "___"))
+                or len(text) > 600
+            ):
                 continue
             m = re.fullmatch(r"(.{1,45}?)\s*[:=|]\s*(.+)", text)
             if m and text.count("|") < 2:
                 self.fact(m[1], m[2], loc)
             else:
                 m = re.search(
-                    r"(?i)\b(договор|опора)(?:\s+подряда)?\s*№\s*([\w./-]+)", text
+                    r"(?i)\b(договор|опора|приказ|сертификат)(?:\s+подряда)?\s*№\s*([\w./-]+)",
+                    text,
                 )
                 if m and text.count("|") < 2:
                     self.fact(m[1], m[2], loc)
 
     def fact(self, key, value, ref, group=""):
         key = ALIASES.get(key.lower().strip(" .:"))
+        if group and key == "Дата":
+            key = "Дата работ"
+        if any(marker in value for marker in ("{{", "[[", "___")):
+            return
         if key and value and len(self.facts) >= 250:
             self.warnings.add(
                 "Извлечены первые 250 полей. Разделите документ, чтобы проверить остальные."
@@ -138,9 +178,19 @@ class Reader:
                 extract_pairs=not (columns or header or len(keys) >= 2),
             )
             if len(keys) >= 2 and any(
-                k in ("дата", "дата работ", "дата монтажа", "опора", "номер опоры")
+                k
+                in (
+                    "дата",
+                    "дата работ",
+                    "дата монтажа",
+                    "опора",
+                    "номер опоры",
+                    "партия",
+                    "полномочия",
+                )
                 for k in keys.values()
             ):
+                header = {}
                 columns = keys
                 continue
             found = {}
@@ -238,26 +288,59 @@ class Reader:
             from docx import Document
 
             doc = Document(stream)
-            for i, para in enumerate(doc.paragraphs, 1):
-                self.line(f"Абзац {i}", para.text)
+            from PIL import Image
+
+            from .forms import inspect_word
+
+            self.layout, self.slots = inspect_word(data, ALIASES)
+            for line in self.layout:
+                if " · ячейка" not in line["ref"]:
+                    self.line(line["ref"], line["text"])
             for i, table in enumerate(doc.tables, 1):
                 self.table(
                     ([c.text for c in row.cells] for row in table.rows), f"Таблица {i}"
                 )
-            if not self.lines:
-                from PIL import Image
-
-                for rel in doc.part.rels.values():
-                    if not rel.is_external and rel.reltype.endswith("/image"):
-                        self.image(
-                            Image.open(io.BytesIO(rel.target_part.blob)), "Скан в Word"
-                        )
+            # Keep table coordinates for maps, even when a label was in another cell.
+            for l in self.layout:
+                if " · ячейка" in l["ref"] and any(
+                    s["ref"] == l["ref"] for s in self.slots
+                ):
+                    self.line(l["ref"], l["text"], False)
+            if not self.slots:
+                self.layout = []
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for i, name in enumerate(
+                    n for n in z.namelist() if n.startswith("word/media/")
+                ):
+                    if i >= 8:
+                        self.warnings.add("Проверены первые 8 встроенных изображений.")
+                        break
+                    ref = f"Рисунок Word {i + 1}"
+                    before = len(self.lines)
+                    try:
+                        image = Image.open(io.BytesIO(z.read(name)))
+                        self.image(image, ref)
+                    except (
+                        ValueError,
+                        OSError,
+                        subprocess.SubprocessError,
+                        Image.DecompressionBombError,
+                    ):
+                        pass
+                    if len(self.lines) == before:
+                        self.warnings.add(ref + " · текст не распознан")
         elif ext == "xlsx":
             from openpyxl import load_workbook
 
+            for name in zipfile.ZipFile(io.BytesIO(data)).namelist():
+                if name.startswith("xl/media/"):
+                    self.warnings.add("Встроенная графика Excel не прочитана.")
+                    break
             wb = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
             for sheet in wb:
-                if sheet.sheet_state == "visible":
+                if sheet.sheet_state != "visible":
+                    self.warnings.add(sheet.title + " · скрытый лист не прочитан")
+                else:
                     self.table(
                         sheet.iter_rows(
                             values_only=True, max_col=min(120, sheet.max_column or 120)
@@ -278,6 +361,7 @@ class Reader:
                     page = doc[i]
                     text = page.get_textpage().get_text_bounded()
                     ref = f"Стр. {i + 1}"
+                    before = len(self.lines)
                     if text.strip():
                         self.line(ref, text)
                         if re.search(
@@ -295,6 +379,10 @@ class Reader:
                             ).to_pil(),
                             ref,
                         )
+                    if len(self.lines) == before:
+                        self.warnings.add(ref + " · текст не распознан")
+                    if text.strip() and tabular.pages[i].images:
+                        self.warnings.add(ref + " · проверьте графику рядом с текстом")
                     page.close()
         elif ext in ("jpg", "jpeg", "png"):
             from PIL import Image, ImageOps
@@ -323,6 +411,8 @@ class Reader:
             )
         return dict(
             lines=self.lines,
+            layout=self.layout,
+            slots=self.slots,
             facts=self.facts,
             items=self.items,
             ocr=self.ocr,
@@ -396,10 +486,11 @@ def raster(data, ext, page):
 
 
 if __name__ == "__main__":
-    import resource
+    if sys.platform == "linux":
+        import resource
 
-    resource.setrlimit(resource.RLIMIT_AS, (1_500_000_000, 1_500_000_000))
-    resource.setrlimit(resource.RLIMIT_CPU, (45, 48))
+        resource.setrlimit(resource.RLIMIT_AS, (1_500_000_000, 1_500_000_000))
+        resource.setrlimit(resource.RLIMIT_CPU, (45, 48))
     if len(sys.argv) == 3:
         raster(sys.stdin.buffer.read(), sys.argv[1], int(sys.argv[2]))
         sys.exit(0)

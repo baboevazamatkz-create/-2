@@ -10,6 +10,7 @@ from typing import Annotated
 
 from fastapi import Depends, Header
 
+from .documents import describe_source
 from .projects import require
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,4 +70,7 @@ def project(con, owner, pid):
         "SELECT state FROM projects WHERE id=? AND owner=?", (pid, owner)
     ).fetchone()
     require(row, "Проект не найден", 404)
-    return json.loads(row[0])
+    p = json.loads(row[0])
+    for doc in p["docs"]:
+        describe_source(p, doc)
+    return p

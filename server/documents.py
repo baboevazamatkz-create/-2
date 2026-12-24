@@ -1,3 +1,4 @@
+import re
 from hashlib import sha256
 from typing import Literal
 
@@ -5,6 +6,121 @@ from pydantic import Field
 
 from .extraction import KEYS
 from .projects import Key, Model, find, now, require, uid
+
+KINDS = {
+    "other": "Прочий источник",
+    "contract": "Договор",
+    "amendment": "Дополнительное соглашение",
+    "card": "Карточка организации",
+    "authority": "Приказ или доверенность",
+    "design": "Рабочая или проектная документация",
+    "journal": "Журнал выполнения работ",
+    "certificate": "Сертификат или паспорт качества",
+    "scheme": "Исполнительная схема",
+    "protocol": "Протокол испытаний",
+    "standard": "Регламент или требование",
+    "estimate": "Ведомость или смета",
+    "schedule": "График",
+    "letter_form": "Бланк письма",
+    "delay_form": "Бланк письма о переносе",
+    "pause_form": "Бланк приостановления",
+    "aosr_form": "Бланк АОСР",
+    "act_form": "Бланк монтажа опоры",
+    "archive": "Образец или входящий документ",
+    "record": "Сведения по объекту",
+}
+SCOPES = {
+    "project": "Проект",
+    "organization": "Организация",
+    "knowledge": "База знаний",
+}
+FORMS = {k for k in KINDS if k.endswith("_form")}
+SITES = {"object", "section", "part"}
+
+
+def classify(d):
+    name = d["name"].lower()
+    text = "\n".join(l["text"] for l in d["lines"][:100]).lower()
+    head = text[:650]
+    source = head + " " + name
+    keys = {f["key"] for f in d["facts"]}
+    if re.search(r"образец|входящ|архивн|пример заполн", source):
+        return "archive"
+    if d.get("slots") or "{{" in text or "[[" in text:
+        if re.search(r"приказ|доверенност", head[:70]):
+            return "archive"
+        if re.search("аоср|освидетельствовани.{0,10}скрыт", source):
+            return "aosr_form"
+        if "опор" in source and ("монтаж" in source or "{{опора" in text):
+            return "act_form"
+        if "приостанов" in source:
+            return "pause_form"
+        if "перенос" in source and "срок" in source:
+            return "delay_form"
+        if re.search(r"письм|бланк|адресат|кому:|отправитель|уведомлени", source):
+            return "letter_form"
+        return "archive"
+    for pattern, kind in [
+        ("дополнительное соглашение|доп[. ]*соглаш", "amendment"),
+        ("приказ|доверенност", "authority"),
+        (
+            "рабочая документац|проектная документац|предусмотрен.*проект|спецификаци|черт[её]ж проекта",
+            "design",
+        ),
+        ("регламент|нормативн|требования к комплекту", "standard"),
+        ("журнал", "journal"),
+        ("сертификат|паспорт качества", "certificate"),
+        ("исполнительная схема", "scheme"),
+        ("протокол испытаний", "protocol"),
+        ("карточка организации", "card"),
+        ("график", "schedule"),
+        ("смета|ведомост", "estimate"),
+    ]:
+        if re.search(pattern, head[:160]) or re.search(pattern, name):
+            return kind
+    if d["items"]:
+        return "estimate"
+    if "Договор" in keys or "договор" in name:
+        return "contract"
+    if "Объект" in keys:
+        return "record"
+    return "other"
+
+
+def describe_source(p, d):
+    if "kind" not in d:
+        d["kind"] = classify(d)
+    if "scope" not in d:
+        attached = [b for b in p["blocks"] if b["id"] in d["blocks"]]
+        company = any(
+            b["type"] == "organization" and b["kind"] == "Генподрядчик"
+            for b in attached
+        )
+        d["scope"] = (
+            "organization"
+            if company and d["kind"] in FORMS | {"authority", "card"}
+            else "knowledge"
+            if any(b["type"] == "knowledge" for b in attached)
+            and d["kind"] in FORMS | {"standard"}
+            else "project"
+        )
+
+
+def series(p, d):
+    # Only like-for-like sources in the same responsibility area can replace one another.
+    targets = tuple(
+        sorted(
+            b["id"]
+            for b in p["blocks"]
+            if b["id"] in d["blocks"]
+            and (
+                b["type"] in SITES
+                or b["type"] == "organization"
+                and d.get("scope") == "organization"
+            )
+        )
+    )
+    return (d["name"], d.get("scope"), d.get("kind"), targets)
 
 
 class Decision(Model):
@@ -15,6 +131,10 @@ class Decision(Model):
 
 
 class Review(Model):
+    kind: str | None = None
+    scope: str | None = None
+    mapping: dict[str, str] = Field(default_factory=dict, max_length=250)
+    replaces: Key | None = None
     build_graph: bool = False
     blocks: list[Key] | None = Field(default=None, min_length=1, max_length=100)
     version: str
@@ -58,6 +178,7 @@ def add_document(p, name, data, content, blocks):
         **content,
     )
     attach(p, doc, blocks)
+    describe_source(p, doc)
     docs.insert(0, doc)
     return doc, True
 
@@ -69,9 +190,50 @@ def review(p, key, decision, role):
         "Документ изменился. Откройте его заново.",
         409,
     )
+    describe_source(p, doc)
+    previous = {
+        k: doc[k]
+        for k in (
+            "status",
+            "revision",
+            "checked",
+            "reviewer",
+            "kind",
+            "scope",
+            "blocks",
+            "facts",
+            "slots",
+        )
+        if k in doc
+    }
     if decision.blocks is not None:
         attach(p, doc, decision.blocks)
     if decision.status == "confirmed":
+        kind = decision.kind or doc["kind"]
+        scope = decision.scope or doc["scope"]
+        require(
+            kind in KINDS and scope in SCOPES,
+            "Проверьте назначение и область источника",
+        )
+        doc.update(kind=kind, scope=scope)
+        slots = {s["id"]: dict(s) for s in doc.get("slots", [])}
+        for loc, field in decision.mapping.items():
+            require(
+                loc in slots and (not field or field in KEYS),
+                "Неизвестное место или поле формы",
+            )
+            slots[loc]["key"] = field
+        if slots:
+            doc["slots"] = list(slots.values())
+        if decision.replaces:
+            old = find(p["docs"], decision.replaces)
+            require(
+                old["status"] == "confirmed"
+                and series(p, old) == series(p, doc)
+                and old["version"] < doc["version"],
+                "Уточните предыдущую редакцию",
+            )
+            doc["replaces"] = old["id"]
         require(len(decision.facts) >= len(doc["facts"]), "Проверьте все поля")
         facts = []
         refs = {line["ref"] for line in doc["lines"]} | {"Вручную"}
@@ -93,14 +255,18 @@ def review(p, key, decision, role):
                 )
             )
         doc["facts"] = facts
+    doc.setdefault("history", []).append(previous)
     doc.update(status=decision.status, revision=uid(), checked=now(), reviewer=role)
 
 
 def confirmed(p):
-    # Only the newest confirmed revision per name supplies fields.
-    names = set()
+    replaced = {d.get("replaces") for d in p["docs"]}
+    seen = set()
     for d in p["docs"]:
-        if d["name"] in names or d["status"] != "confirmed":
+        if d["status"] != "confirmed" or d["id"] in replaced:
             continue
-        names.add(d["name"])
+        key = series(p, d)
+        if key in seen and d.get("kind") in ("other", "record", "estimate", None):
+            continue
+        seen.add(key)
         yield d
