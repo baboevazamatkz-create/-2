@@ -158,6 +158,10 @@ export function Composer() {
           <ScrollText />
           Подготовить акт
         </button>
+        <button onClick={() => command('Подготовь АОСР')}>
+          <FileText />
+          АОСР
+        </button>
         <button onClick={() => command('Собрать спецификацию')}>
           <Table2 />
           Собрать спецификацию

@@ -1,8 +1,9 @@
 """Deterministic orchestration. Text from files is data, never an instruction."""
 
 import io
-import re
+import json
 from decimal import Decimal
+from hashlib import sha256
 from typing import Literal
 
 from openpyxl import Workbook
@@ -10,7 +11,9 @@ from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
 from .documents import confirmed
+from .evidence import Evidence, mentioned, ref, unique
 from .extraction import KEYS
+from .forms import form_text
 from .projects import Model, find, now, require, uid
 from .word import TAG, fill
 
@@ -39,162 +42,328 @@ ACT = """Акт о монтаже опоры № {{Опора}}
 Рабочий чертёж: {{Чертёж}}
 
 Представители сторон     __________________"""
-TEMPLATES = {"letter": LETTER, "act": ACT}
-TITLES = {"letter": "Письмо заказчику", "act": "Акт монтажа опоры"}
+AOSR = """Акт освидетельствования скрытых работ
+Объект: {{Объект}}
+Застройщик: {{Застройщик}}
+Исполнитель: {{Генподрядчик}}
+Проектировщик: {{Проектировщик}}
+Работы по журналу: {{Работы}}
+Участок: {{Участок}}. Оси: {{Оси}}. Отметка: {{Отметка}}
+Дата работ: {{Дата работ}}
+Рабочая документация: {{Чертёж}}. Лист: {{Лист}}. Редакция: {{Редакция}}
+Применённые материалы: {{Материал}}. Партия: {{Партия}}
+Документ качества: {{Сертификат}}
+Исполнительная схема: {{Исполнительная схема}}
+Результаты испытаний: {{Протокол}}
+Представитель исполнителя: {{Подписант}}. Основание: {{Приказ}}
+Заключение комиссии и подписи: __________________"""
+DELAY = """О согласовании переноса сроков
+Просим согласовать перенос срока выполнения работ по договору № {{Договор}} на объекте «{{Объект}}».
+Срок по договору: {{Период}}. Предлагаемый срок: {{Новый срок}}.
+Основание переноса: {{Основание}}."""
+ENVELOPE = """{{Генподрядчик}}
+Кому: {{Заказчик}}
+{{Адресат}}
+{{Контакты}}
+{{Реквизиты}}
+
+"""
+TEMPLATES = {
+    "letter": LETTER,
+    "delay": ENVELOPE + DELAY + "\n\n{{Подписант}}",
+    "act": ACT,
+    "aosr": AOSR,
+}
+TITLES = {
+    "letter": "Письмо заказчику",
+    "delay": "Письмо о переносе сроков",
+    "act": "Акт монтажа опоры",
+    "aosr": "АОСР · скрытые работы",
+}
+FORM_KINDS = {
+    "letter": ["pause_form", "letter_form"],
+    "delay": ["delay_form", "letter_form"],
+    "aosr": ["aosr_form"],
+    "act": ["act_form"],
+}
+PLAN = [
+    "Определить объект и организацию",
+    "Сверить документы и основания",
+    "Выбрать форму",
+    "Заполнить и проверить DOCX",
+]
 
 
 class Order(Model):
-    type: Literal["letter", "act"]
+    type: Literal["letter", "delay", "act", "aosr"]
     query: str = Field(max_length=600)
-    block: str = ""
-    template: str = ""
-    record: str = ""
-    selections: dict[str, str] = Field(default_factory=dict, max_length=30)
+    block: str = Field(default="", max_length=64)
+    organization: str = Field(default="", max_length=64)
+    template: str = Field(default="", max_length=64)
+    record: str = Field(default="", max_length=240)
+    selections: dict[str, str] = Field(default_factory=dict, max_length=50)
+    partial: bool = False
 
 
-def ref(d, loc):
-    return dict(doc=d["id"], name=d["name"], ref=loc, version=d["version"])
-
-
-def options(p, order):
-    templates = []
-    docs = list(confirmed(p))
-    for d in docs:
-        if not any("{{" in part["text"] for part in d["lines"]):
+def select_form(graph, order):
+    kind = order["type"]
+    choices = FORM_KINDS[kind]
+    ranked = []
+    for d in graph.docs:
+        if d["kind"] not in choices:
             continue
-        body = "\n".join(l["text"] for l in d["lines"])
-        tags = TAG.findall(body)
-        if tags and all(k in KEYS for k in tags) and len(body) < 10000:
-            if ("Опора" in tags or bool(re.search(r"\bакт\b", d["name"], re.I))) == (
-                order["type"] == "act"
-            ):
-                templates.append(dict(id=d["id"], name=d["name"], body=body))
-    return templates
+        # Never use another participant's stationery for an outgoing letter.
+        orgs = [
+            b["id"]
+            for b in graph.blocks.values()
+            if b["id"] in d["blocks"] and b["type"] == "organization"
+        ]
+        if orgs and (len(orgs) != 1 or graph.company not in orgs):
+            continue
+        priority = (
+            choices.index(d["kind"]),
+            ("organization", "project", "knowledge").index(d["scope"]),
+        )
+        ranked.append((priority, d))
+    ranked.sort(key=lambda pair: pair[0])
+    supplied = order["template"]
+    selected = None
+    error = ""
+    if supplied and supplied != "builtin":
+        selected = next((d for _, d in ranked if d["id"] == supplied), None)
+        if not selected:
+            error = "Выбранная форма недоступна или отозвана. Выберите форму заново."
+    elif not supplied and ranked:
+        if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
+            error = "Найдено несколько подходящих форм. Выберите одну."
+        else:
+            selected = ranked[0][1]
+    if graph.blocked:
+        error = "Уточните область поручения"
+    if not supplied and not ranked and any(d["kind"] in choices for d in graph.pending):
+        error = "Подтвердите предложенный бланк или явно выберите встроенный образец."
+    if selected:
+        slots = selected.get("slots", [])
+        if slots:
+            text = form_text(selected["layout"], slots)
+        else:
+            text = "\n".join(l["text"] for l in selected["lines"])
+        if (
+            not selected["name"].lower().endswith(".docx")
+            or not TAG.findall(text)
+            or any(k not in KEYS for k in TAG.findall(text))
+        ):
+            error = "Проверьте карту полей и формат выбранного бланка DOCX."
+        if any(
+            not s["key"] and not s["raw"].startswith("_") and s["raw"] for s in slots
+        ):
+            error = "Сопоставьте метки в карте полей бланка."
+    else:
+        text = TEMPLATES[kind] if not error else ""
+    return (
+        selected,
+        text,
+        error,
+        [
+            dict(id=d["id"], name=d["name"], version=d["version"], scope=d["scope"])
+            for _, d in ranked
+        ],
+    )
 
 
 def assemble(p, order):
-    templates = options(p, order)
     kind = order["type"]
-    choice = order["template"]
-    if not choice and len(templates) == 1:
-        choice = templates[0]["id"]
-    template = next((t for t in templates if t["id"] == choice), None)
-    text = template["body"] if template else TEMPLATES[kind]
-    fields = dict.fromkeys(TAG.findall(text))
-    objects = [b for b in p["blocks"] if b["type"] in ("object", "part", "section")]
-    target = order["block"]
-    if not target:
-        matches = [
-            b["id"]
-            for b in objects
-            if len(b["name"]) >= 3 and b["name"].casefold() in order["query"].casefold()
-        ]
-        if len(matches) == 1:
-            target = matches[0]
-    if not target and len(objects) == 1:
-        target = objects[0]["id"]
-    require(not target or any(b["id"] == target for b in objects), "Объект не найден")
-    values = {k: [] for k in fields}
-    records = {}
-    support = re.search(
-        r"опор[аыуюе]?\s*(?:№|номер|#)?\s*(\d+[а-яa-z-]*)", order["query"].lower()
+    graph = Evidence(p, order["query"], order["block"], order.get("organization", ""))
+    template, text, error, options = select_form(graph, order)
+    template_id = template["id"] if template else ("" if error else "builtin")
+    tags = list(dict.fromkeys(TAG.findall(text)))
+    fields = {}
+    values = {}
+    jobs = graph.jobs(kind) if kind in ("aosr", "act") else []
+    ambiguous_support = (
+        kind == "act"
+        and not any(ch.isdigit() for ch in order["query"])
+        and len([r for r in graph.rows("journal") if r.one("Опора")]) > 1
     )
-    for d in confirmed(p):
-        attached = {b["id"] for b in objects if b["id"] in d["blocks"]}
-        if attached and (target not in attached or len(attached) > 1):
-            continue
-        if (
-            kind == "act"
-            and "Дата работ" in fields
-            and not attached
-            and len(objects) > 1
-        ):
-            # A journal without an unambiguous site cannot supply a work record.
-            skip_record = True
-        else:
-            skip_record = False
-        for i, f in enumerate(d["facts"]):
-            k = f["key"]
-            if f["state"] != "confirmed" or k not in fields:
-                continue
-            if kind == "act" and k in ("Работы", "Опора", "Дата работ"):
-                if skip_record:
-                    continue
-                # Letters or header dates alone cannot become a work journal.
-                if (
-                    not f["group"]
-                    and not re.search("журнал|монтаж", d["name"], re.I)
-                    and not any(
-                        fact["state"] == "confirmed" and fact["key"] == "Опора"
-                        for fact in d["facts"]
-                    )
-                ):
-                    continue
-                record = d["id"] + ":" + f["group"]
-                records.setdefault(record, []).append(f)
-            else:
-                record = ""
-            values[k].append(
-                dict(
-                    **ref(d, f["ref"]),
-                    value=f["value"],
-                    id=f"{d['revision']}:{i}",
-                    record=record,
-                )
-            )
-    groups = []
-    for rid, facts in records.items():
-        nums = [f["value"].strip("№ ").lower() for f in facts if f["key"] == "Опора"]
-        if support and (len(set(nums)) != 1 or support[1] not in nums):
-            continue
-        groups.append(
-            dict(
-                id=rid,
-                label=" · ".join(f["value"] for f in facts)
-                + " — "
-                + find(p["docs"], rid.split(":")[0])["name"],
-            )
+    selected = order["record"] or (
+        jobs[0].id if len(jobs) == 1 and not ambiguous_support else ""
+    )
+    job = next((j for j in jobs if j.id == selected), None)
+    links = graph.job_links(job, kind)
+    groups = [
+        dict(
+            id=r.id,
+            label=" · ".join(v["value"] for opts in r.facts.values() for v in opts)
+            + " — "
+            + r.doc["name"],
         )
-    selected = order["record"] or (groups[0]["id"] if len(groups) == 1 else "")
-    allowed = {g["id"] for g in groups}
-    for k, opts in values.items():
-        opts = [
-            o
-            for o in opts
-            if not o["record"] or (selected in allowed and o["record"] == selected)
-        ]
+        for r in jobs
+    ]
+    if jobs and not job:
+        graph.conflicts.append("Уточните строку журнала работ.")
+    authorities = graph.authority(kind)
+    if len(authorities) > 1:
+        graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
+
+    def source(key):
+        if key in ("Подписант", "ФИО", "Должность", "Приказ", "Полномочия"):
+            if len(authorities) != 1:
+                return []
+            row = authorities[0]
+            return row.get(key) or (row.get("ФИО") if key == "Подписант" else [])
+        if kind in ("aosr", "act") and key in (
+            "Партия",
+            "Материал",
+            "Чертёж",
+            "Опора",
+            "Работы",
+            "Дата работ",
+            "Оси",
+            "Отметка",
+            "Лист",
+            "Редакция",
+            "Участок",
+            "Конструкция",
+            "Сертификат",
+            "Исполнительная схема",
+            "Протокол",
+        ):
+            return links.get(key, [])
+        if key in ("Заказчик", "Застройщик"):
+            vals = graph.participants(key)
+            if not vals and key == "Застройщик":
+                vals = graph.participants("Заказчик")
+            if not vals and key == "Заказчик":
+                vals = graph.participants("Застройщик")
+            return vals
+        if key in ("Период", "Основание", "Новый срок", "Работы") and kind == "letter":
+            other = [f for r in graph.rows("record", "other") for f in r.get(key)]
+            if other:
+                return other
+        if key == "Аванс":
+            return graph.contractual(key)
+        if key in ("Генподрядчик", "Объект") and not graph.blocked:
+            opts = graph.participants(key)
+            card = graph.company if key == "Генподрядчик" else graph.site
+            if (
+                card
+                and opts
+                and any(
+                    not mentioned(graph.blocks[card]["name"], x["value"]) for x in opts
+                )
+            ):
+                graph.conflicts.append("Карточка и документ расходятся · " + key)
+                return []
+            return opts
+        return graph.participants(key)
+
+    # Collect core evidence even when stationery only offers a body slot.
+    needed = dict.fromkeys(tags + TAG.findall(TEMPLATES[kind]))
+    positions = {d["id"]: idx for idx, d in enumerate(p["docs"])}
+    for k in needed:
+        if k == "Текст письма":
+            continue
+        opts = source(k) if not graph.blocked else []
+        opts = sorted(opts, key=lambda x: positions[x["doc"]])
         values[k] = opts
         chosen = order["selections"].get(k)
-        if chosen:
-            fields[k] = next((o for o in opts if o["id"] == chosen), None)
-        elif len({o["value"] for o in opts}) == 1:
-            fields[k] = opts[0]
-    body = fill(text, fields)
-    # Show where to check missing fields, never the unreviewed values.
-    missing = {k for k, v in fields.items() if not v and not values[k]}
+        fields[k] = (
+            next((o for o in opts if o["id"] == chosen), None)
+            if chosen
+            else unique(opts)
+        )
+        if not fields[k] and (chosen or len(opts) > 1):
+            graph.conflicts.append("Уточните значение · " + k)
+    if template and template["kind"] == "letter_form" and "Текст письма" not in tags:
+        error = "Укажите в карте бланка место для текста письма."
+        # The original single-field sample is available as a trial, never as a complete letter.
+        if not order["query"].strip():
+            error = ""
+    if "Текст письма" in tags:
+        if kind in ("delay", "letter"):
+            paragraph = (
+                DELAY
+                if kind == "delay"
+                else LETTER.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
+            )
+            text = text.replace("{{Текст письма}}", paragraph)
+        else:
+            error = "В акте обнаружено поле текста письма. Проверьте назначение формы."
+    missing = [k for k, v in fields.items() if not v]
     pending = []
-    for doc in p["docs"]:
-        if doc["status"] != "review":
-            continue
-        sites = {b["id"] for b in objects if b["id"] in doc["blocks"]}
-        if sites and target and target not in sites:
-            continue
-        keys = sorted(missing & {f["key"] for f in doc["facts"]})
+    for d in graph.pending:
+        keys = sorted(set(missing) & {f["key"] for f in d["facts"]})
+        if d["kind"] in FORM_KINDS[kind]:
+            keys.append("Форма")
         if keys:
-            pending.append({"id": doc["id"], "name": doc["name"], "keys": keys})
-    return dict(
-        **order,
-        pending=pending,
-        body=body,
-        title=TITLES[kind],
-        fields=fields,
-        values=values,
-        records=groups,
-        activeRecord=selected,
-        activeTemplate=template["id"] if template else "builtin",
-        activeBlock=target,
-        templates=[dict(id=t["id"], name=t["name"]) for t in templates],
+            pending.append({"id": d["id"], "name": d["name"], "keys": keys})
+    warning = list(dict.fromkeys(graph.issues))
+    if template_id == "builtin":
+        warning.append("Используется встроенный образец. Проверьте применимость формы.")
+    if kind == "aosr" and not job:
+        warning.append(
+            "Работы не подтверждены записью журнала. Проектные сведения не подставлены как факт."
+        )
+    if not authorities:
+        warning.append("Нет однозначно подтверждённых полномочий подписанта.")
+    candidates = list(dict.fromkeys(graph.conflicts))
+    if error:
+        warning.insert(0, error)
+    signature = json.dumps(
+        [
+            kind,
+            graph.site,
+            graph.company,
+            fields,
+            template_id,
+            template and template["revision"],
+            text,
+            candidates,
+            error,
+        ],
+        ensure_ascii=False,
+        sort_keys=True,
     )
+    basis = sha256(signature.encode()).hexdigest()
+    artifact = order.get("artifact") or {}
+    if artifact.get("basis") != basis:
+        artifact = {}
+    blocked = bool(error or graph.blocked)
+    if blocked:
+        artifact = {}
+    body = fill(text, fields)
+    if not body:
+        body = error
+    return {
+        **order,
+        "artifact": artifact,
+        "basis": basis,
+        "pending": pending,
+        "body": body,
+        "title": TITLES[kind],
+        "fields": fields,
+        "values": values,
+        "records": groups,
+        "activeRecord": job.id if job else "",
+        "activeTemplate": template_id,
+        "activeBlock": graph.site,
+        "activeCompany": graph.company,
+        "templates": options,
+        "warnings": warning,
+        "conflicts": candidates,
+        "missing": missing,
+        "blocked": blocked,
+        "stage": (
+            "blocked"
+            if blocked
+            else "verified"
+            if artifact
+            else "failed"
+            if order.get("failure")
+            else "review"
+        ),
+        "plan": PLAN,
+    }
 
 
 def save_order(p, order, key=None):
@@ -204,10 +373,15 @@ def save_order(p, order, key=None):
     )
     data = order.model_dump()
     if key:
-        find(p["drafts"], key).update(data)
+        saved = find(p["drafts"], key)
+        require(saved["type"] == order.type, "Нельзя заменить вид поручения")
+        saved.update(data)
     else:
         require(len(p["drafts"]) < 100, "Лимит — 100 черновиков на проект")
-        p["drafts"].insert(0, dict(**data, id=uid(), created=now()))
+        saved = dict(**data, id=uid(), created=now(), events=[])
+        p["drafts"].insert(0, saved)
+    p["activeTask"] = saved["id"]
+    return saved
 
 
 def specification(p):

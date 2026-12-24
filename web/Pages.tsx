@@ -139,6 +139,19 @@ export function Orders() {
       <div className="content">
         <h2>Новое поручение</h2>
         <Composer />
+        {p.journey?.length ? (
+          <details className="task-log">
+            <summary>История поручений · {p.journey.length}</summary>
+            {[...p.journey].reverse().map((j, i) => (
+              <div key={i}>
+                <span>{j.query}</span>
+                <small>
+                  {j.method} · {j.ms} мс
+                </small>
+              </div>
+            ))}
+          </details>
+        ) : null}
         <h2>Черновики</h2>
         <div className="surface">
           {p.drafts.length ? (
@@ -149,11 +162,22 @@ export function Orders() {
                   <span className="badge blue">{d.type === 'letter' ? <Mail /> : <ScrollText />}</span>
                   <div className="grow">
                     <b>{d.title}</b>
-                    <small>{d.query}</small>
+                    <small>
+                      {p.activeTask === d.id ? 'В работе · ' : ''}
+                      {d.query}
+                    </small>
                   </div>
                   <span className="date">{fmt(d.created)}</span>
                   <span className={'status ' + (missing ? 'review' : 'confirmed')}>
-                    {missing ? 'Уточнить поля: ' + missing : 'Поля заполнены'}
+                    {d.stage === 'failed'
+                      ? 'Ошибка сборки'
+                      : d.blocked
+                        ? 'Уточнить выбор'
+                        : missing
+                          ? 'Пропуски · ' + missing
+                          : d.artifact.sha256
+                            ? 'Word проверен'
+                            : 'Проверить'}
                   </span>
                   <ChevronRight className="end" />
                 </button>

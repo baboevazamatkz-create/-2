@@ -225,6 +225,14 @@ class Evidence:
                 continue
             if owners and owners != {self.company}:
                 continue
+            if (
+                len(companies) > 1
+                and not owners
+                and d["kind"] in {"card", "authority", "contract", "amendment"} | FORMS
+                and d["scope"] != "knowledge"
+            ):
+                self.excluded.append(d)
+                continue
             if d["scope"] == "organization" and len(companies) > 1 and not owners:
                 continue
             if (
@@ -239,6 +247,22 @@ class Evidence:
                 self.pending.append(d)
                 continue
             if d["id"] not in approved or self.blocked:
+                continue
+            doc_sites = [
+                f["value"]
+                for f in d["facts"]
+                if f["state"] == "confirmed" and f["key"] == "Объект"
+            ]
+            if (
+                self.site
+                and doc_sites
+                and any(
+                    not mentioned(self.blocks[self.site]["name"], value)
+                    for value in doc_sites
+                )
+            ):
+                self.excluded.append(d)
+                self.conflicts.append("Уточните объект документа · " + d["name"])
                 continue
             self.docs.append(d)
             if d["kind"] in FORMS | {"archive"}:
@@ -260,6 +284,16 @@ class Evidence:
                 self.conflicts.append(
                     "Несколько договоров. Уточните номер в поручении."
                 )
+        if len(self.contracts) > 1 and len(self.contract_ids) == 1:
+            clients = {
+                norm(f["value"]) for r in self.contracts for f in r.get("Заказчик")
+            }
+            if len(clients) > 1:
+                self.conflicts.append(
+                    "Номер договора совпадает у разных заказчиков. Уточните стороны."
+                )
+                self.contract_ids = set()
+                self.blocked = True
         self.amendments = [
             r for r in self.rows("amendment") if r.one("Договор") in self.contract_ids
         ]
@@ -288,8 +322,16 @@ class Evidence:
 
     def authority(self, kind, role="Генподрядчик"):
         allowed = []
+        if self.blocked or len(self.contract_ids) > 1:
+            return allowed
         for r in self.rows("authority"):
             mandate = norm(r.one("Полномочия"))
+            if any(
+                f["key"] in ("Действует до", "Действует с", "Статус")
+                and f["state"] != "confirmed"
+                for f in r.doc["facts"]
+            ):
+                continue
             if not r.one("Приказ") or not r.valid() or not mandate:
                 continue
             if re.search(r"\bне\b|запре|отмен|без прав|исключ|отозв", mandate):
@@ -320,6 +362,18 @@ class Evidence:
                 and b["kind"] == role
                 and b["id"] in r.doc["blocks"]
             ]
+            if (
+                not parties
+                and len(
+                    [
+                        b
+                        for b in self.blocks.values()
+                        if b["type"] == "organization" and b["id"] in r.doc["blocks"]
+                    ]
+                )
+                != 1
+            ):
+                continue
             if len(cards) > 1 or (not cards and not parties):
                 continue
             company = r.one(role)
@@ -346,7 +400,7 @@ class Evidence:
         if len(self.contract_ids) > 1:
             return []
         values = self.contractual(key)
-        if values:
+        if values or any(r.get(key) for r in self.amendments):
             return values
         rows = self.rows("other", "record", "card") + [
             r for r in self.rows("contract") if not r.get("Договор") and r.valid()
@@ -358,6 +412,12 @@ class Evidence:
             r"опор[аыуюе]?\s*(?:№|номер|#)?\s*(\d+[а-яa-z-]*)", norm(self.query)
         )
         jobs = []
+        query = re.sub(r"(?i)^.*?(?:завершили|закончили)\s+", "", self.query)
+        if self.site:
+            query = re.sub(
+                re.escape(self.blocks[self.site]["name"]), "", query, flags=re.I
+            )
+        area = re.search(r"(?i)на участке\s+([^,.;]+)", query)
         for r in self.rows("journal"):
             if not r.valid() or not r.one("Работы"):
                 continue
@@ -366,7 +426,9 @@ class Evidence:
                     continue
                 if support and norm(r.one("Опора")).strip("№ ") != support[1]:
                     continue
-            elif not work_match(r.one("Работы"), self.query):
+            elif area and norm(r.one("Участок")) != norm(area[1]):
+                continue
+            elif not work_match(r.one("Работы"), query):
                 continue
             jobs.append(r)
         return jobs

@@ -32,6 +32,7 @@ import { Documents, Orders, Specification } from './Pages'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './style.css'
+import './workflow.css'
 
 function Sidebar() {
   const { p, page, state, go, open } = useApp()
@@ -159,24 +160,20 @@ function App({ initial }: { initial: State }) {
       tell((err as Error).message)
     }
   }
-  const command = async (query: string) => {
-    if (busy) return
-    const s = query.toLowerCase()
-    if (/спецификац|собер[иь].*ведомост/.test(s)) {
-      go('spec')
-      return
-    }
-    const type = /письм|приостанов|уведомлени/.test(s)
-      ? 'letter'
-      : /(^|\s)акт(а|\s|$)|монтаж.*опор/.test(s)
-        ? 'act'
-        : ''
-    if (!type || /^(как|где|что|кто|како|найди|когда|сколько)/.test(s)) {
-      open({ type: state.connected ? 'integrations' : 'search', query })
-      return
-    }
-    const saved = await save('/orders', { query, type })
-    if (saved) open({ type: 'draft', id: saved.project.drafts[0].id })
+  const command = async (query: string, task?: string, proposal?: string) => {
+    if (busy || !query.trim()) return
+    const next = await save('/command', { query, task, proposal, version: p.version })
+    const result = next?.result
+    if (!next || !result) return
+    const draft = next.project.drafts.find((d) => d.id === result.draft)
+    if (result.kind === 'spec') return go('spec')
+    if (result.kind === 'search') return open({ type: 'search', query })
+    if (draft) {
+      if (result.kind === 'download' && draft.artifact.sha256)
+        await file('/orders/' + draft.id + '/word', 'Черновик · ' + draft.title + '.docx')
+      if (result.answer) tell(result.answer)
+      setLayers([{ type: 'draft', id: draft.id }])
+    } else open({ type: 'answer', query, outcome: result })
   }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
@@ -246,7 +243,7 @@ function App({ initial }: { initial: State }) {
             if (e.target === e.currentTarget) close()
           }}
         >
-          <Panels layer={l} />
+          <Panels key={p.id + l.type + (l.id || '')} layer={l} />
         </div>
       ))}
       {toast && (

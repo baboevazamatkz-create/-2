@@ -32,6 +32,9 @@ def database():
 with database() as db:
     db.executescript("""
         PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS artifacts(
+            project TEXT,task TEXT,basis TEXT,sha256 TEXT NOT NULL,data BLOB NOT NULL,
+            PRIMARY KEY(project,task,basis));
         CREATE TABLE IF NOT EXISTS owners(id TEXT PRIMARY KEY,role TEXT,active TEXT);
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,owner TEXT,name TEXT,state TEXT);
         CREATE INDEX IF NOT EXISTS project_owners ON projects(owner);

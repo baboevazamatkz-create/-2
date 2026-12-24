@@ -1,0 +1,278 @@
+import { useState } from 'react'
+import { ArrowUp, FileSearch, Link2, History, ShieldCheck } from 'lucide-react'
+import { useApp, type Outcome, type Draft, type Detail, fmt } from './model'
+import { Modal } from './Panels'
+
+export const tasks: Record<string, string> = {
+  advance: 'Условия аванса',
+  signers: 'Полномочия на подпись',
+  checklist: 'Комплектность ПТО',
+  act: 'Акт монтажа опоры',
+  aosr: 'Акт скрытых работ',
+  letter: 'Письмо о приостановлении',
+  delay: 'Перенос сроков',
+  search: 'Поиск по проекту',
+  spec: 'Спецификация',
+}
+
+export function FollowUp({ id }: { id?: string }) {
+  const { busy, command } = useApp()
+  const [text, set] = useState('')
+  return (
+    <form
+      className="next-command"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (text.trim()) {
+          command(text, id)
+          set('')
+        }
+      }}
+    >
+      <input
+        maxLength={600}
+        value={text}
+        onChange={(e) => set(e.target.value)}
+        aria-label="Продолжить поручение"
+        placeholder="Уточните задачу или задайте вопрос…"
+      />
+      <button className="icon send" title="Продолжить" disabled={busy || !text.trim()}>
+        <ArrowUp />
+      </button>
+    </form>
+  )
+}
+export function Answer({ query, result }: { query: string; result: Outcome }) {
+  const { p, open, command, busy } = useApp()
+  const suggestion = result.intent.startsWith('suggest_') ? result.intent.slice(8) : ''
+  const sources = result.sources.filter(
+    (s, i, list) => list.findIndex((v) => v.doc === s.doc && v.ref === s.ref) === i,
+  )
+  return (
+    <Modal title={tasks[result.intent] || 'Уточнение задачи'}>
+      <section className="answer-panel stack">
+        <small>
+          {p.blocks[0].name} · {result.method}
+        </small>
+        <b>{query}</b>
+        <div className="reply-body">{result.answer}</div>
+        {suggestion && (
+          <button
+            className="btn primary"
+            disabled={busy}
+            onClick={() => command(query, undefined, suggestion)}
+          >
+            Подготовить черновик
+          </button>
+        )}
+        {sources.length > 0 && (
+          <>
+            <h3>Основания · {sources.length}</h3>
+            {sources.map((s) => (
+              <button
+                key={s.doc + s.ref}
+                className="source"
+                onClick={() => open({ type: 'document', id: s.doc, ref: s.ref })}
+              >
+                <Link2 />
+                {s.name} · версия {s.version} · {s.ref}
+              </button>
+            ))}
+          </>
+        )}
+        <button className="source" onClick={() => open({ type: 'search', query })}>
+          <FileSearch />
+          Искать в документах
+        </button>
+      </section>
+      <FollowUp />
+    </Modal>
+  )
+}
+
+type ReviewSettings = { kind: string; scope: string; mapping: Record<string, string>; replaces?: string }
+export function SourceSetup({
+  doc,
+  settings,
+  change,
+  focus,
+}: {
+  doc: Detail
+  settings: ReviewSettings
+  change: (s: ReviewSettings) => void
+  focus: (s: string) => void
+}) {
+  const { p, state } = useApp()
+  const slots = doc.slots || []
+  const old = p.docs.filter(
+    (d) =>
+      d.version < doc.version &&
+      d.name === doc.name &&
+      d.status === 'confirmed' &&
+      d.kind === settings.kind &&
+      d.scope === settings.scope,
+  )
+  return (
+    <>
+      <div className="source-setup">
+        <label>
+          Назначение
+          <select
+            value={settings.kind}
+            onChange={(e) => change({ ...settings, kind: e.target.value, replaces: undefined })}
+          >
+            {Object.entries(state.kinds).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Область данных
+          <select
+            value={settings.scope}
+            onChange={(e) => change({ ...settings, scope: e.target.value, replaces: undefined })}
+          >
+            {Object.entries(state.scopes).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {old.length > 0 && (
+        <label>
+          Замена редакции
+          <select
+            value={settings.replaces || ''}
+            onChange={(e) => change({ ...settings, replaces: e.target.value || undefined })}
+          >
+            <option value="">Не указывать замену</option>
+            {old.map((d) => (
+              <option key={d.id} value={d.id}>
+                Заменяет версию {d.version}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {slots.length > 0 && (
+        <details className="map-panel" open={doc.status === 'review'}>
+          <summary>
+            Карта полей · {slots.filter((s) => settings.mapping[s.id]).length} из {slots.length}
+          </summary>
+          <p>
+            Нажмите на координату для сверки. Проверяйте бланк и реквизиты до подтверждения. Если это пример,
+            выберите «Образец или входящий документ».
+          </p>
+          {slots.map((s, i) => (
+            <div key={s.id} className="map-entry">
+              <button className="source" onClick={() => focus(s.ref)}>
+                <b>{s.label}</b>
+                <small>
+                  {s.ref}
+                  {s.learned && ' · по версии ' + s.learned}
+                </small>
+              </button>
+              <select
+                aria-label={'Поле формы ' + (i + 1)}
+                value={settings.mapping[s.id] || ''}
+                onFocus={() => focus(s.ref)}
+                onChange={(e) =>
+                  change({ ...settings, mapping: { ...settings.mapping, [s.id]: e.target.value } })
+                }
+              >
+                <option value="">Не заполнять</option>
+                {state.keys.map((k) => (
+                  <option key={k}>{k}</option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </details>
+      )}
+      {doc.history?.some((h) => h.checked) && (
+        <details className="map-panel">
+          <summary>Предыдущие решения</summary>
+          {doc.history
+            .filter((h) => h.checked)
+            .map((h, i) => (
+              <p key={i}>
+                {fmt(h.checked!)} · {h.reviewer} · {h.status === 'rejected' ? 'Отклонено' : 'Подтверждено'}
+              </p>
+            ))}
+        </details>
+      )}
+    </>
+  )
+}
+
+export function DraftStatus({ draft: d }: { draft: Draft }) {
+  const { command, busy } = useApp()
+  return (
+    <>
+      {d.failure && (
+        <div role="alert" className="notice">
+          {d.failure}
+        </div>
+      )}
+      {d.warnings.map((w) => (
+        <div className="notice" key={w}>
+          {w}
+        </div>
+      ))}
+      {d.conflicts.map((w) => (
+        <div key={w} className="notice issue">
+          {w}
+        </div>
+      ))}
+      {d.artifact.sha256 && (
+        <div className="file-proof">
+          <ShieldCheck />
+          <div>
+            <b>Черновик Word проверен</b>
+            <small>
+              {Math.ceil((d.artifact.size || 0) / 1024)} КБ · SHA-256 {d.artifact.sha256.slice(0, 12)}…
+            </small>
+          </div>
+        </div>
+      )}
+      <div className="quick-follow">
+        <button
+          disabled={busy}
+          onClick={() =>
+            command(
+              d.type === 'act' || d.type === 'aosr'
+                ? 'Кто должен подписать этот акт?'
+                : 'Кто подписывает письмо?',
+              d.id,
+            )
+          }
+        >
+          Кто подписывает?
+        </button>
+        <button disabled={busy} onClick={() => command('Проверь комплектность', d.id)}>
+          Комплектность
+        </button>
+      </div>
+      <details className="map-panel">
+        <summary>
+          <History size={14} /> Ход поручения
+        </summary>
+        <p>{d.query}</p>
+        <ol>
+          {d.plan.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ol>
+        {d.events?.map((e, i) => (
+          <p key={i}>
+            <b>{e.action}</b> · {e.detail}
+          </p>
+        ))}
+      </details>
+    </>
+  )
+}

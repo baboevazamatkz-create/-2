@@ -14,17 +14,25 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import knowledge
+from . import artifacts, knowledge, workflow
 from . import orchestrator as tasks
 from . import projects as graph
 from .bridge import authorize_mcp, endpoint, mcp
-from .demo import demo
-from .documents import KINDS, SCOPES, Placement, Review, add_document, attach, review
+from .demo import demo, field_lab
+from .documents import (
+    FORMS,
+    KINDS,
+    SCOPES,
+    Placement,
+    Review,
+    add_document,
+    attach,
+    review,
+)
 from .extraction import KEYS, MAX_BYTES, extract, render_scan
 from .integrations import router as integrations
 from .projects import find, require
 from .storage import Owner, database, project
-from .word import word_export
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -184,6 +192,14 @@ def add_project(data: graph.Import, owner: Owner):
         return snapshot(con, owner)
 
 
+@app.post("/api/lab")
+def lab(owner: Owner):
+    pair = field_lab()
+    with database() as con:
+        create(con, owner, pair)
+        return snapshot(con, owner)
+
+
 @app.post("/api/example")
 def add_example(owner: Owner):
     with database() as con:
@@ -330,22 +346,47 @@ def decide(pid: str, key: str, data: Review, owner: Owner):
         role = con.execute("SELECT role FROM owners WHERE id=?", (owner,)).fetchone()[0]
         review(p, key, data, role)
         if data.build_graph and data.status == "confirmed":
-            graph.from_document(p, find(p["docs"], key))
+            approved = find(p["docs"], key)
+            if approved["kind"] not in FORMS | {"archive"}:
+                graph.from_document(p, approved)
+        # Refresh the active draft eagerly. Inactive drafts are rechecked when resumed.
+        active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
+        if active:
+            artifacts.ensure(con, p, active)
     return snapshot_for(owner, p)
+
+
+@app.post(BASE + "/command")
+def command(pid: str, data: workflow.Command, owner: Owner):
+    with database() as con:
+        require(
+            con.execute(
+                "SELECT 1 FROM projects WHERE id=? AND owner=?", (pid, owner)
+            ).fetchone(),
+            "Проект не найден",
+            404,
+        )
+    intent, method = workflow.interpret(data.query, data.proposal)
+    with edit(owner, pid) as (con, p):
+        result = workflow.execute(con, p, data, intent, method)
+    return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 
 @app.post(BASE + "/orders")
 def order(pid: str, data: tasks.Order, owner: Owner, key: str = ""):
-    with edit(owner, pid) as (_, p):
-        tasks.assemble(p, data.model_dump())
-        tasks.save_order(p, data, key)
+    with edit(owner, pid) as (con, p):
+        saved = tasks.save_order(p, data, key)
+        artifacts.ensure(con, p, saved)
     return snapshot_for(owner, p)
 
 
 @app.delete(BASE + "/orders/{key}")
 def delete_order(pid: str, key: str, owner: Owner):
-    with edit(owner, pid) as (_, p):
+    with edit(owner, pid) as (con, p):
         p["drafts"].remove(find(p["drafts"], key))
+        if p.get("activeTask") == key:
+            p.pop("activeTask")
+        con.execute("DELETE FROM artifacts WHERE project=? AND task=?", (pid, key))
     return snapshot_for(owner, p)
 
 
@@ -354,15 +395,7 @@ def word(pid: str, key: str, owner: Owner):
     with database() as con:
         p = project(con, owner, pid)
         draft = tasks.assemble(p, find(p["drafts"], key))
-        selected = draft["activeTemplate"]
-        source = None
-        if selected != "builtin" and find(p["docs"], selected)["name"].lower().endswith(
-            ".docx"
-        ):
-            source = con.execute(
-                "SELECT data FROM files WHERE project=? AND doc=?", (pid, selected)
-            ).fetchone()[0]
-        return download(word_export(draft, source))
+        return download(artifacts.read(con, pid, draft))
 
 
 @app.get(BASE + "/specification")

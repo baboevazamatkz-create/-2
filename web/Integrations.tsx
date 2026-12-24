@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
+import { tasks } from './Workflow'
 import { Modal } from './Panels'
 import { request, useApp, fmt, type Result } from './model'
 import './integrations.css'
@@ -83,7 +84,7 @@ function CopyButton({ value }: { value: string }) {
   )
 }
 export function Integrations({ initial }: { initial: string }) {
-  const { p, base, open, connected } = useApp()
+  const { p, base, open, connected, command } = useApp()
   const url = base + '/integrations'
   const [config, setConfig] = useState<Config>()
   const [tab, setTab] = useState<Panel>('chat')
@@ -101,6 +102,9 @@ export function Integrations({ initial }: { initial: string }) {
   const [reply, setReply] = useState<Record<string, string>>({})
   const [adding, setAdding] = useState(false)
   const [verified, setVerified] = useState('')
+  const [structured, setStructured] = useState(false)
+  const [proposal, setProposal] = useState<string>()
+
   const [confirm, setConfirm] = useState('')
   const [secret, setSecret] = useState('')
   const [label, setLabel] = useState('')
@@ -133,6 +137,7 @@ export function Integrations({ initial }: { initial: string }) {
     return data
   }
   function pick(id: string) {
+    setProposal(undefined)
     setChannel(id)
     setSources(undefined)
     setTools(null)
@@ -194,6 +199,7 @@ export function Integrations({ initial }: { initial: string }) {
         chooseTool(info.tools[0])
         switchTab('chat')
       } else {
+        setStructured(!!info.capabilities?.intent_json)
         setVerified(item.id)
       }
     })
@@ -217,6 +223,7 @@ export function Integrations({ initial }: { initial: string }) {
         tool: mcp ? tool : '',
         arguments: values,
       })
+      setProposal(undefined)
       setQuestion('')
       setSources(undefined)
       setOffset(0)
@@ -353,6 +360,7 @@ export function Integrations({ initial }: { initial: string }) {
                             placeholder="Например, кто отвечает за монтаж опоры?"
                             rows={3}
                             onChange={(e) => {
+                              setProposal(undefined)
                               setQuestion(e.target.value)
                               setSources(undefined)
                             }}
@@ -430,6 +438,45 @@ export function Integrations({ initial }: { initial: string }) {
                       <Send />
                       {mcp ? 'Вызвать инструмент' : agent ? 'Передать поручение' : 'Отправить модели'}
                     </button>
+                    {link && !mcp && !sources && question.length <= 600 && (
+                      <>
+                        <button
+                          className="btn"
+                          disabled={busy || !question.trim()}
+                          onClick={() =>
+                            work(async () => {
+                              setProposal(undefined)
+                              const suggestion = await request(
+                                url + '/links/' + link.id + '/interpret',
+                                'POST',
+                                { question },
+                              )
+                              setProposal(suggestion.intent || '')
+                            })
+                          }
+                        >
+                          Спросить модель о цели поручения
+                        </button>
+                        <small>
+                          Один запрос с текстом вопроса без документов. Вы сами подтверждаете предложенное
+                          действие.
+                        </small>
+                        {proposal !== undefined &&
+                          (proposal ? (
+                            <button
+                              className="btn lab-btn"
+                              disabled={busy}
+                              onClick={() => command(question, undefined, proposal)}
+                            >
+                              Выполнить локально · {tasks[proposal]}
+                            </button>
+                          ) : (
+                            <div className="notice">
+                              Формат ответа не поддержан. Попробуйте локальный поиск.
+                            </div>
+                          ))}
+                      </>
+                    )}
                     {!mcp && (
                       <button
                         className="source"
@@ -566,7 +613,10 @@ export function Integrations({ initial }: { initial: string }) {
                       {verified === c.id && (
                         <small className="success">
                           <Check />
-                          Модель ответила на тестовый запрос
+                          Ответ получен ·{' '}
+                          {structured
+                            ? 'формат цели подтверждён'
+                            : 'только текст, формат цели не подтверждён'}
                         </small>
                       )}
                       {confirm === c.id ? (

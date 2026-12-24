@@ -47,7 +47,7 @@ def classify(d):
     if re.search(r"образец|входящ|архивн|пример заполн", source):
         return "archive"
     if d.get("slots") or "{{" in text or "[[" in text:
-        if re.search(r"приказ|доверенност", head[:70]):
+        if re.search(r"^\s*(?:приказ|доверенност)", head[:70]):
             return "archive"
         if re.search("аоср|освидетельствовани.{0,10}скрыт", source):
             return "aosr_form"
@@ -158,7 +158,6 @@ def add_document(p, name, data, content, blocks):
     digest = sha256(data).hexdigest()
     for d in docs:
         if d["digest"] == digest:
-            attach(p, d, d["blocks"] + blocks)
             return d, False
     require(
         len(docs) < 100
@@ -179,6 +178,19 @@ def add_document(p, name, data, content, blocks):
     )
     attach(p, doc, blocks)
     describe_source(p, doc)
+    # Reuse only a unique, approved mapping for a like-for-like revision.
+    # It is still a proposal until this file is reviewed.
+    if doc["kind"] in FORMS and doc.get("slots"):
+        older = [d for d in confirmed(p) if series(p, d) == series(p, doc)]
+        if len(older) == 1:
+            old = older[0]
+            known = {
+                (s["id"], s["label"], s["raw"]): s["key"] for s in old.get("slots", [])
+            }
+            for slot in doc["slots"]:
+                prior = known.get((slot["id"], slot["label"], slot["raw"]))
+                if prior and slot["key"] != prior:
+                    slot.update(key=prior, learned=old["version"])
     docs.insert(0, doc)
     return doc, True
 
@@ -208,6 +220,10 @@ def review(p, key, decision, role):
     }
     if decision.blocks is not None:
         attach(p, doc, decision.blocks)
+    require(
+        len(doc.get("history", [])) < 100,
+        "Достигнут лимит исправлений. Загрузите новую редакцию.",
+    )
     if decision.status == "confirmed":
         kind = decision.kind or doc["kind"]
         scope = decision.scope or doc["scope"]

@@ -40,6 +40,7 @@ export const orgs: Record<string, [string, LucideIcon, string]> = {
   Субподрядчик: ['Субподрядчик', Factory, 'teal'],
   Поставщик: ['Поставщик', Truck, 'cyan'],
   Подрядчик: ['Подрядчик', HardHat, 'orange'],
+  'Технический заказчик': ['Технический заказчик', Building2, 'teal'],
   Застройщик: ['Застройщик', Building2, 'blue'],
   Проектировщик: ['Проектировщик', Map, 'purple'],
   Технадзор: ['Технадзор', FileCheck2, 'green'],
@@ -67,6 +68,9 @@ export type Doc = {
   blocks: string[]
   warnings: string[]
   reviewer?: string
+  kind: string
+  scope: string
+  replaces?: string
 }
 export type Fact = {
   key: string
@@ -77,6 +81,8 @@ export type Fact = {
 }
 type Item = { name: string; qty: string; unit: string }
 export type Detail = Doc & {
+  slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number }[]
+  history?: { reviewer?: string; status: string; checked?: string }[]
   uncertain?: string[]
   lines: { ref: string; text: string }[]
   facts: Fact[]
@@ -86,7 +92,9 @@ export type Source = { doc: string; name: string; ref: string; version: number }
 export type Result = Source & { text: string }
 type Value = Source & { id: string; value: string }
 export type Order = {
-  type: 'letter' | 'act'
+  type: 'letter' | 'act' | 'aosr' | 'delay'
+  partial?: boolean
+  organization?: string
   query: string
   template: string
   record: string
@@ -95,6 +103,15 @@ export type Order = {
 }
 type Named = { id: string; name: string }
 export type Draft = Order & {
+  conflicts: string[]
+  warnings: string[]
+  blocked: boolean
+  stage: 'blocked' | 'review' | 'verified' | 'failed'
+  failure?: string
+  activeCompany: string
+  plan: string[]
+  artifact: { sha256?: string; size?: number }
+  events?: { time: string; action: string; detail: string }[]
   pending?: (Named & { keys: string[] })[]
   id: string
   body: string
@@ -115,9 +132,22 @@ export type Project = {
   links: Link[]
   docs: Doc[]
   drafts: Draft[]
+  activeTask?: string
+  journey?: { query: string; intent: string; time: string; task?: string; method: string; ms: number }[]
   spec: (Item & { sources: (Source & { qty: string })[] })[]
 }
+export type Outcome = {
+  kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'clarify'
+  intent: string
+  draft?: string
+  answer: string
+  sources: Source[]
+  method: string
+}
 export type State = {
+  result?: Outcome
+  kinds: Record<string, string>
+  scopes: Record<string, string>
   project: Project
   projects: Named[]
   role: string
@@ -140,12 +170,14 @@ export type Layer = {
     | 'edit'
     | 'document'
     | 'draft'
+    | 'answer'
     | 'search'
     | 'link'
     | 'integrations'
   id?: string
   kind?: Kind
   query?: string
+  outcome?: Outcome
   ref?: string
 }
 export type Context = {
@@ -160,7 +192,7 @@ export type Context = {
   busy: boolean
   save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<void>
-  command: (query: string) => void
+  command: (query: string, task?: string, proposal?: string) => Promise<void>
   connected: (v: boolean) => void
 }
 export const AppContext = createContext<Context>(null!)

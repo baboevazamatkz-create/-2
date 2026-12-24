@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-react'
+import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
 import { request, useApp, type Detail, type Fact, type Order } from './model'
@@ -43,6 +44,12 @@ function Scan({ doc, active }: { doc: Detail; active: string }) {
 export function Review({ id, focus }: { id: string; focus?: string }) {
   const { base, p, save, file, state, close, tell, busy } = useApp()
   const [doc, setDoc] = useState<Detail>()
+  const [settings, change] = useState<{
+    kind: string
+    scope: string
+    mapping: Record<string, string>
+    replaces?: string
+  }>({ kind: 'other', scope: 'project', mapping: {} })
   const [facts, set] = useState<Fact[]>([])
   const [active, select] = useState(focus || '')
   const [links, setLinks] = useState<string[]>([])
@@ -66,6 +73,12 @@ export function Review({ id, focus }: { id: string; focus?: string }) {
     request(base + '/docs/' + id)
       .then((d: Detail) => {
         setDoc(d)
+        change({
+          kind: d.kind,
+          scope: d.scope,
+          mapping: Object.fromEntries((d.slots || []).map((s) => [s.id, s.key])),
+          replaces: d.replaces,
+        })
         set(d.facts)
         setLinks(d.blocks)
       })
@@ -93,6 +106,7 @@ export function Review({ id, focus }: { id: string; focus?: string }) {
     if (status === 'confirmed' && confirm.some((f) => f.state !== 'rejected' && !f.value.trim()))
       return tell('Заполните или отклоните пустое поле')
     const result = await save('/docs/' + id + '/review', {
+      ...settings,
       status,
       version: doc.revision,
       facts: confirm,
@@ -183,12 +197,13 @@ export function Review({ id, focus }: { id: string; focus?: string }) {
               </button>
             </div>
           )}
-          {canBuild && (
+          {canBuild && !settings.kind.endsWith('_form') && settings.kind !== 'archive' && (
             <label className="tick auto">
               <input type="checkbox" checked={automatic} onChange={() => setAutomatic(!automatic)} />
               Связать организации и объекты по реквизитам, создать недостающие блоки
             </label>
           )}
+          <SourceSetup doc={doc} settings={settings} change={change} focus={select} />
           <h3>Проверка данных</h3>
           {doc.ocr && (
             <div className="notice">
@@ -297,13 +312,24 @@ export function Review({ id, focus }: { id: string; focus?: string }) {
 }
 
 export function DraftView({ id }: { id: string }) {
-  const { p, save, open, file, close, busy } = useApp()
+  const { p, save, open, file, close, busy, command } = useApp()
   const d = p.drafts.find((item) => item.id === id)
   const [remove, setRemove] = useState(false)
   if (!d) return null
-  const { type, query, template, record, block, selections } = d
+  const { type, query, template, record, block, selections, organization, partial } = d
   const update = (patch: Partial<Order>) =>
-    save('/orders?key=' + id, { type, query, template, record, block, selections, ...patch })
+    save('/orders?key=' + id, {
+      type,
+      query,
+      template,
+      record,
+      block,
+      selections,
+      organization,
+      partial,
+      ...patch,
+    })
+  const companies = p.blocks.filter((b) => b.type === 'organization' && b.kind === 'Генподрядчик')
   const sites = p.blocks.filter((b) => ['object', 'part', 'section'].includes(b.type))
   const entries = Object.entries(d.fields)
   const missing = entries.filter(([, v]) => !v).length
@@ -320,6 +346,7 @@ export function DraftView({ id }: { id: string }) {
           {d.body.split(/(⟦[^⟧]+⟧)/g).map((text, i) => (i % 2 ? <mark key={i}>{text}</mark> : text))}
         </div>
         <div className="review-fields stack">
+          <DraftStatus draft={d} />
           <h3>Источники данных</h3>
           {missing > 0 && (
             <div className="notice">
@@ -336,12 +363,38 @@ export function DraftView({ id }: { id: string }) {
               <small>Найдены поля · {doc.keys.join(', ')}</small>
             </button>
           ))}
+          {companies.length > 1 && (
+            <label>
+              Организация
+              <select
+                value={d.activeCompany}
+                onChange={(e) =>
+                  update({
+                    organization: e.target.value,
+                    selections: {},
+                    template: '',
+                    record: '',
+                    partial: false,
+                  })
+                }
+              >
+                <option value="">Выберите организацию</option>
+                {companies.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} · {b.id.slice(0, 6)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {sites.length > 0 && (
             <label>
               Объект
               <select
                 value={d.activeBlock}
-                onChange={(e) => update({ block: e.target.value, record: '', selections: {} })}
+                onChange={(e) =>
+                  update({ block: e.target.value, record: '', selections: {}, template: '', partial: false })
+                }
               >
                 <option value="">Выберите объект</option>
                 {sites.map((b) => (
@@ -355,6 +408,7 @@ export function DraftView({ id }: { id: string }) {
           <label>
             Форма
             <select value={d.activeTemplate} onChange={(e) => update({ template: e.target.value })}>
+              <option value="">Выберите бланк</option>
               <option value="builtin">Встроенный образец</option>
               {d.templates.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -363,7 +417,7 @@ export function DraftView({ id }: { id: string }) {
               ))}
             </select>
           </label>
-          {d.activeTemplate !== 'builtin' && (
+          {d.activeTemplate && d.activeTemplate !== 'builtin' && (
             <button className="source" onClick={() => open({ type: 'document', id: d.activeTemplate })}>
               Открыть бланк
             </button>
@@ -417,7 +471,8 @@ export function DraftView({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      <div className="footer">
+      <FollowUp id={id} />
+      <div className="footer draft-footer">
         <button
           className="btn danger"
           onClick={async () => {
@@ -428,14 +483,35 @@ export function DraftView({ id }: { id: string }) {
           <Trash2 />
           {remove ? 'Подтвердить' : 'Удалить'}
         </button>
-        <button
-          disabled={busy}
-          className="btn primary"
-          onClick={() => file('/orders/' + id + '/word', d.title + '.docx')}
-        >
-          <Download />
-          Скачать Word
-        </button>
+        {d.artifact.sha256 ? (
+          <button
+            disabled={busy}
+            className="btn primary"
+            onClick={() => file('/orders/' + id + '/word', 'Черновик · ' + d.title + '.docx')}
+          >
+            <Download />
+            Скачать Word
+          </button>
+        ) : (
+          d.stage !== 'blocked' && (
+            <button
+              disabled={busy}
+              className="btn primary"
+              onClick={() =>
+                command(
+                  d.type === 'aosr' && missing && !d.partial ? 'Сделай из того, что есть' : 'Повтори сборку',
+                  id,
+                )
+              }
+            >
+              {d.type === 'aosr' && missing && !d.partial
+                ? 'Создать с пропусками'
+                : d.failure
+                  ? 'Повторить сборку'
+                  : 'Собрать Word'}
+            </button>
+          )
+        )}
       </div>
     </Modal>
   )

@@ -29,6 +29,7 @@ import {
 } from './model'
 import { DocRow, Empty } from './Pages'
 import { Integrations } from './Integrations'
+import { Answer } from './Workflow'
 import { Review, DraftView } from './Review'
 
 export function Modal({
@@ -181,6 +182,10 @@ function Projects({ create }: { create: boolean }) {
         <button className="btn" onClick={exportMap}>
           <Download />
           Скачать схему без документов
+        </button>
+        <button className="btn lab-btn" disabled={busy} onClick={() => submit('/lab')}>
+          <FolderPlus />
+          Хандыга · учебный комплект ПТО
         </button>
         <button className="btn" disabled={busy} onClick={() => submit('/example')}>
           <FolderPlus />
@@ -635,6 +640,8 @@ export function Panels({ layer: l }: { layer: Layer }) {
       return <Edit b={b} kind={l.kind} />
     case 'document':
       return <Review id={l.id!} focus={l.ref} />
+    case 'answer':
+      return <Answer query={l.query || ''} result={l.outcome!} />
     case 'draft':
       return <DraftView id={l.id!} />
     case 'link':

@@ -162,6 +162,11 @@ def save_block(p, b: Block):
     old = next((item for item in p["blocks"] if item["id"] == b.id), None)
     if old:
         require(b.type == old["type"], "Нельзя менять тип блока")
+        if old["kind"] != b.kind and old["type"] == "organization":
+            require(
+                all(d.get("organization") != b.id for d in p["drafts"]),
+                "Смените организацию в поручении до изменения роли",
+            )
         old.update(b.model_dump(exclude={"x", "y"}))
     else:
         require(
@@ -186,7 +191,10 @@ def remove_block(p, key):
     )
     p["links"] = [l for l in p["links"] if key not in (l["from"], l["to"])]
     for draft in p["drafts"]:
-        require(draft["block"] != key, "Сначала измените объект в связанном поручении")
+        require(
+            draft["block"] != key and draft.get("organization") != key,
+            "Сначала измените объект в связанном поручении",
+        )
     p["blocks"] = [b for b in p["blocks"] if b["id"] != key]
 
 

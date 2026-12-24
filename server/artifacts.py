@@ -1,0 +1,223 @@
+"""Materialise and validate results inside the same SQLite transaction as the order."""
+
+import io
+import re
+import sqlite3
+import time
+import zipfile
+from hashlib import sha256
+
+from docx import Document
+from fastapi import HTTPException
+from lxml.etree import XMLSyntaxError
+
+from . import forms
+from .evidence import acceptable, norm
+from .extraction import ALIASES
+from .orchestrator import DELAY, LETTER, assemble
+from .projects import find, now, require
+from .word import builtin, fill
+
+
+def event(order, action, detail, **meta):
+    order["events"] = (
+        order.get("events", [])
+        + [dict(time=now(), action=action, detail=detail, **meta)]
+    )[-60:]
+
+
+def verify(data, draft, slots):
+    Document(io.BytesIO(data))
+    rows, _ = forms.inspect_word(data, ALIASES)
+    text = norm(" ".join(l["text"] for l in rows))
+    require(
+        text and acceptable(text),
+        "Незаполненные метки или недопустимые значения в файле",
+        409,
+    )
+    kind = draft["type"]
+    if kind == "aosr":
+        require(
+            (
+                "освидетельствован" in text
+                and "скрыт" in text
+                or re.search(r"\bаоср\b", text)
+            )
+            and ("работ" in text or "аоср" in text)
+            and "приказ о назначении" not in text,
+            "Ожидался акт освидетельствования скрытых работ",
+            409,
+        )
+        if slots:
+            require(
+                {"Объект", "Работы"} <= {s["key"] for s in slots},
+                "На бланке АОСР нужны объект и работы",
+                409,
+            )
+    if kind == "act":
+        require("опор" in text and "монтаж" in text, "Проверьте вид акта", 409)
+    if kind in ("letter", "delay"):
+        require(
+            not re.search(
+                r"(^|\s)(приказ о назначении|акт освидетельствования|аоср\b)", text
+            ),
+            "Выбрана форма другого вида",
+            409,
+        )
+        if kind == "delay":
+            require(
+                "перенос" in text and "приостанов" not in text,
+                "Проверьте тему письма",
+                409,
+            )
+        if kind == "letter" and draft["query"]:
+            require("приостанов" in text, "Проверьте тему уведомления", 409)
+    expected = {s["key"] for s in slots} if slots else set(draft["fields"])
+    for k, v in draft["fields"].items():
+        if v and k in expected:
+            require(
+                v["doc"] and v["ref"] and norm(v["value"]) in text,
+                "Не подтверждена подстановка поля «" + k + "»",
+                409,
+            )
+
+
+def render(con, p, draft):
+    selected = draft["activeTemplate"]
+    slots = []
+    if selected == "builtin":
+        data = builtin(draft["body"])
+    else:
+        source = find(p["docs"], selected)
+        row = con.execute(
+            "SELECT data FROM files WHERE project=? AND doc=?", (p["id"], selected)
+        ).fetchone()
+        require(
+            row and sha256(row[0]).hexdigest() == source["digest"],
+            "Оригинал бланка недоступен или изменён",
+            409,
+        )
+        slots = source.get("slots") or forms.inspect_word(row[0], ALIASES)[1]
+        values = dict(draft["fields"])
+        if any(s["key"] == "Текст письма" for s in slots):
+            paragraph = (
+                DELAY
+                if draft["type"] == "delay"
+                else LETTER.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
+            )
+            values["Текст письма"] = {"value": fill(paragraph, values)}
+        data = forms.render(row[0], values, slots)
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if not any(n.startswith("word/header") for n in z.namelist()):
+                copy = Document(io.BytesIO(data))
+                copy.sections[0].header.paragraphs[0].text = "ЧЕРНОВИК · для проверки"
+                marked = io.BytesIO()
+                copy.save(marked)
+                data = marked.getvalue()
+                with zipfile.ZipFile(io.BytesIO(data)) as edited:
+                    for n in z.namelist():
+                        if n.startswith("word/media/"):
+                            require(
+                                edited.read(n) == z.read(n), "Потеря изображения", 409
+                            )
+    require(0 < len(data) < 16 * 1024 * 1024, "Проверьте размер результата", 409)
+    verify(data, draft, slots)
+    return data
+
+
+def read(con, pid, draft):
+    item = draft["artifact"]
+    require(
+        item and item["basis"] == draft["basis"] and not draft["blocked"],
+        "Обновите черновик и проверьте форму",
+        409,
+    )
+    row = con.execute(
+        "SELECT sha256,data FROM artifacts WHERE project=? AND task=? AND basis=?",
+        (pid, draft["id"], draft["basis"]),
+    ).fetchone()
+    require(
+        row and row[0] == item["sha256"] == sha256(row[1]).hexdigest(),
+        "Файл недоступен или повреждён. Повторите сборку.",
+        409,
+    )
+    return row[1]
+
+
+def ensure(con, p, order, *, retry=False):
+    start = time.monotonic()
+    draft = assemble(p, order)
+    if draft["blocked"]:
+        order.pop("artifact", None)
+        event(order, "Проверка", " · ".join(draft["warnings"][:1]))
+        return draft
+    if draft["artifact"] and not retry:
+        try:
+            read(con, p["id"], draft)
+            return draft
+        except HTTPException:
+            event(order, "Проверка", "Хеш не совпал. Требуется восстановление файла.")
+    order.pop("artifact", None)
+    order.pop("failure", None)
+    if draft["type"] == "aosr" and draft["missing"] and not order.get("partial"):
+        event(
+            order, "Проверка", "Не хватает сведений. Нужен выбор о неполном черновике."
+        )
+        return assemble(p, order)
+    if draft["activeTemplate"] != "builtin":
+        # Pin the approved version, including an automatically chosen one. Never silently fall back.
+        order["template"] = draft["activeTemplate"]
+    for attempt in range(2):
+        con.execute("SAVEPOINT materialize")
+        try:
+            data = render(con, p, draft)
+            digest = sha256(data).hexdigest()
+            con.execute(
+                "INSERT OR REPLACE INTO artifacts VALUES(?,?,?,?,?)",
+                (p["id"], order["id"], draft["basis"], digest, data),
+            )
+            item = dict(sha256=digest, basis=draft["basis"], size=len(data), time=now())
+            read(con, p["id"], {**draft, "artifact": item})
+        except Exception as exc:
+            con.execute("ROLLBACK TO materialize")
+            con.execute("RELEASE materialize")
+            transient = isinstance(
+                exc, (TimeoutError, OSError, sqlite3.OperationalError)
+            )
+            category = (
+                "ввод-вывод"
+                if transient
+                else "форма"
+                if isinstance(
+                    exc, (ValueError, zipfile.BadZipFile, XMLSyntaxError, HTTPException)
+                )
+                else "обработка"
+            )
+            message = (
+                str(exc.detail)
+                if isinstance(exc, HTTPException)
+                else "Ошибка сборки DOCX. Проверьте файл и карту полей."
+            )
+            event(
+                order,
+                "Сбой · " + category,
+                message,
+                code=type(exc).__name__,
+                attempt=attempt + 1,
+            )
+            if transient and not attempt:
+                continue
+            order["failure"] = message
+            break
+        else:
+            con.execute("RELEASE materialize")
+            order["artifact"] = item
+            event(
+                order,
+                "Проверка DOCX",
+                "Файл открыт, структура и сохранённые байты проверены",
+                ms=round(1000 * (time.monotonic() - start)),
+                attempt=attempt + 1,
+            )
+            break
+    return assemble(p, order)
