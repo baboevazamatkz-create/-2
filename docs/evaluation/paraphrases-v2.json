@@ -1,0 +1,174 @@
+{
+  "calibration": [
+    {
+      "query": "Сколько нам должны перечислить до начала работ?",
+      "expected": "advance",
+      "route": "advance",
+      "method": "сходство E5",
+      "matched": true
+    },
+    {
+      "query": "Нужен документ на то, что потом закроем бетоном",
+      "expected": "aosr",
+      "route": "suggest_aosr",
+      "method": "предложение E5",
+      "matched": true
+    },
+    {
+      "query": "Руководство заказчика нужно уведомить, что объект будет сдан позже",
+      "expected": "delay",
+      "route": "suggest_delay",
+      "method": "предложение E5",
+      "matched": true
+    },
+    {
+      "query": "Готовы ли бумаги к сдаче?",
+      "expected": "checklist",
+      "route": "search",
+      "method": "поиск по документам",
+      "matched": false
+    },
+    {
+      "query": "Чью подпись вправе ставить на акте?",
+      "expected": "signers",
+      "route": "signers",
+      "method": "контекст и предметные признаки",
+      "matched": true
+    },
+    {
+      "query": "Ведём монолит, вязка арматуры фундамента закончена",
+      "expected": "aosr",
+      "route": "suggest_aosr",
+      "method": "предложение E5",
+      "matched": true
+    },
+    {
+      "query": "Попроси согласовать новый день окончания работ",
+      "expected": "delay",
+      "route": "purpose",
+      "method": "нужно уточнение",
+      "matched": false
+    },
+    {
+      "query": "Сколько метров кабеля осталось закупить?",
+      "expected": "search",
+      "route": "search",
+      "method": "поиск по документам",
+      "matched": true
+    },
+    {
+      "query": "От лица кого допускается визировать акт?",
+      "expected": "signers",
+      "route": "signers",
+      "method": "сходство E5",
+      "matched": true
+    },
+    {
+      "query": "На какую часть цены можем рассчитывать до выхода на площадку?",
+      "expected": "advance",
+      "route": "search",
+      "method": "поиск по документам",
+      "matched": false
+    },
+    {
+      "query": "Сведи объёмы материалов по позициям",
+      "expected": "spec",
+      "route": "spec",
+      "method": "контекст и предметные признаки",
+      "matched": true
+    },
+    {
+      "query": "Где наш акт?",
+      "expected": "search",
+      "route": "search",
+      "method": "поиск по документам",
+      "matched": true
+    }
+  ],
+  "check": [
+    {
+      "query": "Согласуй с заказчиком более позднюю дату ввода объекта",
+      "expected": "delay",
+      "route": "suggest_delay",
+      "method": "предложение E5",
+      "matched": true
+    },
+    {
+      "query": "Можно нести комплект в технадзор или нужно ещё что-то приложить?",
+      "expected": "checklist",
+      "route": "checklist",
+      "method": "сходство E5",
+      "matched": true
+    },
+    {
+      "query": "Фундамент связали, надо освидетельствовать перед заливкой",
+      "expected": "aosr",
+      "route": "suggest_aosr",
+      "method": "предложение E5",
+      "matched": true
+    },
+    {
+      "query": "Определите долю оплаты до мобилизации на объект",
+      "expected": "advance",
+      "route": "advance",
+      "method": "сходство E5",
+      "matched": true
+    },
+    {
+      "query": "Чья виза требуется на исполнительном акте?",
+      "expected": "signers",
+      "route": "signers",
+      "method": "сходство E5",
+      "matched": true
+    },
+    {
+      "query": "В каком файле лежит последний акт на бетон?",
+      "expected": "search",
+      "route": "search",
+      "method": "поиск по документам",
+      "matched": true
+    },
+    {
+      "query": "Как попасть к месту погрузки?",
+      "expected": "search",
+      "route": "search",
+      "method": "поиск по документам",
+      "matched": true
+    },
+    {
+      "query": "В какой папке храним сканы?",
+      "expected": "search",
+      "route": "search",
+      "method": "поиск по документам",
+      "matched": true
+    },
+    {
+      "query": "Объедини две ведомости в общий перечень материалов",
+      "expected": "spec",
+      "route": "spec",
+      "method": "сходство E5",
+      "matched": true
+    },
+    {
+      "query": "Давай известим клиента, что работы временно встали",
+      "expected": "letter",
+      "route": "suggest_letter",
+      "method": "предложение E5",
+      "matched": true
+    },
+    {
+      "query": "Какой процент цены договора платится вперёд?",
+      "expected": "advance",
+      "route": "advance",
+      "method": "сходство E5",
+      "matched": true
+    },
+    {
+      "query": "Проведи ревизию состава исполнительного пакета",
+      "expected": "checklist",
+      "route": "checklist",
+      "method": "сходство E5",
+      "matched": true
+    }
+  ]
+}

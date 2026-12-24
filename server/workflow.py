@@ -43,6 +43,9 @@ REGISTRY = {
         (
             "Какую предоплату предусматривает договор?",
             "Размер авансового платежа по объекту",
+            "Какую сумму оплачивает заказчик перед началом строительства?",
+            "Доля от стоимости контракта, перечисляемая подрядчику заранее",
+            "Первоначальная выплата до начала выполнения работ",
         ),
     ),
     "signers": Skill(
@@ -50,6 +53,7 @@ REGISTRY = {
         (
             "Кто уполномочен подписать акт?",
             "Какие представители вправе поставить подпись?",
+            "Кто имеет право визировать акт от организации?",
         ),
     ),
     "checklist": Skill(
@@ -57,22 +61,55 @@ REGISTRY = {
         (
             "Каких документов не хватает для сдачи комплекта?",
             "Проверь готовность исполнительной документации",
+            "Все ли документы собраны и готовы для передачи?",
+            "Проверка полноты комплекта приложений для сдачи заказчику",
         ),
     ),
     "aosr": Skill(
-        "ПТО", ("Оформи акт освидетельствования скрытых работ", "Составь АОСР")
+        "ПТО",
+        (
+            "Оформи акт освидетельствования скрытых работ",
+            "Составь АОСР",
+            "Прораб сообщает о завершении армирования, оформить исполнительную документацию",
+            "Зафиксировать работы перед закрытием последующими конструкциями",
+            "Акт на вязку арматуры перед бетонированием плиты",
+        ),
     ),
     "delay": Skill(
         "договоры",
         (
             "Подготовь запрос заказчику о продлении срока",
             "Уведоми о переносе даты завершения работ",
+            "Проект задерживается, нужно сообщить о просрочке заказчику",
+            "Предложи клиенту согласовать изменение даты сдачи объекта",
         ),
     ),
-    "letter": Skill("договоры", ("Напиши уведомление о приостановлении работ",)),
+    "letter": Skill(
+        "договоры",
+        (
+            "Напиши уведомление о приостановлении работ",
+            "Письмо заказчику о временной остановке строительства",
+        ),
+    ),
     "act": Skill("ПТО", ("Собери акт монтажа опоры",)),
-    "spec": Skill("снабжение", ("Сведи объёмы материалов в спецификацию",)),
-    "search": Skill("поиск", ()),
+    "spec": Skill(
+        "снабжение",
+        (
+            "Сведи объёмы материалов в спецификацию",
+            "Сгруппируй одинаковые позиции всех ведомостей по материалам",
+        ),
+    ),
+    "search": Skill(
+        "поиск",
+        (
+            "Поиск по документам или неизвестная цель",
+            "Где найти акт в архиве?",
+            "Покажи расположение документа",
+            "Какой остаток материала на складе?",
+            "Найти сведения об адресе площадки",
+            "Покажи условия договора",
+        ),
+    ),
 }
 FOLLOW = {"partial", "confirm", "download", "edit", "resume", "retry"}
 
@@ -134,24 +171,41 @@ def classify(query):
 
 def interpret(query, proposal=None):
     target = classify(query)
-    if target:
+    if target and target != "purpose":
         return target, "контекст и предметные признаки"
-    if proposal in REGISTRY:
+    # A letter with an unclear purpose may only lead to a letter proposal.
+    allowed = {"delay", "letter"} if target == "purpose" else set(REGISTRY)
+    if proposal in allowed:
         return proposal, "подтверждённое предложение модели"
-    if knowledge.semantic_enabled() and len(query.split()) >= 3:
-        pairs = [(k, e) for k, s in REGISTRY.items() for e in s.examples]
-        try:
-            scores = knowledge.neural_scores("intent", query, [e for k, e in pairs])
-        except (OSError, RuntimeError, ValueError):
-            return "search", "локальный текстовый поиск"
-        best = {}
-        for (k, _), score in zip(pairs, scores):
-            best[k] = max(best.get(k, 0), score)
-        first, second = sorted(best, key=best.get, reverse=True)[:2]
-        if best[first] > 0.86 and best[first] - best[second] > 0.018:
-            # A similarity score can suggest a document, never authorize a change.
-            return first if first not in TITLES else "suggest_" + first, "сходство E5"
-    return "search", "поиск по документам"
+    fallback = (
+        (target, "нужно уточнение") if target else ("search", "поиск по документам")
+    )
+    if not knowledge.semantic_enabled() or len(query.split()) < 3:
+        return fallback
+    pairs = [(k, e) for k, s in REGISTRY.items() for e in s.examples]
+    try:
+        scores = knowledge.neural_scores("intent", query, [e for k, e in pairs])
+    except (OSError, RuntimeError, ValueError):
+        return fallback
+    # Include retrieval as a competing class. Both the best example and a
+    # second independent description contribute to the confidence margin.
+    groups = {k: [] for k in REGISTRY}
+    for (k, _), score in zip(pairs, scores):
+        groups[k].append(score)
+    ranks = {}
+    for key, group in groups.items():
+        ordered = sorted(group, reverse=True)
+        ranks[key] = 0.7 * ordered[0] + 0.3 * ordered[min(len(ordered) - 1, 1)]
+    first, second = sorted(ranks, key=ranks.get, reverse=True)[:2]
+    if first not in allowed or first == "search":
+        return fallback
+    margin = ranks[first] - ranks[second]
+    if first in TITLES:
+        if ranks[first] >= 0.87 and margin >= 0.01:
+            return "suggest_" + first, "предложение E5"
+    elif ranks[first] >= 0.84 and margin >= 0.015:
+        return first, "сходство E5"
+    return fallback
 
 
 def parse_proposal(raw):
