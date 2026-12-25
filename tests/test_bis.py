@@ -445,6 +445,95 @@ class Safety(unittest.TestCase):
         self.assertIsNone(workflow.parse_proposal('{"intent":"delete"}'))
         self.assertFalse(self.client.get("/api/workspace").json()["project"]["drafts"])
 
+    def test_choice_is_scoped_checked_and_revocable(self):
+        self.new(
+            [
+                dict(id="site", name="Узел А", type="object"),
+                dict(id="site2", name="Узел Б", type="object"),
+                dict(
+                    id="gen",
+                    name="Монтажный трест",
+                    type="organization",
+                    kind="Генподрядчик",
+                ),
+            ]
+        )
+        permits = []
+        for index in range(2):
+            permits.append(
+                self.upload(
+                    f"приказ-{index}.txt",
+                    f"Приказ: П-{index}\nФИО: Исполнитель {index}\nПолномочия: АОСР",
+                    block="gen",
+                )
+            )
+            self.upload(
+                f"бланк-{index}.docx", blank(title=f"АОСР {index}"), block="gen"
+            )
+        first = self.draft("Составь АОСР по объекту Узел А")
+        self.assertEqual(first["stage"], "blocked")
+        self.assertEqual(len(first["authorityOptions"]), 2)
+        chosen = next(
+            x["id"] for x in first["authorityOptions"] if x["person"] == "Исполнитель 0"
+        )
+        addr = self.url + "/orders"
+        data = dict(
+            query=first["query"],
+            type="aosr",
+            block="site",
+            organization="gen",
+            template=first["templates"][0]["id"],
+            authority=chosen,
+            partial=True,
+        )
+        # Initial blocked task has no scope. Switching it revokes partial approval.
+        key = first["id"]
+        change = (
+            self.client.post(addr + "?key=" + key, json=data)
+            .raise_for_status()
+            .json()["project"]
+        )
+        self.assertFalse(change["drafts"][0]["partial"])
+        state = (
+            self.client.post(addr + "?key=" + key, json=data)
+            .raise_for_status()
+            .json()["project"]
+        )
+        saved = state["drafts"][0]
+        self.assertEqual(saved["fields"]["Подписант"]["value"], "Исполнитель 0")
+        self.assertEqual(saved["fields"]["Приказ"]["value"], "П-0")
+        path = addr + "/" + key + "/preference"
+        for target in ["authority", "template"]:
+            action = dict(version=state["version"], target=target, enabled=True)
+            state = (
+                self.client.post(path, json=action).raise_for_status().json()["project"]
+            )
+            self.assertEqual(self.client.post(path, json=action).status_code, 409)
+        new = self.draft("Подготовь АОСР на армирование по объекту Узел А")
+        self.assertEqual(new["activeAuthority"], chosen)
+        self.assertEqual(new["activeTemplate"], data["template"])
+        self.assertFalse(new["partial"])
+        self.assertIn(
+            "Исполнитель 0", self.ask("Кто должен подписать этот акт?")["answer"]
+        )
+        other = self.draft("Подготовь АОСР на армирование по объекту Узел Б")
+        self.assertFalse(other["activeAuthority"])
+        self.assertFalse(other["preferences"])
+        self.review(permits[0], status="rejected")
+        next_draft = self.draft("АОСР по объекту Узел А")
+        self.assertEqual(next_draft["stage"], "blocked")
+        self.assertIsNone(next_draft["fields"]["Подписант"])
+        self.assertEqual(self.download(saved).status_code, 409)
+        self.assertEqual(
+            self.client.post(
+                path,
+                json=dict(version=self.p["version"], target="authority", enabled=False),
+            ).status_code,
+            200,
+        )
+        after = self.draft("Составь АОСР на гидроизоляцию по объекту Узел А")
+        self.assertEqual(after["fields"]["Подписант"]["value"], "Исполнитель 1")
+
     def test_live_zip_contains_only_linked_sources_and_rejects_corruption(self):
         self.p = self.client.post("/api/lab").raise_for_status().json()["project"]
         self.url = "/api/p/" + self.p["id"]

@@ -10,6 +10,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
+from . import decisions
 from .documents import confirmed
 from .evidence import Evidence, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -104,6 +105,7 @@ class Order(Model):
     block: str = Field(default="", max_length=64)
     organization: str = Field(default="", max_length=64)
     template: str = Field(default="", max_length=64)
+    authority: str = Field(default="", max_length=240)
     record: str = Field(default="", max_length=240)
     selections: dict[str, str] = Field(default_factory=dict, max_length=50)
     partial: bool = False
@@ -205,7 +207,11 @@ def assemble(p, order):
     ]
     if jobs and not job:
         graph.conflicts.append("Уточните строку журнала работ.")
-    authorities = graph.authority(kind)
+    permits = graph.authority(kind)
+    choice = order.get("authority")
+    authorities = [r for r in permits if not choice or decisions.mandate(r) == choice]
+    if choice and not authorities:
+        error = "Выбранные полномочия изменились или недоступны. Проверьте приказ и выберите основание заново."
     if len(authorities) > 1:
         graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
 
@@ -388,6 +394,21 @@ def assemble(p, order):
         "activeTemplate": template_id,
         "activeBlock": graph.site,
         "activeCompany": graph.company,
+        "authorityOptions": [
+            dict(
+                id=decisions.mandate(r),
+                doc=r.doc["id"],
+                name=r.doc["name"],
+                permit=r.one("Приказ"),
+                person=r.one("ФИО") or r.one("Подписант"),
+                position=r.one("Должность"),
+            )
+            for r in permits
+        ],
+        "activeAuthority": decisions.mandate(authorities[0])
+        if len(authorities) == 1
+        else "",
+        "preferences": decisions.context(p, kind, graph.site, graph.company),
         "templates": options,
         "warnings": warning,
         "conflicts": candidates,
@@ -415,10 +436,26 @@ def save_order(p, order, key=None):
     if key:
         saved = find(p["drafts"], key)
         require(saved["type"] == order.type, "Нельзя заменить вид поручения")
+        if (order.block, order.organization) != (
+            saved["block"],
+            saved.get("organization", ""),
+        ):
+            data.update(
+                partial=False, selections={}, record="", template="", authority=""
+            )
+            saved.pop("awaiting", None)
+            saved.setdefault("events", []).append(
+                dict(
+                    time=now(),
+                    action="Смена области",
+                    detail="Выбор формы, полей и разрешение пропусков сброшены.",
+                )
+            )
         saved.update(data)
     else:
         require(len(p["drafts"]) < 100, "Лимит — 100 черновиков на проект")
         saved = dict(**data, id=uid(), created=now(), events=[])
+        decisions.apply(p, saved)
         p["drafts"].insert(0, saved)
     p["activeTask"] = saved["id"]
     return saved

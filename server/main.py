@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import artifacts, dossier, knowledge, preview, projections, workflow
+from . import artifacts, decisions, dossier, knowledge, preview, projections, workflow
 from . import orchestrator as tasks
 from . import projects as graph
 from .bridge import authorize_mcp, endpoint, mcp
@@ -374,10 +374,39 @@ def command(pid: str, data: workflow.Command, owner: Owner):
 
 
 @app.post(BASE + "/orders")
-def order(pid: str, data: tasks.Order, owner: Owner, key: str = ""):
+def order(
+    pid: str, data: tasks.Order, owner: Owner, key: str = "", version: int | None = None
+):
     with edit(owner, pid) as (con, p):
+        require(
+            version is None or version == p["version"],
+            "Поручение изменилось. Откройте его заново.",
+            409,
+        )
         saved = tasks.save_order(p, data, key)
         artifacts.ensure(con, p, saved)
+    return snapshot_for(owner, p)
+
+
+@app.post(BASE + "/orders/{key}/preference")
+def remember(pid: str, key: str, action: decisions.Preference, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        require(
+            p["version"] == action.version,
+            "Поручение изменилось. Откройте его заново.",
+            409,
+        )
+        saved = find(p["drafts"], key)
+        draft = tasks.assemble(p, saved)
+        if action.enabled:
+            artifacts.read(con, pid, draft)
+        decisions.learn(p, draft, action)
+        label = "бланк" if action.target == "template" else "основание подписи"
+        artifacts.event(
+            saved,
+            "Выбор для объекта",
+            ("Запомнить · " if action.enabled else "Не применять повторно · ") + label,
+        )
     return snapshot_for(owner, p)
 
 

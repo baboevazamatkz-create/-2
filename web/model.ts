@@ -94,6 +94,7 @@ type Value = Source & { id: string; value: string }
 export type Order = {
   type: 'letter' | 'act' | 'aosr' | 'delay'
   partial?: boolean
+  authority?: string
   organization?: string
   query: string
   template: string
@@ -110,6 +111,16 @@ export type Draft = Order & {
   stage: 'blocked' | 'review' | 'verified' | 'failed'
   failure?: string
   activeCompany: string
+  authorityOptions: {
+    id: string
+    doc: string
+    name: string
+    position: string
+    permit: string
+    person: string
+  }[]
+  activeAuthority: string
+  preferences: Partial<Record<'authority' | 'template', { value: string; revision: string }>>
   plan: string[]
   artifact: { sha256?: string; size?: number }
   events?: { time: string; action: string; detail: string }[]

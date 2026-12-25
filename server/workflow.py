@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import artifacts, knowledge
+from . import artifacts, decisions, knowledge
 from .evidence import Evidence, mentioned, norm, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
@@ -284,6 +284,18 @@ def question(graph, intent, active):
             )
             for role in roles:
                 people = graph.authority(kind, role)
+                if (
+                    role == "Генподрядчик"
+                    and active
+                    and active.get("authority")
+                    and (
+                        active["type"] == kind
+                        or {active["type"], kind} == {"letter", "delay"}
+                    )
+                ):
+                    people = [
+                        r for r in people if decisions.mandate(r) == active["authority"]
+                    ]
                 if len(people) == 1:
                     r = people[0]
                     parts = [
@@ -390,6 +402,8 @@ def execute(con, p, cmd, intent, method):
         (d for d in p["drafts"] if d["id"] == (cmd.task or p.get("activeTask"))), None
     )
     require(not cmd.task or active, "Неизвестное поручение", 404)
+    if cmd.task:
+        p["activeTask"] = cmd.task
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:
         if not active or active["type"] != intent or norm(active["query"]) != norm(q):

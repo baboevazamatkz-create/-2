@@ -316,9 +316,9 @@ export function DraftView({ id }: { id: string }) {
   const d = p.drafts.find((item) => item.id === id)
   const [remove, setRemove] = useState(false)
   if (!d) return null
-  const { type, query, template, record, block, selections, organization, partial } = d
+  const { type, query, template, record, block, selections, organization, partial, authority } = d
   const update = (patch: Partial<Order>) =>
-    save('/orders?key=' + id, {
+    save('/orders?key=' + id + '&version=' + p.version, {
       type,
       query,
       template,
@@ -327,8 +327,11 @@ export function DraftView({ id }: { id: string }) {
       selections,
       organization,
       partial,
+      authority,
       ...patch,
     })
+  const preference = (target: 'template' | 'authority', enabled: boolean) =>
+    save('/orders/' + id + '/preference', { version: p.version, target, enabled })
   const companies = p.blocks.filter((b) => b.type === 'organization' && b.kind === 'Генподрядчик')
   const sites = p.blocks.filter((b) => ['object', 'part', 'section'].includes(b.type))
   const entries = Object.entries(d.fields)
@@ -422,6 +425,70 @@ export function DraftView({ id }: { id: string }) {
               Открыть бланк
             </button>
           )}
+          {(d.authorityOptions.length > 1 || d.authority) && (
+            <label>
+              Основание подписи
+              <select
+                value={d.authority || ''}
+                disabled={busy}
+                onChange={(e) =>
+                  update({
+                    authority: e.target.value,
+                    selections: Object.fromEntries(
+                      Object.entries(selections).filter(
+                        ([name]) => !['Подписант', 'ФИО', 'Приказ', 'Полномочия', 'Должность'].includes(name),
+                      ),
+                    ),
+                  })
+                }
+              >
+                <option value="">Автоматически при одном основании</option>
+                {d.authority && !d.activeAuthority && (
+                  <option disabled value={d.authority}>
+                    Недоступно. Выберите снова
+                  </option>
+                )}
+                {d.authorityOptions.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.person} · {o.position} · {o.permit} · {o.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {d.activeBlock &&
+            d.activeCompany &&
+            (d.artifact.sha256 || Object.keys(d.preferences).length > 0) && (
+              <details className="map-panel">
+                <summary>Выбор для следующих поручений</summary>
+                <p>
+                  Только для этого вида документа, объекта и генподрядчика. Каждый раз проверяем доступность
+                  бланка и срок полномочий.
+                </p>
+                {(['template', 'authority'] as const).map((target) => {
+                  const label = target === 'template' ? 'бланк' : 'основание подписи'
+                  const current = target === 'template' ? d.activeTemplate : d.activeAuthority
+                  const remembered = d.preferences[target]
+                  return (
+                    <div key={target}>
+                      {d.artifact.sha256 &&
+                        current &&
+                        current !== 'builtin' &&
+                        remembered?.value !== current && (
+                          <button className="source" disabled={busy} onClick={() => preference(target, true)}>
+                            Запомнить {label}
+                          </button>
+                        )}
+                      {remembered && (
+                        <button className="source" disabled={busy} onClick={() => preference(target, false)}>
+                          Забыть {label}
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </details>
+            )}
           {d.records.length > 0 && (
             <label>
               Запись журнала
