@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import artifacts, dossier, knowledge, preview, workflow
+from . import artifacts, dossier, knowledge, preview, projections, workflow
 from . import orchestrator as tasks
 from . import projects as graph
 from .bridge import authorize_mcp, endpoint, mcp
@@ -139,7 +139,7 @@ def snapshot(con, owner, p=None):
             }
             for d in p["docs"]
         ],
-        "drafts": [tasks.assemble(p, d) for d in p["drafts"]],
+        "drafts": projections.views(con, p),
         "spec": tasks.specification(p),
     }
     return dict(

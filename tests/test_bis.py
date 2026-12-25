@@ -384,6 +384,13 @@ class Safety(unittest.TestCase):
                 "UPDATE artifacts SET data=? WHERE task=?", (b"wrong", result["id"])
             )
         self.assertEqual(self.download(result).status_code, 409)
+        cached = (
+            self.client.get("/api/workspace")
+            .raise_for_status()
+            .json()["project"]["drafts"][0]
+        )
+        self.assertFalse(cached["artifact"])
+        self.assertEqual(cached["stage"], "failed")
         self.assertTrue(self.draft("Пришли файл")["artifact"])
         self.assertEqual(len(self.p["drafts"]), 1)
 

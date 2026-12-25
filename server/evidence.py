@@ -1,8 +1,10 @@
 """Project-local evidence graph. Only facts admitted here may enter a result."""
 
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime
+from threading import Lock
 
 from .documents import FORMS, SITES, confirmed
 from .projects import require
@@ -85,6 +87,26 @@ class Record:
                 ):
                     return False
         return True
+
+
+_index = OrderedDict()
+_index_lock = Lock()
+
+
+def indexed_records(pid, d):
+    key = (pid, d["id"], d["revision"], d["scope"], d["kind"], tuple(d["blocks"]))
+    with _index_lock:
+        data = _index.get(key)
+        if data is not None:
+            _index.move_to_end(key)
+    if data is None:
+        data = [(row.group, row.facts) for row in records(d)]
+        if sum(len(row) for _, row in data) <= 500:
+            with _index_lock:
+                _index[key] = data
+                while len(_index) > 160:
+                    _index.popitem(last=False)
+    return [Record(d, group, facts) for group, facts in data]
 
 
 def records(d):
@@ -299,7 +321,7 @@ class Evidence:
             self.docs.append(d)
             if d["kind"] in FORMS | {"archive"}:
                 continue
-            for row in records(d):
+            for row in indexed_records(p["id"], d):
                 self.by_kind.setdefault(d["kind"], []).append(row)
         self.contracts = [
             r for r in self.rows("contract") if r.one("Договор") and r.valid()
