@@ -516,3 +516,65 @@ export function DraftView({ id }: { id: string }) {
     </Modal>
   )
 }
+
+export function PrintedDraft({ id }: { id: string }) {
+  const { p, base } = useApp()
+  const digest = p.drafts.find((d) => d.id === id)?.artifact.sha256
+  const [number, setNumber] = useState(1)
+  const [image, setImage] = useState<{ count: number; image: string; sha256: string; page: number }>()
+  const [error, setError] = useState('')
+  const [zoom, setZoom] = useState(false)
+  useEffect(() => {
+    let live = true
+    setError('')
+    setImage(undefined)
+    if (digest)
+      request(base + '/orders/' + id + '/preview/' + number + '?sha=' + digest)
+        .then((data) => {
+          if (live && data.sha256 === digest) setImage(data)
+        })
+        .catch((err) => {
+          if (live) setError(err.message)
+        })
+    return () => {
+      live = false
+    }
+  }, [id, digest, number, base])
+  const ready = image && image.sha256 === digest && image.page === number
+  return (
+    <Modal title="Проверка листов Word" wide>
+      <div className="sheet-tools">
+        <button className="btn" disabled={!ready || number === 1} onClick={() => setNumber((n) => n - 1)}>
+          Назад
+        </button>
+        <b>{ready ? number + ' из ' + image.count : 'Лист ' + number}</b>
+        <button
+          className="btn"
+          disabled={!ready || number === image?.count}
+          onClick={() => setNumber((n) => n + 1)}
+        >
+          Далее
+        </button>
+        <button className="btn" disabled={!ready} onClick={() => setZoom((z) => !z)}>
+          {zoom ? 'По ширине' : 'Увеличить'}
+        </button>
+      </div>
+      <div className="print-area" key={number}>
+        {error || !digest ? (
+          <p role="alert">{error || 'Документ изменился. Проверьте текущую редакцию.'}</p>
+        ) : ready ? (
+          <img
+            className={zoom ? 'zoomed' : ''}
+            src={'data:image/png;base64,' + image.image}
+            alt={'Лист ' + number}
+          />
+        ) : (
+          <p role="status">Готовим изображение листа…</p>
+        )}
+      </div>
+      <small className="sheet-note">
+        Локальный просмотр через LibreOffice. При открытии в Word проверьте переносы и расположение подписей.
+      </small>
+    </Modal>
+  )
+}

@@ -346,6 +346,7 @@ def assemble(p, order):
     candidates = list(dict.fromkeys(graph.conflicts))
     if error:
         warning.insert(0, error)
+    requirements = graph.requirements(job) if kind in ("act", "aosr") else []
     signature = json.dumps(
         [
             kind,
@@ -356,6 +357,7 @@ def assemble(p, order):
             template and template["revision"],
             text,
             candidates,
+            requirements,
             error,
         ],
         ensure_ascii=False,
@@ -379,6 +381,7 @@ def assemble(p, order):
         "body": body,
         "title": TITLES[kind],
         "fields": fields,
+        "requirements": requirements,
         "values": values,
         "records": groups,
         "activeRecord": job.id if job else "",

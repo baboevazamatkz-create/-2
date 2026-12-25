@@ -14,7 +14,7 @@ from pathlib import Path
 from .projects import require
 
 DATA = Path(__file__).resolve().parents[1] / ".data" / "tessdata"
-EXTENSIONS = {"pdf", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "csv"}
+EXTENSIONS = {"pdf", "doc", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "csv"}
 MAX_BYTES = 12 * 1024 * 1024
 KEYS = {
     "Дата": ["дата документа"],
@@ -284,7 +284,11 @@ class Reader:
                     raise ValueError("Слишком большой распакованный документ")
                 if any("vbaproject" in n.lower() for n in z.namelist()):
                     raise ValueError("Файлы с макросами не поддерживаются")
-        if ext == "docx":
+        if ext == "doc":
+            from .legacy import read_into
+
+            read_into(self, data)
+        elif ext == "docx":
             from docx import Document
 
             doc = Document(stream)
@@ -425,7 +429,7 @@ def extract(name, data):
     ext = name.rsplit(".", 1)[-1].lower()
     require(
         ext in EXTENSIONS and "." in name,
-        "Нужен PDF, DOCX, XLSX, CSV, TXT, PNG или JPEG",
+        "Нужен PDF, DOC, DOCX, XLSX, CSV, TXT, PNG или JPEG",
     )
     require(0 < len(data) <= MAX_BYTES, "Файл должен быть непустым и не больше 12 МБ")
     try:

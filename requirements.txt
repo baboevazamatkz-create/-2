@@ -14,3 +14,4 @@ tokenizers==0.23.3
 mcp==1.30.0
 cryptography==51.0.1
 lxml==6.2.1
+olefile==0.47

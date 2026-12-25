@@ -30,7 +30,7 @@ import {
 import { DocRow, Empty } from './Pages'
 import { Integrations } from './Integrations'
 import { Answer } from './Workflow'
-import { Review, DraftView } from './Review'
+import { Review, DraftView, PrintedDraft } from './Review'
 
 export function Modal({
   title,
@@ -405,14 +405,14 @@ function UploadFiles({ id }: { id?: string }) {
         >
           <Upload />
           <b>{pending ? 'Чтение данных…' : 'Выберите файлы или перетащите сюда'}</b>
-          <small>{pending || 'PDF, DOCX, XLSX, CSV, TXT, PNG, JPG · до 12 МБ каждый'}</small>
+          <small>{pending || 'PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до 12 МБ каждый'}</small>
         </button>
         <input
           hidden
           multiple
           ref={input}
           type="file"
-          accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"
+          accept=".pdf,.doc,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"
           onChange={(e) => {
             upload(e.target.files)
             e.target.value = ''
@@ -646,6 +646,8 @@ export function Panels({ layer: l }: { layer: Layer }) {
       return <Review id={l.id!} focus={l.ref} />
     case 'answer':
       return <Answer query={l.query || ''} result={l.outcome!} />
+    case 'sheets':
+      return <PrintedDraft id={l.id!} />
     case 'draft':
       return <DraftView id={l.id!} />
     case 'link':

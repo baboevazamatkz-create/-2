@@ -172,6 +172,8 @@ function App({ initial }: { initial: State }) {
     if (draft) {
       if (result.kind === 'download' && draft.artifact.sha256)
         await file('/orders/' + draft.id + '/word', 'Черновик · ' + draft.title + '.docx')
+      if (result.kind === 'package' && draft.artifact.sha256)
+        await file('/orders/' + draft.id + '/package', 'ПТО · ' + draft.title + '.zip')
       if (result.answer) tell(result.answer)
       setLayers([{ type: 'draft', id: draft.id }])
     } else open({ type: 'answer', query, outcome: result })

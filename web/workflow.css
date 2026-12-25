@@ -209,3 +209,68 @@
     padding: 10px 12px;
   }
 }
+
+.document-tools,
+.sheet-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.document-tools .btn {
+  flex: 1 1 135px;
+  white-space: normal;
+  height: auto;
+  min-height: 38px;
+  padding: 8px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.document-tools small,
+.sheet-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #536484;
+}
+.sheet-tools,
+.sheet-note {
+  padding: 10px 16px;
+}
+.sheet-tools {
+  font-size: 13px;
+  gap: 12px;
+}
+.sheet-tools .btn {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+.print-area {
+  padding: 18px;
+  overflow: auto;
+  background: #e9eef7;
+  height: min(72vh, 960px);
+  min-height: 160px;
+}
+.print-area img {
+  display: block;
+  margin: auto;
+  width: min(100%, 850px);
+  background: white;
+  box-shadow: 0 2px 16px #19345414;
+}
+.print-area img.zoomed {
+  width: 1200px;
+  max-width: none;
+}
+@media (max-width: 560px) {
+  .sheet-tools {
+    padding: 8px;
+    gap: 5px;
+  }
+  .print-area {
+    padding: 8px;
+  }
+  .sheet-tools .btn {
+    padding: 7px;
+  }
+}

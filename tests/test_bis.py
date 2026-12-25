@@ -1,22 +1,27 @@
 """Safety and generalisation probes on synthetic records independent of the demo."""
 
+import base64
 import io
+import json
 import os
 import secrets
 import subprocess
 import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from docx import Document
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
 tmp = tempfile.TemporaryDirectory()
 os.environ["STROYSVOD_DB"] = str(Path(tmp.name) / "bis.sqlite")
-from server import artifacts, providers, workflow
-from server.extraction import Reader
+from server import artifacts, preview, providers, workflow
+from server.extraction import Reader, extract
 from server.main import app
 from server.storage import database
 
@@ -432,6 +437,119 @@ class Safety(unittest.TestCase):
         self.assertEqual(workflow.parse_proposal('{"intent":"delay"}'), "delay")
         self.assertIsNone(workflow.parse_proposal('{"intent":"delete"}'))
         self.assertFalse(self.client.get("/api/workspace").json()["project"]["drafts"])
+
+    def test_live_zip_contains_only_linked_sources_and_rejects_corruption(self):
+        self.p = self.client.post("/api/lab").raise_for_status().json()["project"]
+        self.url = "/api/p/" + self.p["id"]
+        extra = self.upload(
+            "лишнее.txt",
+            "Данные для проверки выборки\nСертификат: Чужой\nПартия: № 101\nМатериал: А500С",
+        )
+        self.upload(
+            "не относится.txt",
+            "Работы: Бурение скважин\nТребуется: Обсадная труба",
+            kind="standard",
+            scope="knowledge",
+        )
+        d = self.draft("Составь АОСР на армирование плиты")
+        addr = self.url + "/orders/" + d["id"] + "/package"
+        self.assertEqual(self.client.get(addr).status_code, 409)
+        item = self.draft("Сделай из того, что есть")
+        self.assertEqual(item["id"], d["id"])
+        self.assertEqual(self.ask("Пришли комплект ПТО")["kind"], "package")
+        archive = self.client.get(addr).raise_for_status()
+        self.assertEqual(archive.content, self.client.get(addr).content)
+        self.assertEqual(
+            archive.headers["X-Content-SHA256"], sha256(archive.content).hexdigest()
+        )
+        with ZipFile(io.BytesIO(archive.content)) as z:
+            self.assertIsNone(z.testzip())
+            m = json.loads(z.read("manifest.json"))
+            self.assertEqual(m["fields"]["Партия"]["value"], "М-18")
+            self.assertIn("Дата работ", m["missing"])
+            self.assertNotIn(extra["id"], m["sources"])
+            self.assertNotIn("Обсадная труба", str(m))
+            self.assertEqual(len(m["requirements"]), 1)
+            self.assertEqual(z.read("draft.docx"), self.download(d).content)
+            for key, source in m["sources"].items():
+                actual = z.read(source["file"])
+                self.assertEqual(sha256(actual).hexdigest(), source["sha256"])
+                self.assertEqual(
+                    actual, self.client.get(self.url + "/docs/" + key + "/file").content
+                )
+        guest = TestClient(app)
+        guest.headers["Authorization"] = (
+            "Bearer " + guest.post("/api/session").json()["token"]
+        )
+        self.assertEqual(guest.get(addr).status_code, 404)
+        target = m["fields"]["Сертификат"]["doc"]
+        with database() as db:
+            db.execute(
+                "UPDATE files SET data=? WHERE project=? AND doc=?",
+                (b"bad", self.p["id"], target),
+            )
+        self.assertEqual(self.client.get(addr).status_code, 409)
+
+    @unittest.skipUnless(preview.office, "Требуется LibreOffice")
+    def test_render_shows_real_pages_cache_then_revocation(self):
+        doc = Document()
+        doc.add_paragraph("Акт освидетельствования скрытых работ")
+        doc.add_paragraph("{{Объект}}")
+        doc.add_page_break()
+        doc.add_paragraph("{{Работы}}")
+        form = self.upload("форма.docx", package(doc))
+        d = self.draft()
+        url = self.url + "/orders/" + d["id"] + "/preview/"
+        digest = d["artifact"]["sha256"]
+        with patch.object(preview, "convert", wraps=preview.convert) as make:
+            a = self.client.get(url + "1?sha=" + digest).raise_for_status().json()
+            b = self.client.get(url + "2?sha=" + digest).raise_for_status().json()
+            self.assertEqual(a["count"], 2)
+            self.assertNotEqual(a["image"], b["image"])
+            self.assertTrue(base64.b64decode(a["image"]).startswith(b"\x89PNG"))
+            self.assertEqual(make.call_count, 1)
+            self.assertEqual(self.client.get(url + "3?sha=" + digest).status_code, 422)
+            self.assertEqual(self.client.get(url + "1?sha=bad").status_code, 409)
+            self.assertEqual(
+                TestClient(app).get(url + "1?sha=" + digest).status_code, 401
+            )
+            self.review(form, status="rejected")
+            self.assertEqual(self.client.get(url + "1?sha=" + digest).status_code, 409)
+            self.assertEqual(make.call_count, 1)
+
+    @unittest.skipUnless(
+        preview.office, "Требуется LibreOffice, чтобы создать вымышленный DOC"
+    )
+    def test_legacy_word_and_broken_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            doc = Document()
+            doc.add_paragraph("Договор: П-391")
+            doc.add_paragraph("Аванс: 14 %")
+            path = root / "old.docx"
+            doc.save(path)
+            subprocess.run(
+                [
+                    preview.office,
+                    "-env:UserInstallation=" + (root / "profile").as_uri(),
+                    "--headless",
+                    "--convert-to",
+                    "doc:MS Word 97",
+                    "--outdir",
+                    temp,
+                    str(path),
+                ],
+                timeout=40,
+                capture_output=True,
+                check=True,
+            )
+            data = (root / "old.doc").read_bytes()
+        parsed = extract("old.doc", data)
+        self.assertTrue(parsed["warnings"])
+        self.assertIn("П-391", [f["value"] for f in parsed["facts"]])
+        self.assertIn("14 %", [f["value"] for f in parsed["facts"]])
+        with self.assertRaises(HTTPException):
+            extract("old.doc", b"broken")
 
     def test_real_form_independent_parser(self):
         self.upload("объект.txt", "Объект: Учебный мост")

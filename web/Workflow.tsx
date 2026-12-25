@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUp, FileSearch, Link2, History, ShieldCheck } from 'lucide-react'
+import { Archive, BookOpen, ArrowUp, FileSearch, Link2, History, ShieldCheck } from 'lucide-react'
 import { useApp, type Outcome, type Draft, type Detail, fmt } from './model'
 import { Modal } from './Panels'
 
@@ -210,7 +210,7 @@ export function SourceSetup({
 }
 
 export function DraftStatus({ draft: d }: { draft: Draft }) {
-  const { command, busy } = useApp()
+  const { command, busy, file, open, state } = useApp()
   return (
     <>
       {d.failure && (
@@ -238,6 +238,43 @@ export function DraftStatus({ draft: d }: { draft: Draft }) {
             </small>
           </div>
         </div>
+      )}
+      {d.artifact.sha256 && (
+        <div className="document-tools">
+          {state.canPreview && (
+            <button className="btn" onClick={() => open({ type: 'sheets', id: d.id })}>
+              <BookOpen />
+              Посмотреть листы
+            </button>
+          )}
+          <button
+            className="btn"
+            onClick={() => file('/orders/' + d.id + '/package', 'ПТО · ' + d.title + '.zip')}
+          >
+            <Archive />
+            Скачать комплект ПТО
+          </button>
+          <small>
+            ZIP для внутренней проверки. Включает черновик, перечень пробелов и полные оригиналы
+            использованных источников.
+          </small>
+        </div>
+      )}
+      {d.requirements.length > 0 && (
+        <details className="map-panel">
+          <summary>Требования к комплекту · {d.requirements.length}</summary>
+          {d.requirements.map((item, i) => (
+            <div key={i}>
+              <p>{item.value}</p>
+              <button
+                className="source"
+                onClick={() => open({ type: 'document', id: item.doc, ref: item.ref })}
+              >
+                {item.name} · {item.ref}
+              </button>
+            </div>
+          ))}
+        </details>
       )}
       <div className="quick-follow">
         <button

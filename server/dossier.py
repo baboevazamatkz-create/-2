@@ -1,0 +1,172 @@
+"""A private, reproducible handover of one verified draft and its actual sources."""
+
+import io
+import json
+from hashlib import sha256
+from html import escape
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from . import artifacts
+from .documents import KINDS, confirmed
+from .evidence import Evidence
+from .projects import require
+
+
+def delivery_index(p, draft):
+    """Select by verified field references. The UI never supplies document IDs."""
+    sources = {}
+    approved = {doc["id"]: doc for doc in confirmed(p)}
+
+    def add(key, purpose):
+        require(key in approved, "Источник отозван. Обновите черновик.", 409)
+        doc = approved[key]
+        if key not in sources:
+            sources[key] = dict(
+                id=key,
+                name=doc["name"],
+                kind=KINDS[doc["kind"]],
+                version=doc["version"],
+                revision=doc["revision"],
+                checked=doc.get("checked"),
+                reasons=[],
+                sha256=doc["digest"],
+            )
+        if purpose not in sources[key]["reasons"]:
+            sources[key]["reasons"].append(purpose)
+
+    if draft["activeTemplate"] != "builtin":
+        add(draft["activeTemplate"], "Бланк")
+    for key, field in draft["fields"].items():
+        if field:
+            add(field["doc"], key)
+    for field in draft.get("requirements", []):
+        add(field["doc"], "Регламент")
+    # A number in an amendment is not the evidence for the primary agreement.
+    if any(f and f["kind"] == "amendment" for f in draft["fields"].values()):
+        graph = Evidence(
+            p, draft["query"], draft["activeBlock"], draft["activeCompany"]
+        )
+        for row in graph.contracts:
+            add(row.doc["id"], "Основной договор")
+    return sources
+
+
+def html_report(info):
+    def esc(s):
+        return escape(str(s))
+
+    table = []
+    for key, field in info["fields"].items():
+        if not field:
+            table.append(
+                f"<tr><td>{esc(key)}</td><td colspan='2' class='gap'>Требуется подтверждение</td></tr>"
+            )
+            continue
+        doc = info["sources"][field["doc"]]
+        table.append(
+            f'<tr><td>{esc(key)}</td><td>{esc(field["value"])}</td><td><a href="{doc["file"]}">{esc(doc["name"])}</a> · версия {doc["version"]} · {esc(field["ref"])}</td></tr>'
+        )
+    docs = [
+        f'<li><a href="{s["file"]}">{esc(s["name"])}</a> · {esc(s["kind"])} · {esc(", ".join(s["reasons"]))}</li>'
+        for s in info["sources"].values()
+    ]
+    checks = [
+        *info["conflicts"],
+        *info["warnings"],
+        *["Сверить с регламентом · " + r["value"] for r in info["requirements"]],
+    ]
+    checks.extend("Требует проверки · " + n for n in info["pending"])
+    notes = "".join(f"<li>{esc(x)}</li>" for x in checks)
+    return (
+        """<!doctype html><html lang="ru"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+    <title>Проверка ПТО</title><style>
+    body{max-width:960px;margin:auto;padding:18px;color:#143153;font:16px/1.6 system-ui;overflow-wrap:anywhere}
+    table{width:100%;table-layout:fixed;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid #dae4f2;text-align:left}
+    a{color:#155ac2}th{background:#eef5fc}.gap,li{color:#855000}h1{font-size:1.6em}
+    @media(max-width:500px){td,th{padding:4px;font-size:13px}ul{padding-left:18px}}
+    </style><body>"""
+        + f"<b>ПТО · {esc(info['project'])}</b><h1>{esc(info['title'])}</h1>"
+        + '<p><a href="draft.docx">Открыть черновик Word</a> · <a href="manifest.json">Основания и контрольные суммы</a></p>'
+        + "<p>Внутренний комплект для инженерной проверки. Полные исходные документы могут содержать дополнительные сведения. Перед передачей проверьте состав и доступ получателя.</p>"
+        + f"<p>Полей без подтверждения — {len(info['missing'])}. Подписание и утверждение не выполнялись.</p>"
+        + (f"<h2>Проверить</h2><ul>{notes}</ul>" if notes else "")
+        + "<h2>Сведения и источники</h2><table><thead><tr><th>Поле</th><th>Значение</th><th>Основание</th></tr></thead><tbody>"
+        + "".join(table)
+        + "</tbody></table><h2>Приложения</h2><ul>"
+        + "".join(docs)
+        + "</ul></body></html>"
+    ).encode()
+
+
+def assemble_zip(con, p, draft):
+    word = artifacts.read(con, p["id"], draft)
+    sources = delivery_index(p, draft)
+    manifest = dict(
+        schema=1,
+        project=p["blocks"][0]["name"],
+        task=draft["id"],
+        title=draft["title"],
+        status="engineering_review",
+        draftSha256=sha256(word).hexdigest(),
+        basis=draft["basis"],
+        fields=draft["fields"],
+        missing=draft["missing"],
+        requirements=draft.get("requirements", []),
+        pending=[d["name"] for d in draft["pending"]],
+        warnings=draft["warnings"],
+        conflicts=draft["conflicts"],
+        sources=sources,
+    )
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as output:
+
+        def write(path, data):
+            entry = ZipInfo(path)  # Stable timestamp and safe generated paths.
+            output.writestr(entry, data, compress_type=ZIP_DEFLATED, compresslevel=3)
+
+        write("draft.docx", word)
+        for n, (key, source) in enumerate(sources.items(), 1):
+            record = con.execute(
+                "SELECT data FROM files WHERE project=? AND doc=?", (p["id"], key)
+            ).fetchone()
+            require(
+                record and sha256(record[0]).hexdigest() == source["sha256"],
+                "Не удалось подтвердить целостность оригинала. Архив не выдан.",
+                409,
+            )
+            ext = source["name"].rsplit(".", 1)[-1].lower()
+            if ext not in (
+                "docx",
+                "xlsx",
+                "pdf",
+                "txt",
+                "csv",
+                "png",
+                "jpg",
+                "jpeg",
+                "doc",
+            ):
+                ext = "bin"
+            source["file"] = f"sources/{n:03d}.{ext}"
+            write(source["file"], record[0])
+        write("index.html", html_report(manifest))
+        write(
+            "manifest.json",
+            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode(),
+        )
+    with ZipFile(buf) as archive:
+        require(
+            archive.testzip() is None
+            and len(archive.namelist()) == 3 + len(sources)
+            and sha256(archive.read("draft.docx")).hexdigest()
+            == manifest["draftSha256"]
+            and all(
+                sha256(archive.read(s["file"])).hexdigest() == s["sha256"]
+                for s in sources.values()
+            ),
+            "Комплект не прошёл проверку",
+            409,
+        )
+    return buf.getvalue()

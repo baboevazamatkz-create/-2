@@ -24,7 +24,7 @@ class Command(Model):
 
 class Result(Model):
     intent: str
-    kind: Literal["draft", "answer", "spec", "search", "download", "clarify"]
+    kind: Literal["draft", "answer", "spec", "search", "download", "package", "clarify"]
     draft: str | None = None
     answer: str = ""
     sources: list[dict] = Field(default_factory=list)
@@ -111,7 +111,7 @@ REGISTRY = {
         ),
     ),
 }
-FOLLOW = {"partial", "confirm", "download", "edit", "resume", "retry"}
+FOLLOW = {"partial", "package", "confirm", "download", "edit", "resume", "retry"}
 
 
 def classify(query):
@@ -125,6 +125,10 @@ def classify(query):
         "не хват|не доста|недоста|комплектн|чего нет|готовност.*документ", text
     ):
         return "checklist"
+    if re.search(r"\b(?:комплект|архив|пакет|zip)\b", text) and re.search(
+        "пришли|скача|дай|собери|выгрузи", text
+    ):
+        return "package"
     if re.search("аван[сш]|предоплат", text) and not re.search("письм|уведом", text):
         return "advance"
     if re.search(r"^(исправ|поправ|добав|измени|поменя|обнови)", text):
@@ -355,10 +359,9 @@ def question(graph, intent, active):
                 )
                 if item:
                     sources.append(item)
-            for r in graph.rows("standard"):
-                for f in r.get("Требуется"):
-                    lines.append("Проверить по регламенту · " + f["value"])
-                    sources.append(f)
+            for f in view["requirements"]:
+                lines.append("Проверить по регламенту · " + f["value"])
+                sources.append(f)
             if graph.pending:
                 lines.append(
                     "Ожидают проверки · "
@@ -432,8 +435,8 @@ def execute(con, p, cmd, intent, method):
             )
         if intent == "edit":
             result.answer = "Сверьте значение с источником справа. Изменить дату или подписанта можно только по подтверждённому источнику."
-        if intent == "download":
-            result.kind = "download"
+        if intent in ("download", "package"):
+            result.kind = intent
     elif intent in ("advance", "signers", "checklist"):
         explicit = any(
             mentioned(b["name"], q)
@@ -468,7 +471,7 @@ def execute(con, p, cmd, intent, method):
             if intent == "restricted"
             else "Уточните тему письма. Доступны перенос сроков и приостановление работ.",
         )
-    if result.kind in ("draft", "download"):
+    if result.kind in ("draft", "download", "package"):
         assert active is not None
         p["activeTask"] = active["id"]
         view = artifacts.ensure(

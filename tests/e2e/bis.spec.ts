@@ -81,3 +81,27 @@ test('Комплектность, скачиваемая версия просм
   expect(saved.suggestedFilename()).toEqual('BIS-Web.html')
   expect((await readFile(await saved.path())).equals(await readFile('dist-web/index.html'))).toBeTruthy()
 })
+
+test('Хандыга · просмотр и внутренний комплект с проверенными оригиналами', async ({ page }) => {
+  await lab(page)
+  await page.getByText('АОСР', { exact: true }).click()
+  await page.getByText('Создать с пропусками').click()
+  const proof = page.locator('.file-proof')
+  await expect(proof).toBeVisible()
+  const sheets = page.getByText('Посмотреть листы', { exact: true })
+  if (await sheets.count()) {
+    await sheets.click()
+    await expect(page.getByAltText('Лист 1')).toBeVisible({ timeout: 40000 })
+    await page.getByText('Увеличить', { exact: true }).click()
+    await expect(page.getByAltText('Лист 1')).toHaveClass(/zoomed/)
+    await page.keyboard.press('Escape')
+  }
+  const first = page.waitForEvent('download')
+  await page.getByText('Скачать комплект ПТО').click()
+  const zip = await readFile(await (await first).path())
+  expect(zip.includes('manifest.json')).toBeTruthy()
+  expect(zip.includes('index.html')).toBeTruthy()
+  const next = page.waitForEvent('download')
+  await ask(page, 'Пришли комплект ПТО', true)
+  expect((await readFile(await (await next).path())).equals(zip)).toBeTruthy()
+})

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import artifacts, knowledge, workflow
+from . import artifacts, dossier, knowledge, preview, workflow
 from . import orchestrator as tasks
 from . import projects as graph
 from .bridge import authorize_mcp, endpoint, mcp
@@ -151,6 +151,7 @@ def snapshot(con, owner, p=None):
         kinds=KINDS,
         scopes=SCOPES,
         semantic=knowledge.semantic_enabled(),
+        canPreview=bool(preview.office),
         connected=bool(
             con.execute(
                 "SELECT 1 FROM connectors WHERE project=? LIMIT 1", (p["id"],)
@@ -396,6 +397,49 @@ def word(pid: str, key: str, owner: Owner):
         p = project(con, owner, pid)
         draft = tasks.assemble(p, find(p["drafts"], key))
         return download(artifacts.read(con, pid, draft))
+
+
+@app.get(BASE + "/orders/{key}/preview/{number}")
+def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
+    with database() as con:
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        draft = tasks.assemble(p, find(p["drafts"], key))
+        data = artifacts.read(con, pid, draft)
+        require(
+            draft["artifact"]["sha256"] == sha,
+            "Черновик изменился. Откройте его повторно.",
+            409,
+        )
+    with workers:
+        result = preview.page(pid, sha, data, number)
+    with database() as con:
+        # A source could have been revoked during conversion.
+        p = project(con, owner, pid)
+        live = tasks.assemble(p, find(p["drafts"], key))
+        require(
+            live["artifact"].get("sha256") == sha,
+            "Документ изменился во время проверки.",
+            409,
+        )
+    return result
+
+
+@app.get(BASE + "/orders/{key}/package")
+def package(pid: str, key: str, owner: Owner):
+    with workers, database() as con:
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        draft = tasks.assemble(p, find(p["drafts"], key))
+        content = dossier.assemble_zip(con, p, draft)
+    return Response(
+        content,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="BIS-review.zip"',
+            "X-Content-SHA256": sha256(content).hexdigest(),
+        },
+    )
 
 
 @app.get(BASE + "/specification")

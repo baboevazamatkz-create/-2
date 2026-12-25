@@ -99,6 +99,9 @@ def records(d):
             continue
         fact = dict(
             **ref(d, f["ref"]),
+            key=k,
+            blocks=d["blocks"],
+            received=d.get("added"),
             id=f"{d['revision']}:{i}",
             record="",
             value=v,
@@ -479,6 +482,21 @@ class Evidence:
                 continue
             jobs.append(r)
         return jobs
+
+    def requirements(self, job):
+        """Only confirmed requirements that match the activity, member and area."""
+        items = []
+        for row in self.rows("standard"):
+            if not row.valid():
+                continue
+            if any(
+                row.get(k)
+                and (not job or not row.one(k) or norm(row.one(k)) != norm(job.one(k)))
+                for k in ("Работы", "Участок", "Конструкция", "Материал")
+            ):
+                continue
+            items.extend(row.get("Требуется"))
+        return items
 
     def job_links(self, job, kind):
         related = {}

@@ -103,6 +103,7 @@ export type Order = {
 }
 type Named = { id: string; name: string }
 export type Draft = Order & {
+  requirements: (Source & { value: string })[]
   conflicts: string[]
   warnings: string[]
   blocked: boolean
@@ -137,7 +138,7 @@ export type Project = {
   spec: (Item & { sources: (Source & { qty: string })[] })[]
 }
 export type Outcome = {
-  kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'clarify'
+  kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'package' | 'clarify'
   intent: string
   draft?: string
   answer: string
@@ -151,6 +152,7 @@ export type State = {
   project: Project
   projects: Named[]
   role: string
+  canPreview: boolean
   semantic: boolean
   connected: boolean
   roles: string[]
@@ -170,6 +172,7 @@ export type Layer = {
     | 'edit'
     | 'document'
     | 'draft'
+    | 'sheets'
     | 'answer'
     | 'search'
     | 'link'
