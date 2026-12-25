@@ -41,7 +41,7 @@ function Scan({ doc, active }: { doc: Detail; active: string }) {
     </button>
   )
 }
-export function Review({ id, focus }: { id: string; focus?: string }) {
+export function Review({ id, focus, field }: { id: string; focus?: string; field?: string }) {
   const { base, p, save, file, state, close, tell, busy } = useApp()
   const [doc, setDoc] = useState<Detail>()
   const [settings, change] = useState<{
@@ -87,12 +87,30 @@ export function Review({ id, focus }: { id: string; focus?: string }) {
   useEffect(() => {
     if (active) document.querySelector('.original .marked')?.scrollIntoView({ block: 'center' })
   }, [active, doc])
+  useEffect(() => {
+    if (field && doc) document.querySelector<HTMLInputElement>('.field[data-requested] input')?.focus()
+  }, [field, doc])
   if (!doc)
     return (
       <Modal title="Документ">
         <div className="pad">{error || 'Загрузка…'}</div>
       </Modal>
     )
+  const refs = new Set([id, settings.replaces].filter(Boolean))
+  const impact = p.drafts
+    .map((d) => ({
+      d,
+      affected: [
+        ...Object.entries(d.fields)
+          .filter(([, v]) => v && refs.has(v.doc))
+          .map(([key]) => key),
+        ...(refs.has(d.activeTemplate) ? ['Бланк'] : []),
+        ...(d.requirements.some((r) => refs.has(r.doc)) ? ['Требования'] : []),
+      ],
+    }))
+    .filter((o) => o.affected.length)
+  const requested = (f: Fact) =>
+    Boolean(field && f.ref === focus && (field === f.key || (field === 'Подписант' && f.key === 'ФИО')))
   const update = (i: number, patch: Partial<Fact>) =>
     set((old) => old.map((f, j) => (j === i ? { ...f, ...patch } : f)))
   const commit = async (status: string) => {
@@ -164,6 +182,35 @@ export function Review({ id, focus }: { id: string; focus?: string }) {
           {doc.lines.length === 0 && <p>Извлечённого текста нет.</p>}
         </div>
         <div className="review-fields stack">
+          {field && (
+            <div className="notice">
+              Сверьте поле «{field}» с оригиналом. Исправление изменит источник для связанных поручений.
+              {field === 'Дата работ' && !facts.some(requested) && (
+                <button
+                  className="source"
+                  onClick={() =>
+                    set([
+                      ...facts,
+                      { key: field, ref: focus || 'Вручную', value: '', raw: '', state: 'pending' },
+                    ])
+                  }
+                >
+                  Добавить дату по выбранной записи
+                </button>
+              )}
+            </div>
+          )}
+          {impact.length > 0 && (
+            <details className="map-panel">
+              <summary>Зависимые черновики · {impact.length}</summary>
+              {impact.map(({ d, affected }) => (
+                <p key={d.id}>
+                  <b>{d.title}</b> · {affected.join(', ')}
+                </p>
+              ))}
+              <p>При изменении оснований прежняя выгрузка будет закрыта до новой проверки.</p>
+            </details>
+          )}
           <button className="link-toggle" onClick={() => expand(!expanded)}>
             <Link2 />
             Связанные блоки · {links.length}
@@ -242,6 +289,7 @@ export function Review({ id, focus }: { id: string; focus?: string }) {
           {facts.map((f, i) => (
             <div
               key={i}
+              data-requested={requested(f) || undefined}
               className={'field ' + (f.state === 'rejected' ? 'off' : '')}
               onFocus={() => select(f.ref)}
             >
@@ -339,10 +387,17 @@ export function DraftView({ id }: { id: string }) {
   return (
     <Modal title={d.title} wide>
       <div className="strip">
-        <span className="status review">Черновик</span>
+        <span className="status review">{d.stage === 'paused' ? 'Приостановлено' : 'Черновик'}</span>
         <span>
           Заполнено полей · {entries.length - missing} из {entries.length}
         </span>
+        <button
+          className="source"
+          disabled={busy}
+          onClick={() => command(d.stage === 'paused' ? 'Возобнови поручение' : 'Приостанови поручение', id)}
+        >
+          {d.stage === 'paused' ? 'Возобновить' : 'Пауза'}
+        </button>
       </div>
       <div className="split">
         <div className="paper">
@@ -350,6 +405,11 @@ export function DraftView({ id }: { id: string }) {
         </div>
         <div className="review-fields stack">
           <DraftStatus draft={d} />
+          {d.stage === 'paused' && (
+            <p className="notice">
+              Сборка и скачивание приостановлены. После возобновления основания будут сверены заново.
+            </p>
+          )}
           <h3>Источники данных</h3>
           {missing > 0 && (
             <div className="notice">
@@ -525,6 +585,18 @@ export function DraftView({ id }: { id: string }) {
               ) : (
                 <span className="orange">Нет подтверждённых данных</span>
               )}
+              {v?.confirmed && (
+                <small>
+                  {v.original
+                    ? v.confidence === 'text'
+                      ? 'Текст источника'
+                      : v.confidence === 'low'
+                        ? 'Низкая уверенность OCR'
+                        : 'OCR'
+                    : 'Введено или исправлено вручную'}{' '}
+                  · подтверждено {new Date(v.confirmed).toLocaleDateString('ru')}
+                </small>
+              )}
               {v && (
                 <button className="source" onClick={() => open({ type: 'document', id: v.doc, ref: v.ref })}>
                   {v.name} · {v.ref}
@@ -560,7 +632,8 @@ export function DraftView({ id }: { id: string }) {
             Скачать Word
           </button>
         ) : (
-          d.stage !== 'blocked' && (
+          d.stage !== 'blocked' &&
+          d.stage !== 'paused' && (
             <button
               disabled={busy}
               className="btn primary"

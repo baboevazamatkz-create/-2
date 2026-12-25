@@ -28,6 +28,7 @@ class Result(Model):
     draft: str | None = None
     answer: str = ""
     sources: list[dict] = Field(default_factory=list)
+    focus: dict[str, str] | None = None
     method: str = "локально"
 
 
@@ -111,11 +112,34 @@ REGISTRY = {
         ),
     ),
 }
-FOLLOW = {"partial", "package", "confirm", "download", "edit", "resume", "retry"}
+FOLLOW = {
+    "suspend",
+    "partial",
+    "package",
+    "confirm",
+    "download",
+    "edit",
+    "resume",
+    "retry",
+}
 
 
 def classify(query):
     text = norm(query).strip(".!?, ")
+    if text in {
+        "пауза",
+        "приостанови поручение",
+        "приостанови задачу",
+        "поставь задачу на паузу",
+    }:
+        return "suspend"
+    if text in {
+        "возобнови поручение",
+        "продолжи поручение",
+        "возобнови",
+        "сними с паузы",
+    }:
+        return "resume"
     if re.search(
         r"\b(удали\w*|разошли|подпиши\w*|утверд\w*|оплати\w*|отправ\w*|опубликуй\w*)\b",
         text,
@@ -438,7 +462,20 @@ def execute(con, p, cmd, intent, method):
                 intent=intent,
                 answer="Объект отличается от действующего поручения. Откройте нужный черновик.",
             )
-        if (
+        if intent in {"suspend", "resume"}:
+            active["paused"] = intent == "suspend"
+            artifacts.event(
+                active,
+                "Состояние",
+                "Поручение приостановлено"
+                if active["paused"]
+                else "Поручение возобновлено",
+            )
+        if active.get("paused"):
+            result.answer = (
+                "Обновление и выгрузка приостановлены. Нажмите «Возобновить»."
+            )
+        elif (
             intent == "partial"
             or intent == "confirm"
             and active.get("awaiting") == "partial"
@@ -447,7 +484,7 @@ def execute(con, p, cmd, intent, method):
             artifacts.event(
                 active, "Решение", "Разрешён неполный черновик в этом поручении."
             )
-        if intent == "edit":
+        if intent == "edit" and not active.get("paused"):
             result.answer = "Сверьте значение с источником справа. Изменить дату или подписанта можно только по подтверждённому источнику."
         if intent in ("download", "package"):
             result.kind = intent
@@ -506,6 +543,30 @@ def execute(con, p, cmd, intent, method):
             and active["type"] == "aosr"
             else ""
         )
+        if intent == "edit" and not active.get("paused"):
+            desired = (
+                "Дата работ"
+                if "дат" in norm(q) and active["type"] in {"aosr", "act"}
+                else "Подписант"
+                if "подпис" in norm(q)
+                else ""
+            )
+            source = view["fields"].get(desired)
+            if not source and desired == "Дата работ":
+                source = view["fields"].get("Работы")
+            if source:
+                result.focus = {
+                    "doc": source["doc"],
+                    "ref": source["ref"],
+                    "field": desired,
+                }
+                result.answer = "Сверьте источник. После подтверждения будет обновлено это же поручение."
+            elif desired == "Подписант":
+                result.answer = "Выберите действующее основание подписи или загрузите приказ с указанием полномочий."
+            elif desired == "Дата работ":
+                result.answer = (
+                    "Нужна подтверждённая запись журнала по выбранным работам."
+                )
         result.draft = active["id"]
         if not view["artifact"]:
             result.kind = "draft"

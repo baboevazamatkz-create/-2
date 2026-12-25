@@ -175,7 +175,15 @@ function App({ initial }: { initial: State }) {
       if (result.kind === 'package' && draft.artifact.sha256)
         await file('/orders/' + draft.id + '/package', 'ПТО · ' + draft.title + '.zip')
       if (result.answer) tell(result.answer)
-      setLayers([{ type: 'draft', id: draft.id }])
+      const layers: Layer[] = [{ type: 'draft', id: draft.id }]
+      if (result.focus)
+        layers.push({
+          type: 'document',
+          id: result.focus.doc,
+          ref: result.focus.ref,
+          field: result.focus.field,
+        })
+      setLayers(layers)
     } else open({ type: 'answer', query, outcome: result })
   }
   useEffect(() => {

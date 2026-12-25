@@ -374,7 +374,7 @@ def assemble(p, order):
     if artifact.get("basis") != basis:
         artifact = {}
     blocked = bool(error or graph.blocked)
-    if blocked:
+    if blocked or order.get("paused"):
         artifact = {}
     body = fill(text, fields)
     if not body:
@@ -415,7 +415,9 @@ def assemble(p, order):
         "missing": missing,
         "blocked": blocked,
         "stage": (
-            "blocked"
+            "paused"
+            if order.get("paused")
+            else "blocked"
             if blocked
             else "verified"
             if artifact
@@ -423,7 +425,28 @@ def assemble(p, order):
             if order.get("failure")
             else "review"
         ),
-        "plan": PLAN,
+        "plan": [
+            PLAN[0] + " · " + ("уточнить область" if graph.blocked else "проверено"),
+            PLAN[1] + f" · источников {len(graph.docs)}, пробелов {len(missing)}",
+            PLAN[2]
+            + " · "
+            + (
+                template["name"]
+                if template
+                else (
+                    "встроенный образец" if template_id == "builtin" else "нужен выбор"
+                )
+            ),
+            PLAN[3]
+            + " · "
+            + (
+                "пауза"
+                if order.get("paused")
+                else "выполнено"
+                if artifact
+                else "нужна проверка"
+            ),
+        ],
     }
 
 
@@ -435,6 +458,7 @@ def save_order(p, order, key=None):
     data = order.model_dump()
     if key:
         saved = find(p["drafts"], key)
+        require(not saved.get("paused"), "Сначала возобновите поручение", 409)
         require(saved["type"] == order.type, "Нельзя заменить вид поручения")
         if (order.block, order.organization) != (
             saved["block"],

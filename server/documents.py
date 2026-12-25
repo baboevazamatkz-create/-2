@@ -263,11 +263,23 @@ def review(p, key, decision, role):
                 require(f.ref == before["ref"], "Источник изменился")
             else:
                 require(f.ref in refs, "Неизвестный источник")
+            group = before["group"] if before else ""
+            if not before:
+                rows = {
+                    v["group"] for v in doc["facts"] if v["ref"] == f.ref and v["group"]
+                }
+                if len(rows) == 1:
+                    group = next(iter(rows))
+                elif doc["kind"] == "journal" and any(v["group"] for v in doc["facts"]):
+                    require(
+                        False,
+                        "Выделите конкретную строку журнала перед добавлением поля.",
+                    )
             facts.append(
                 dict(
                     **f.model_dump(),
                     raw=before["raw"] if before else "",
-                    group=before["group"] if before else "",
+                    group=group,
                 )
             )
         doc["facts"] = facts

@@ -445,6 +445,50 @@ class Safety(unittest.TestCase):
         self.assertIsNone(workflow.parse_proposal('{"intent":"delete"}'))
         self.assertFalse(self.client.get("/api/workspace").json()["project"]["drafts"])
 
+    def test_pause_and_correct_only_one_journal_row(self):
+        from server.demo import excel
+
+        journal = self.upload(
+            "Журнал.xlsx",
+            excel(
+                "События",
+                [
+                    ["Опора", "Работы", "Дата работ"],
+                    [17, "Монтаж опоры", ""],
+                    [18, "Монтаж опоры", ""],
+                ],
+            ),
+        )
+        draft = self.draft("Подготовь акт монтажа опоры 17")
+        focus = self.ask("Исправь дату")["focus"]
+        self.assertEqual(focus["doc"], journal["id"])
+        self.assertIn("строка 2", focus["ref"])
+        self.assertEqual(self.draft("Пауза")["stage"], "paused")
+        self.assertEqual(self.download(draft).status_code, 409)
+        values = [
+            dict(key=v["key"], value=v["value"], ref=v["ref"], state="confirmed")
+            for v in journal["facts"]
+        ]
+        values.append(
+            dict(
+                key="Дата работ",
+                ref=focus["ref"],
+                value="04.04.2025",
+                state="confirmed",
+            )
+        )
+        with patch.object(artifacts, "render") as produce:
+            self.review(journal, facts=values)
+            self.assertEqual(self.draft("Да")["stage"], "paused")
+            produce.assert_not_called()
+        corrected = self.draft("Возобнови поручение")
+        self.assertEqual(corrected["id"], draft["id"])
+        self.assertIn("04.04.2025", corrected["body"])
+        self.assertFalse(corrected["fields"]["Дата работ"]["original"])
+        other = self.draft("Подготовь акт монтажа опоры 18")
+        self.assertIsNone(other["fields"]["Дата работ"])
+        self.assertNotIn("04.04.2025", other["body"])
+
     def test_choice_is_scoped_checked_and_revocable(self):
         self.new(
             [

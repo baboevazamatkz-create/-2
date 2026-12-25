@@ -169,15 +169,17 @@ export function Orders() {
                   </div>
                   <span className="date">{fmt(d.created)}</span>
                   <span className={'status ' + (missing ? 'review' : 'confirmed')}>
-                    {d.stage === 'failed'
-                      ? 'Ошибка сборки'
-                      : d.blocked
-                        ? 'Уточнить выбор'
-                        : missing
-                          ? 'Пропуски · ' + missing
-                          : d.artifact.sha256
-                            ? 'Word проверен'
-                            : 'Проверить'}
+                    {d.stage === 'paused'
+                      ? 'Пауза'
+                      : d.stage === 'failed'
+                        ? 'Ошибка сборки'
+                        : d.blocked
+                          ? 'Уточнить выбор'
+                          : missing
+                            ? 'Пропуски · ' + missing
+                            : d.artifact.sha256
+                              ? 'Word проверен'
+                              : 'Проверить'}
                   </span>
                   <ChevronRight className="end" />
                 </button>

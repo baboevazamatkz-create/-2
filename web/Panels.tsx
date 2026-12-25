@@ -643,7 +643,7 @@ export function Panels({ layer: l }: { layer: Layer }) {
     case 'edit':
       return <Edit b={b} kind={l.kind} />
     case 'document':
-      return <Review id={l.id!} focus={l.ref} />
+      return <Review id={l.id!} focus={l.ref} field={l.field} />
     case 'answer':
       return <Answer query={l.query || ''} result={l.outcome!} />
     case 'sheets':

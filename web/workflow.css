@@ -274,3 +274,18 @@
     padding: 7px;
   }
 }
+.field[data-requested] {
+  border-radius: 12px;
+  background: #eff5ff;
+  padding: 12px;
+  outline: 1px solid #bed0ef;
+}
+.fact small {
+  color: #526a88;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.notice .source {
+  display: block;
+  margin-top: 8px;
+}

@@ -70,7 +70,11 @@ def views(con, p):
                 artifacts.read(con, p["id"], entry)
             except HTTPException as err:
                 entry = dict(
-                    entry, artifact={}, stage="failed", failure=str(err.detail)
+                    entry,
+                    artifact={},
+                    stage="failed",
+                    plan=[*entry["plan"][:-1], "Восстановить файл"],
+                    failure=str(err.detail),
                 )
         results.append(entry)
     return results

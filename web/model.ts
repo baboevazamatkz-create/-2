@@ -90,7 +90,13 @@ export type Detail = Doc & {
 }
 export type Source = { doc: string; name: string; ref: string; version: number }
 export type Result = Source & { text: string }
-type Value = Source & { id: string; value: string }
+type Value = Source & {
+  id: string
+  value: string
+  original?: boolean
+  confidence?: string
+  confirmed?: string
+}
 export type Order = {
   type: 'letter' | 'act' | 'aosr' | 'delay'
   partial?: boolean
@@ -108,7 +114,7 @@ export type Draft = Order & {
   conflicts: string[]
   warnings: string[]
   blocked: boolean
-  stage: 'blocked' | 'review' | 'verified' | 'failed'
+  stage: 'paused' | 'blocked' | 'review' | 'verified' | 'failed'
   failure?: string
   activeCompany: string
   authorityOptions: {
@@ -152,6 +158,7 @@ export type Outcome = {
   kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'package' | 'clarify'
   intent: string
   draft?: string
+  focus?: { doc: string; ref: string; field: string }
   answer: string
   sources: Source[]
   method: string
@@ -192,6 +199,7 @@ export type Layer = {
   kind?: Kind
   query?: string
   outcome?: Outcome
+  field?: string
   ref?: string
 }
 export type Context = {

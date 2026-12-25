@@ -145,6 +145,8 @@ def read(con, pid, draft):
 def ensure(con, p, order, *, retry=False):
     start = time.monotonic()
     draft = assemble(p, order)
+    if order.get("paused"):
+        return draft
     if draft["blocked"]:
         order.pop("artifact", None)
         event(order, "Проверка", " · ".join(draft["warnings"][:1]))
