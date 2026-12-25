@@ -68,6 +68,10 @@ ENVELOPE = """{{Генподрядчик}}
 {{Реквизиты}}
 
 """
+LETTER_BODIES = {
+    "letter": LETTER.split("\n\n", 1)[1].rsplit("\n\n", 1)[0],
+    "delay": DELAY,
+}
 TEMPLATES = {
     "letter": LETTER,
     "delay": ENVELOPE + DELAY + "\n\n{{Подписант}}",
@@ -281,12 +285,7 @@ def assemble(p, order):
             error = ""
     if "Текст письма" in tags:
         if kind in ("delay", "letter"):
-            paragraph = (
-                DELAY
-                if kind == "delay"
-                else LETTER.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
-            )
-            text = text.replace("{{Текст письма}}", paragraph)
+            text = text.replace("{{Текст письма}}", LETTER_BODIES[kind])
         else:
             error = "В акте обнаружено поле текста письма. Проверьте назначение формы."
     missing = [k for k, v in fields.items() if not v]

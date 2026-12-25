@@ -147,7 +147,19 @@ def replace(p, start, raw, value):
                 + (value if pos <= start else "")
                 + old[max(0, start + len(raw) - pos) :]
             )
-            t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            space = "{http://www.w3.org/XML/1998/namespace}space"
+            t.set(space, "preserve")
+            # Word requires w:br, a newline inside w:t is collapsed by some readers.
+            # Keep all fragments inside the existing run to retain its style.
+            lines = t.text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            t.text = lines[0]
+            for line in lines[1:]:
+                br = ET.Element(W + "br")
+                t.addnext(br)
+                t = ET.Element(W + "t")
+                t.set(space, "preserve")
+                t.text = line
+                br.addnext(t)
         pos = end
 
 

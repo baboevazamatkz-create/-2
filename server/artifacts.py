@@ -14,9 +14,9 @@ from lxml.etree import XMLSyntaxError
 from . import forms
 from .evidence import acceptable, norm
 from .extraction import ALIASES
-from .orchestrator import DELAY, LETTER, assemble
+from .orchestrator import LETTER_BODIES, assemble
 from .projects import find, now, require
-from .word import builtin, fill
+from .word import TAG, builtin, fill
 
 
 def event(order, action, detail, **meta):
@@ -73,6 +73,8 @@ def verify(data, draft, slots):
         if kind == "letter" and draft["query"]:
             require("приостанов" in text, "Проверьте тему уведомления", 409)
     expected = {s["key"] for s in slots} if slots else set(draft["fields"])
+    if "Текст письма" in expected:
+        expected.update(TAG.findall(LETTER_BODIES[kind]))
     for k, v in draft["fields"].items():
         if v and k in expected:
             require(
@@ -100,11 +102,7 @@ def render(con, p, draft):
         slots = source.get("slots") or forms.inspect_word(row[0], ALIASES)[1]
         values = dict(draft["fields"])
         if any(s["key"] == "Текст письма" for s in slots):
-            paragraph = (
-                DELAY
-                if draft["type"] == "delay"
-                else LETTER.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
-            )
+            paragraph = LETTER_BODIES[draft["type"]]
             values["Текст письма"] = {"value": fill(paragraph, values)}
         data = forms.render(row[0], values, slots)
         with zipfile.ZipFile(io.BytesIO(data)) as z:

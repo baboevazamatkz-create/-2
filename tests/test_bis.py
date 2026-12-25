@@ -446,6 +446,20 @@ class Safety(unittest.TestCase):
             )
             self.assertIn("Учебный мост", plain)
             self.assertIn("скрытых работ", plain)
+            form = Document()
+            form.add_paragraph("{{Текст письма}}").runs[0].bold = True
+            self.upload("Бланк письма.docx", package(form))
+            letter = self.draft("Письмо заказчику о переносе сроков")
+            data = self.download(letter).raise_for_status().content
+            body = Document(io.BytesIO(data)).paragraphs[0]
+            self.assertIn("согласовании переноса сроков\nПросим", body.text)
+            self.assertTrue(body.runs[0].bold)
+            file.write_bytes(data)
+            plain = subprocess.check_output(
+                ["pandoc", "-f", "docx", "-t", "plain", "--wrap=none", str(file)],
+                text=True,
+            )
+            self.assertIn("согласовании переноса сроков\nПросим", plain)
 
 
 if __name__ == "__main__":
