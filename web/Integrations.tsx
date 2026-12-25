@@ -22,7 +22,20 @@ import { request, useApp, fmt, type Result } from './model'
 import './integrations.css'
 
 type Protocol = 'chat' | 'responses' | 'anthropic' | 'mcp'
-type Link = { id: string; label: string; model: string; protocol: Protocol; url: string }
+type Limits = { calls: number | null; inputRate: number | null; outputRate: number | null }
+type Usage = Limits & {
+  total: number
+  finished: number
+  failed: number
+  measured: number
+  priced: number
+  prompt: number | null
+  response: number | null
+  estimate: number | null
+  latency: number | null
+  structured: boolean | null
+}
+type Link = { id: string; label: string; model: string; protocol: Protocol; url: string; usage?: Usage }
 type Permission = 'submit' | 'answer' | 'search'
 type Agent = { id: string; label: string; expires: number; scopes: Permission[] }
 type Config = {
@@ -84,7 +97,7 @@ function CopyButton({ value }: { value: string }) {
   )
 }
 export function Integrations({ initial }: { initial: string }) {
-  const { p, base, open, connected, command } = useApp()
+  const { p, base, open, connected, command, tell } = useApp()
   const url = base + '/integrations'
   const [config, setConfig] = useState<Config>()
   const [tab, setTab] = useState<Panel>('chat')
@@ -201,6 +214,7 @@ export function Integrations({ initial }: { initial: string }) {
       } else {
         setStructured(!!info.capabilities?.intent_json)
         setVerified(item.id)
+        await load()
       }
     })
   const send = () =>
@@ -228,6 +242,7 @@ export function Integrations({ initial }: { initial: string }) {
       setSources(undefined)
       setOffset(0)
       await history(0)
+      if (link && !mcp) await load()
     })
   const remove = (path: string, id: string) =>
     work(async () => {
@@ -438,45 +453,55 @@ export function Integrations({ initial }: { initial: string }) {
                       <Send />
                       {mcp ? 'Вызвать инструмент' : agent ? 'Передать поручение' : 'Отправить модели'}
                     </button>
-                    {link && !mcp && !sources && question.length <= 600 && (
-                      <>
-                        <button
-                          className="btn"
-                          disabled={busy || !question.trim()}
-                          onClick={() =>
-                            work(async () => {
-                              setProposal(undefined)
-                              const suggestion = await request(
-                                url + '/links/' + link.id + '/interpret',
-                                'POST',
-                                { question },
-                              )
-                              setProposal(suggestion.intent || '')
-                            })
-                          }
-                        >
-                          Спросить модель о цели поручения
-                        </button>
-                        <small>
-                          Один запрос с текстом вопроса без документов. Вы сами подтверждаете предложенное
-                          действие.
-                        </small>
-                        {proposal !== undefined &&
-                          (proposal ? (
-                            <button
-                              className="btn lab-btn"
-                              disabled={busy}
-                              onClick={() => command(question, undefined, proposal)}
-                            >
-                              Выполнить локально · {tasks[proposal]}
-                            </button>
-                          ) : (
-                            <div className="notice">
-                              Формат ответа не поддержан. Попробуйте локальный поиск.
-                            </div>
-                          ))}
-                      </>
+                    {link?.usage?.structured === false && (
+                      <small>
+                        Модель отвечает текстом. Выбор действия доступен в локальной строке поручения.
+                      </small>
                     )}
+                    {link &&
+                      !mcp &&
+                      link.usage?.structured !== false &&
+                      !sources &&
+                      question.length <= 600 && (
+                        <>
+                          <button
+                            className="btn"
+                            disabled={busy || !question.trim()}
+                            onClick={() =>
+                              work(async () => {
+                                setProposal(undefined)
+                                const suggestion = await request(
+                                  url + '/links/' + link.id + '/interpret',
+                                  'POST',
+                                  { question },
+                                )
+                                setProposal(suggestion.intent || '')
+                                await load()
+                              })
+                            }
+                          >
+                            Спросить модель о цели поручения
+                          </button>
+                          <small>
+                            Один запрос с текстом вопроса без документов. Вы сами подтверждаете предложенное
+                            действие.
+                          </small>
+                          {proposal !== undefined &&
+                            (proposal ? (
+                              <button
+                                className="btn lab-btn"
+                                disabled={busy}
+                                onClick={() => command(question, undefined, proposal)}
+                              >
+                                Выполнить локально · {tasks[proposal]}
+                              </button>
+                            ) : (
+                              <div className="notice">
+                                Формат ответа не поддержан. Попробуйте локальный поиск.
+                              </div>
+                            ))}
+                        </>
+                      )}
                     {!mcp && (
                       <button
                         className="source"
@@ -610,6 +635,19 @@ export function Integrations({ initial }: { initial: string }) {
                         {methods[c.protocol]} · {c.model || new URL(c.url).host}
                       </small>
                       <small>{c.url}</small>
+                      {c.usage && (
+                        <Meter
+                          info={c.usage}
+                          busy={busy}
+                          update={(value) =>
+                            work(async () => {
+                              await request(url + '/links/' + c.id + '/limits', 'POST', value)
+                              await load()
+                              tell('Лимит и тарифы сохранены')
+                            })
+                          }
+                        />
+                      )}
                       {verified === c.id && (
                         <small className="success">
                           <Check />
@@ -901,5 +939,108 @@ function ConnectionForm({
         Сохранить подключение
       </button>
     </form>
+  )
+}
+
+function Meter({ info, busy, update }: { info: Usage; busy: boolean; update: (limits: Limits) => void }) {
+  return (
+    <details className="map-panel">
+      <summary>
+        Расход за сегодня · {info.total}
+        {info.calls === null ? ' запросов' : ' из ' + info.calls}
+      </summary>
+      <p>
+        За сутки по UTC. В лимит входят проверка подключения, распознавание цели, вопросы и неудачные попытки.
+      </p>
+      {info.total > 0 && (
+        <>
+          <p>
+            Ошибок · {info.failed} · Без завершения · {info.total - info.finished} · Среднее время ·{' '}
+            {info.latency === null ? 'нет данных' : info.latency + ' мс'}
+          </p>
+          <p>
+            {info.measured
+              ? 'Токены по ' +
+                info.measured +
+                ' из ' +
+                info.total +
+                ' обращений · вход ' +
+                info.prompt +
+                ' · выход ' +
+                info.response
+              : 'Провайдер не сообщил число токенов.'}
+          </p>
+        </>
+      )}
+      <p>
+        {info.estimate === null
+          ? 'Оценка стоимости недоступна.'
+          : 'Оценка для ' +
+            info.priced +
+            ' из ' +
+            info.total +
+            ' обращений · ' +
+            info.estimate.toLocaleString('ru', { maximumFractionDigits: 8 }) +
+            ' USD'}
+      </p>
+      <p>
+        В расчёт входят входные и выходные токены по вашему тарифу на момент запроса. Провайдер может
+        учитывать кеширование и дополнительные услуги отдельно.
+      </p>
+      {info.structured !== null && (
+        <p>
+          Последняя проверка API · {info.structured ? 'текст и формат цели подтверждены' : 'только текст'}.
+          Изображения, длинный контекст и инструменты не проверялись.
+        </p>
+      )}
+      <form
+        className="stack"
+        key={[info.calls, info.inputRate, info.outputRate].join('|')}
+        onSubmit={(event) => {
+          event.preventDefault()
+          const data = new FormData(event.currentTarget)
+          const number = (key: string) => (data.get(key) === '' ? null : Number(data.get(key)))
+          update({ calls: number('calls'), inputRate: number('inputRate'), outputRate: number('outputRate') })
+        }}
+      >
+        <label>
+          Запросов в сутки
+          <input
+            name="calls"
+            type="number"
+            min="0"
+            max="100000"
+            defaultValue={info.calls ?? ''}
+            placeholder="Без ограничения"
+          />
+        </label>
+        <small>Ноль отключает запросы. Пустое поле снимает ограничение.</small>
+        <label>
+          USD за миллион входных токенов
+          <input
+            name="inputRate"
+            type="number"
+            min="0"
+            max="100000"
+            step="any"
+            defaultValue={info.inputRate ?? ''}
+          />
+        </label>
+        <label>
+          USD за миллион выходных токенов
+          <input
+            name="outputRate"
+            type="number"
+            min="0"
+            max="100000"
+            step="any"
+            defaultValue={info.outputRate ?? ''}
+          />
+        </label>
+        <button className="btn" disabled={busy}>
+          Сохранить лимит и тарифы
+        </button>
+      </form>
+    </details>
   )
 }

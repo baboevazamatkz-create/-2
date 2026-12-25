@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -102,6 +103,23 @@ def unpack(protocol, data):
     return data["choices"][0]["message"]["content"]
 
 
+@dataclass(frozen=True)
+class ModelAnswer:
+    text: str
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+def counts(data):
+    usage = data.get("usage")
+    if isinstance(usage, dict):
+        n = usage.get("input_tokens", usage.get("prompt_tokens"))
+        m = usage.get("output_tokens", usage.get("completion_tokens"))
+        if all(type(v) is int and 0 <= v <= 1_000_000_000 for v in (n, m)):
+            return n, m
+    return None, None
+
+
 async def ask(config, key, question, fragments):
     protocol = config["protocol"]
     validate_url(config["url"])
@@ -152,13 +170,14 @@ async def ask(config, key, question, fragments):
                     require(
                         len(content) < 2_000_000, "Слишком большой ответ сервиса", 502
                     )
-                answer = unpack(protocol, json.loads(content))
+                parsed = json.loads(content)
+                answer = unpack(protocol, parsed)
                 require(
                     isinstance(answer, str) and answer.strip(),
                     "Модель вернула пустой ответ.",
                     502,
                 )
-                return without_secret(answer, key)
+                return ModelAnswer(without_secret(answer, key), *counts(parsed))
     except HTTPException:
         raise
     except (TimeoutError, httpx.TimeoutException):

@@ -50,6 +50,13 @@ with database() as db:
         CREATE TABLE IF NOT EXISTS connectors(
             project TEXT, id TEXT, label TEXT, protocol TEXT, url TEXT,
             model TEXT, sealed BLOB, PRIMARY KEY(project,id));
+        CREATE TABLE IF NOT EXISTS model_limits(
+            project TEXT, connector TEXT, calls INTEGER, input_rate REAL, output_rate REAL,
+            PRIMARY KEY(project,connector));
+        CREATE TABLE IF NOT EXISTS model_calls(
+            id TEXT PRIMARY KEY, project TEXT, connector TEXT, operation TEXT, day TEXT,
+            state TEXT, ms INTEGER, in_count INTEGER, out_count INTEGER, usd REAL, structured INTEGER);
+        CREATE INDEX IF NOT EXISTS daily_usage ON model_calls(project,connector,day);
         CREATE TABLE IF NOT EXISTS agents(
             digest TEXT PRIMARY KEY, id TEXT UNIQUE, project TEXT, label TEXT,
             scopes TEXT, expires INTEGER);

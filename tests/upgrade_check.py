@@ -34,6 +34,8 @@ ref.write_text(json.dumps(f))
 assert "12.05.2026" in state()['drafts'][0]['body']
 """
 UPGRADE = """
+with database() as db:
+    assert {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} >= {"model_calls","model_limits","artifacts"}
 assert blob()==f['hash'] and f['draft']==state()['drafts'][0]['id']
 assert "12.05.2026" in state()['drafts'][0]['body']
 c.post(path+'/command',json={'task':f['draft'],'query':'Повтори сборку'}).raise_for_status()
@@ -59,7 +61,7 @@ with database() as db:assert db.execute("pragma integrity_check").fetchone()[0]=
 ROLLBACK = """
 assert len(state()['drafts'])==1 and state()['drafts'][0]['id']==f['draft']
 assert f['hash']==blob()
-with database() as db:assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='artifacts'").fetchone()
+with database() as db:assert not db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('artifacts','model_calls','model_limits')").fetchone()
 """
 
 

@@ -166,6 +166,72 @@ class Integrations(unittest.TestCase):
                     self.assertEqual(msg["sources"], preview["sources"][:1])
                     self.assertNotIn(self.marker, str(msg))
 
+    def test_reservations_and_estimates(self):
+        key = self.create()
+        link = self.url + "/links/" + key
+
+        def set_limit(n):
+            return self.c.post(
+                link + "/limits", json=dict(calls=n, inputRate=2, outputRate=6)
+            ).raise_for_status()
+
+        set_limit(1)
+        with patch.object(
+            providers,
+            "ask",
+            return_value=providers.ModelAnswer('{"intent":"search"}', 100, 50),
+        ) as call:
+            self.c.post(link + "/check").raise_for_status()
+            self.assertEqual(
+                self.c.post(
+                    self.url + "/send", json=dict(channel=key, question="Какой срок?")
+                ).status_code,
+                429,
+            )
+            self.assertEqual(call.await_count, 1)
+            usage = self.c.get(self.url).json()["links"][0]["usage"]
+            self.assertAlmostEqual(usage["estimate"], 0.0005)
+            self.assertEqual(
+                (usage["total"], usage["measured"], usage["priced"]), (1, 1, 1)
+            )
+            self.assertTrue(usage["structured"])
+            set_limit(0)
+            self.assertEqual(self.c.post(link + "/check").status_code, 429)
+            self.assertEqual(call.await_count, 1)
+        set_limit(None)
+        with patch.object(providers, "ask", return_value="без JSON") as call:
+            self.c.post(link + "/check").raise_for_status()
+            self.assertEqual(
+                self.c.post(
+                    link + "/interpret", json=dict(question="Нужен акт")
+                ).status_code,
+                409,
+            )
+            self.assertEqual(call.await_count, 1)
+        with patch.object(providers, "ask", side_effect=HTTPException(502, "Ошибка")):
+            self.assertEqual(self.c.post(link + "/check").status_code, 502)
+        info = self.c.get(self.url).json()["links"][0]["usage"]
+        self.assertEqual((info["total"], info["measured"], info["failed"]), (3, 1, 1))
+        self.assertFalse(info["structured"])
+        other = TestClient(app)
+        other.headers["Authorization"] = (
+            "Bearer " + other.post("/api/session").json()["token"]
+        )
+        self.assertEqual(
+            other.post(link + "/limits", json=dict(calls=100)).status_code, 404
+        )
+        self.assertNotIn(self.marker, str(info))
+        self.assertEqual(
+            providers.counts({"usage": {"prompt_tokens": 32, "completion_tokens": 49}}),
+            (32, 49),
+        )
+        self.assertEqual(
+            providers.counts({"usage": {"input_tokens": 0, "output_tokens": 7}}), (0, 7)
+        )
+        self.assertEqual(
+            providers.counts({"usage": {"input_tokens": -1}}), (None, None)
+        )
+
     def test_api_errors_are_sanitized(self):
         real = httpx.AsyncClient
         key = self.create()
