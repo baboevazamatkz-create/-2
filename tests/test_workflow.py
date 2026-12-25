@@ -68,6 +68,24 @@ class TestWorkspace(unittest.TestCase):
         ]
         return self.p["drafts"][0]
 
+    def test_entry_post_becomes_safe_navigation(self):
+        for path, target in [
+            ("/", "/"),
+            ("/index.html", "/"),
+            ("/inspection/", "/inspection/"),
+        ]:
+            r = self.c.post(
+                path + "?ignore=1", data={"data": "ignore"}, follow_redirects=False
+            )
+            self.assertEqual(r.status_code, 303)
+            self.assertEqual(r.headers["location"], target)
+        if Path("dist/index.html").exists():
+            page = self.c.post("/", follow_redirects=True)
+            self.assertEqual(page.request.method, "GET")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn('id="root"', page.text)
+            self.assertEqual(self.c.head("/").status_code, 200)
+
     def test_cross_session_protected(self):
         outsider = TestClient(app)
         self.assertEqual(outsider.get("/api/workspace").status_code, 401)

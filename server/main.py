@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
@@ -55,6 +55,17 @@ async def headers(request: Request, call_next):
         blocked = authorize_mcp(request)
         if blocked is not None:
             return blocked
+    # A link opened via a form POST must not replay its payload on navigation.
+    if request.method == "POST" and request.url.path in {
+        "/",
+        "/index.html",
+        "/inspection",
+        "/inspection/",
+    }:
+        target = "/inspection/" if request.url.path.startswith("/inspection") else "/"
+        return RedirectResponse(
+            target, status_code=303, headers={"Cache-Control": "no-store"}
+        )
     if request.method not in ("GET", "HEAD"):
         size = request.headers.get(
             "content-length", "0" if request.method == "DELETE" else ""
@@ -503,8 +514,8 @@ def portable():
 
 if (ROOT / "dist").exists():
 
-    @app.get("/")
-    @app.get("/index.html")
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/index.html", methods=["GET", "HEAD"])
     def home():
         html = (ROOT / "dist" / "index.html").read_text("utf-8")
         if LAB:
