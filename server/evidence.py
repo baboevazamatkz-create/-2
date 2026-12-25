@@ -18,6 +18,47 @@ def mentioned(name, query):
     return bool(re.search(r"(?<!\w)" + re.escape(norm(name)) + r"(?!\w)", norm(query)))
 
 
+@dataclass(frozen=True)
+class ScopeReference:
+    sites: frozenset[str]
+    companies: frozenset[str]
+    unknown: bool
+
+    def matches(self, task):
+        return (
+            not self.unknown
+            and (not self.sites or self.sites == {task.get("block")})
+            and (not self.companies or self.companies == {task.get("organization")})
+        )
+
+
+def referenced_scope(blocks, query):
+    """Check explicit names before inheriting an active task's identifiers."""
+    sites = {b["id"]: b["name"] for b in blocks if b["type"] in SITES}
+    companies = {
+        b["id"]: b["name"]
+        for b in blocks
+        if b["type"] == "organization" and b["kind"] == "Генподрядчик"
+    }
+    text = norm(query)
+
+    def unknown(marker, names):
+        for m in re.finditer(r"\b(?:" + marker + r")\s+(?![?.,]|по\b)(?=\S)", text):
+            target = text[m.end() :].lstrip('«"„')
+            if not any(re.match(re.escape(norm(n)) + r"(?!\w)", target) for n in names):
+                return True
+        return False
+
+    return ScopeReference(
+        frozenset(k for k, name in sites.items() if mentioned(name, text)),
+        frozenset(k for k, name in companies.items() if mentioned(name, text)),
+        unknown("по объекту|на объекте", sites.values())
+        or unknown(
+            "от генподрядчика|для генподрядчика|у генподрядчика", companies.values()
+        ),
+    )
+
+
 def ref(d, loc):
     return dict(
         doc=d["id"],
@@ -138,7 +179,22 @@ def records(d):
     for group, fields in rows.items():
         if not group and len(rows) > 1:
             continue
-        yield Record(d, group, {**rows.get("", {}), **fields})
+        row = Record(d, group, {**rows.get("", {}), **fields})
+        bounds = {
+            label: row.one(key)
+            for label, key in (
+                ("validFrom", "Действует с"),
+                ("validTo", "Действует до"),
+            )
+            if parse_date(row.one(key))
+        }
+        if bounds:
+            # Common fields may belong to several records with different terms.
+            row.facts = {
+                k: [dict(fact, **bounds) for fact in values]
+                for k, values in row.facts.items()
+            }
+        yield row
 
 
 def unique(opts):
@@ -258,14 +314,9 @@ class Evidence:
         ):
             self.issues.append("Указанный генподрядчик не связан с объектом")
         self.blocked = bool(self.issues)
-        if (
-            not block
-            and sites
-            and re.search(r"(?i)\b(?:по объекту|на объекте)\s+(?![?.,]|по\b)\S+", query)
-            and not any(mentioned(self.blocks[k]["name"], query) for k in sites)
-        ):
+        if not block and referenced_scope(p["blocks"], query).unknown:
             self.blocked = True
-            self.issues.append("Указанный объект не совпадает с карточками проекта")
+            self.issues.append("Проверьте название объекта или генподрядчика в проекте")
         approved = {d["id"] for d in confirmed(p)}
         for d in p["docs"]:
             attached = set(d["blocks"])

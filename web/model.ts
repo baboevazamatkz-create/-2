@@ -96,6 +96,8 @@ type Value = Source & {
   original?: boolean
   confidence?: string
   confirmed?: string
+  validFrom?: string
+  validTo?: string
 }
 export type Order = {
   type: 'letter' | 'act' | 'aosr' | 'delay'

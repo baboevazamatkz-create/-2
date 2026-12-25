@@ -182,6 +182,48 @@ class Safety(unittest.TestCase):
             "23 %", self.ask("Какой аванс по объекту Мост Альфа")["answer"]
         )
 
+    def test_other_scope_does_not_inherit_current_draft(self):
+        self.new(
+            [
+                dict(id="a", type="object", name="Мост Альфа"),
+                dict(id="b", type="object", name="Мост Бета"),
+                dict(
+                    id="x", type="organization", kind="Генподрядчик", name="Тестстрой"
+                ),
+                dict(
+                    id="y", type="organization", kind="Генподрядчик", name="Учебстрой"
+                ),
+            ],
+            [
+                {"from": "x", "to": "a", "relation": "генподряд"},
+                {"from": "y", "to": "b", "relation": "генподряд"},
+            ],
+        )
+        for site, company, pct in (("a", "x", 17), ("b", "y", 39)):
+            d = self.upload(
+                site + ".txt", f"Договор: К-{site}\nАванс: {pct} %", block=site
+            )
+            self.client.post(
+                self.url + "/docs/" + d["id"] + "/blocks",
+                json=dict(blocks=[site, company]),
+            ).raise_for_status()
+        first = self.draft("Составь АОСР по объекту Мост Альфа по имеющимся документам")
+        self.assertTrue(first["artifact"])
+        self.assertIn("17 %", self.ask("Аванс по этому объекту?")["answer"])
+        self.assertIn("39 %", self.ask("Аванс по объекту Мост Бета")["answer"])
+        self.assertFalse(self.ask("Аванс по объекту Мост Гамма")["sources"])
+        self.assertFalse(self.ask("Какой аванс у Учебстрой?")["sources"])
+        for q in (
+            "Пришли файл по объекту Мост Гамма",
+            "Пришли комплект ПТО по объекту Мост Бета",
+            "Пришли файл для Учебстрой",
+            "Поменяй дату по объекту Мост Гамма",
+        ):
+            result = self.ask(q)
+            self.assertEqual(result["kind"], "clarify", q)
+            self.assertFalse(result.get("draft"))
+        self.assertEqual(self.ask("Пришли файл")["draft"], first["id"])
+
     def test_authorities_names_expiration_and_roles(self):
         name = "Сотрудник " + secrets.token_hex(3)
         for n, role, until in [
@@ -195,6 +237,7 @@ class Safety(unittest.TestCase):
             )
         d = self.draft()
         self.assertEqual(d["fields"]["Приказ"]["value"], "А-5")
+        self.assertEqual(d["fields"]["Подписант"]["validTo"], "01.01.2099")
         reply = self.ask("Кто подписывает этот акт?")["answer"]
         self.assertIn("Технический заказчик", reply)
         self.assertNotIn("А-3", reply)

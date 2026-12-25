@@ -595,6 +595,9 @@ export function DraftView({ id }: { id: string }) {
                         : 'OCR'
                     : 'Введено или исправлено вручную'}{' '}
                   · подтверждено {new Date(v.confirmed).toLocaleDateString('ru')}
+                  {(v.validFrom || v.validTo) && ' · срок действия'}
+                  {v.validFrom && ' с ' + v.validFrom}
+                  {v.validTo && ' до ' + v.validTo}
                 </small>
               )}
               {v && (

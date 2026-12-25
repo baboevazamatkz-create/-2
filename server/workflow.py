@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import Field
 
 from . import artifacts, decisions, knowledge
-from .evidence import Evidence, mentioned, norm, unique
+from .evidence import Evidence, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
 
@@ -451,16 +451,11 @@ def execute(con, p, cmd, intent, method):
                 intent=intent,
                 answer="В этом проекте нет активного поручения. Откройте черновик или укажите задачу.",
             )
-        if any(
-            b["type"] in ("object", "part", "section")
-            and b["id"] != active.get("block")
-            and mentioned(b["name"], q)
-            for b in p["blocks"]
-        ):
+        if not referenced_scope(p["blocks"], q).matches(active):
             return Result(
                 kind="clarify",
                 intent=intent,
-                answer="Объект отличается от действующего поручения. Откройте нужный черновик.",
+                answer="Объект или генподрядчик не совпадает с поручением. Проверьте название и откройте нужный черновик.",
             )
         if intent in {"suspend", "resume"}:
             active["paused"] = intent == "suspend"
@@ -489,12 +484,8 @@ def execute(con, p, cmd, intent, method):
         if intent in ("download", "package"):
             result.kind = intent
     elif intent in ("advance", "signers", "checklist"):
-        explicit = any(
-            mentioned(b["name"], q)
-            for b in p["blocks"]
-            if b["type"] in ("object", "section", "part")
-        )
-        linked = active if active and not explicit else None
+        scope = referenced_scope(p["blocks"], q)
+        linked = active if active and scope.matches(active) else None
         graph = Evidence(
             p,
             q,
