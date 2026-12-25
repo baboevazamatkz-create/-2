@@ -1,7 +1,9 @@
 """Build the optional test report from a new, synthetic session with no external data."""
 
+import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -83,6 +85,43 @@ def examples(folder):
             if sha256(binary).hexdigest() != draft["artifact"]["sha256"]:
                 raise ValueError("Хеш не совпал")
             (folder / filename).write_bytes(binary)
+            task = url + "/orders/" + draft["id"]
+            digest = draft["artifact"]["sha256"]
+            preview = None
+            if state["canPreview"]:
+                sheet = (
+                    client.get(task + "/preview/1", params={"sha": digest})
+                    .raise_for_status()
+                    .json()
+                )
+                if sheet["sha256"] != digest or sheet["page"] != 1:
+                    raise ValueError("Предпросмотр другого документа")
+                preview = Path(filename).stem + ".png"
+                (folder / preview).write_bytes(
+                    base64.b64decode(sheet["image"], validate=True)
+                )
+            if draft["type"] == "aosr":
+                response = client.get(task + "/package").raise_for_status()
+                if (
+                    response.headers["X-Content-SHA256"]
+                    != sha256(response.content).hexdigest()
+                ):
+                    raise ValueError("Хеш архива не совпал")
+                path = folder / "pto.zip"
+                path.write_bytes(response.content)
+                with ZipFile(path) as bundle:
+                    items = json.loads(bundle.read("manifest.json"))["sources"]
+                    if (
+                        bundle.testzip()
+                        or bundle.read("draft.docx") != binary
+                        or len(items) != 7
+                        or any(
+                            bundle.read(s["file"])
+                            != (folder / sources[s["name"]]).read_bytes()
+                            for s in items.values()
+                        )
+                    ):
+                        raise ValueError("Проверьте состав комплекта")
             plain = subprocess.check_output(
                 [
                     "pandoc",
@@ -99,6 +138,7 @@ def examples(folder):
                 raise ValueError("Проверьте текст " + filename)
             manifest[filename] = dict(
                 command=prompt,
+                preview=preview,
                 sha256=sha256(binary).hexdigest(),
                 missing=draft["missing"],
                 evidence={
@@ -126,6 +166,13 @@ def sources_page(manifest, sources):
     ]
     for name, step in manifest.items():
         page.append("<h2>" + escape(step["command"]) + "</h2>")
+        if step["preview"]:
+            path = escape(step["preview"])
+            page.append(
+                "<details><summary>Посмотреть первую страницу документа</summary>"
+                f'<a href="{path}"><img src="{path}" alt="Первая страница {escape(name)}"></a>'
+                "<small>Вид в LibreOffice. Проверьте итоговую разбивку страниц в Word.</small></details>"
+            )
         page.append(
             "<p>Нужно проверить или дополнить — "
             + escape(", ".join(step["missing"]))
@@ -174,6 +221,27 @@ def sources_page(manifest, sources):
     return "".join(page)
 
 
+def article(name):
+    # Cross-links open offline as well. Links to source code stay in the repository.
+    source = (ROOT / "docs" / name).read_text(encoding="utf-8")
+    source = re.sub(r"\[([^]]+)\]\(\.\./[^)]+\)", r"\1", source)
+    for path, target in PAGES.items():
+        source = source.replace(f"]({path})", f"]({target})")
+    return subprocess.check_output(
+        ["pandoc", "-f", "gfm", "-t", "html5", "--wrap=none"],
+        input=source,
+        text=True,
+    )
+
+
+PAGES = {
+    "BIS_REPORT.md": "index.html",
+    "acceptance.md": "checks.html",
+    "BRAIN_ROADMAP.md": "audit.html",
+    "runbook.md": "setup.html",
+}
+
+
 def main():
     if not (ROOT / "dist/index.html").is_file():
         raise SystemExit("Сначала выполните npm run build")
@@ -182,34 +250,23 @@ def main():
         dest.mkdir()
         manifest, sources = examples(dest)
         shutil.copytree(ROOT / "docs/evaluation", dest / "evaluation")
-        for name in ("BIS_REPORT.md", "BRAIN_ROADMAP.md", "runbook.md"):
-            shutil.copyfile(ROOT / "docs" / name, dest / name)
         shutil.copyfile(ROOT / "dist-web/index.html", dest / "BIS-Web.html")
-        content = subprocess.check_output(
-            [
-                "pandoc",
-                "-f",
-                "gfm",
-                "-t",
-                "html5",
-                "--wrap=none",
-                str(dest / "BIS_REPORT.md"),
-            ],
-            text=True,
-        )
         template = (ROOT / "scripts/report.html").read_text(encoding="utf-8")
-        page = template.replace("<!--report-->", content)
-        details = template.replace(
-            "<!--report-->", sources_page(manifest, sources)
-        ).replace('href="sources.html">Источники полей', 'href="index.html">К отчёту')
-        (dest / "index.html").write_text(page, encoding="utf-8")
-        (dest / "sources.html").write_text(details, encoding="utf-8")
+        pages = {target: article(name) for name, target in PAGES.items()}
+        pages["sources.html"] = sources_page(manifest, sources)
+        for target, content in pages.items():
+            page = template.replace("<!--report-->", content)
+            if target != "index.html":
+                page = page.replace(
+                    "<div>", '<div><a href="index.html">К отчёту</a>', 1
+                )
+            (dest / target).write_text(page, encoding="utf-8")
         with ZipFile(dest / "bis-test.zip", "w", compression=ZIP_DEFLATED) as output:
             for item in sorted(dest.rglob("*")):
                 if item.is_file() and item.name != "bis-test.zip":
-                    if item.name in ("index.html", "sources.html"):
+                    if item.name in pages:
                         offline = item.read_text(encoding="utf-8").replace(
-                            'href="bis-test.zip" download>Скачать комплект ZIP',
+                            'href="bis-test.zip" download>Все материалы ZIP',
                             'href="BIS-Web.html">Открыть BIS Web',
                         )
                         output.writestr(item.name, offline)

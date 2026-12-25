@@ -1,0 +1,36 @@
+{
+  "inputs": 9,
+  "review": "preapproved synthetic documents",
+  "commands": 6,
+  "route_errors": 0,
+  "unexpected_clarifications": 0,
+  "required_partial_consents": 1,
+  "tasks": 1,
+  "docx_builds": 1,
+  "manual_field_posts": 0,
+  "manual_template_choices": 0,
+  "populated": 13,
+  "unconfirmed": 7,
+  "provider_calls": 0,
+  "zip_originals": 7,
+  "repeat_zip": true,
+  "verified": true,
+  "short_questions": {
+    "count": 10,
+    "existing_drafts": 10,
+    "assembly_calls": 0,
+    "ms": [
+      28.8,
+      39.2,
+      38.5,
+      49.7,
+      22.7,
+      32.8,
+      21.9,
+      34.7,
+      26.0,
+      35.8
+    ],
+    "median_ms": 33.8
+  }
+}
