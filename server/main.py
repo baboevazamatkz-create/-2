@@ -301,6 +301,17 @@ def document(pid: str, key: str, owner: Owner):
         return find(project(con, owner, pid)["docs"], key)
 
 
+@app.get(BASE + "/docs/{key}/hints")
+def field_hints(pid: str, key: str, revision: str, owner: Owner):
+    with database() as con:
+        doc = find(project(con, owner, pid)["docs"], key)
+        require(doc["revision"] == revision, "Откройте новую версию формы", 409)
+    if doc["status"] != "review":
+        return {}
+    with workers:
+        return knowledge.slot_hints(doc.get("slots", []))
+
+
 def download(data):
     return Response(
         data,

@@ -59,6 +59,14 @@
 .map-entry:focus-within {
   background: #eff4ff;
 }
+.map-entry .field-hint {
+  grid-column: 1 / -1;
+  justify-self: start;
+  border: 1px solid #c8daf6;
+  background: #f2f7ff;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
 .file-proof {
   display: flex;
   gap: 10px;

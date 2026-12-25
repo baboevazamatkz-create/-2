@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Archive, BookOpen, ArrowUp, FileSearch, Link2, History, ShieldCheck } from 'lucide-react'
-import { useApp, type Outcome, type Draft, type Detail, fmt } from './model'
+import { request, useApp, type Outcome, type Draft, type Detail, fmt } from './model'
 import { Modal } from './Panels'
 
 export const tasks: Record<string, string> = {
@@ -90,7 +90,12 @@ export function Answer({ query, result }: { query: string; result: Outcome }) {
   )
 }
 
-type ReviewSettings = { kind: string; scope: string; mapping: Record<string, string>; replaces?: string }
+type ReviewSettings = {
+  kind: string
+  scope: string
+  mapping: Record<string, string>
+  replaces?: string
+}
 export function SourceSetup({
   doc,
   settings,
@@ -102,8 +107,24 @@ export function SourceSetup({
   change: (s: ReviewSettings) => void
   focus: (s: string) => void
 }) {
-  const { p, state } = useApp()
+  const { p, state, base } = useApp()
   const slots = doc.slots || []
+  const [hints, setHints] = useState<Record<string, string>>({})
+  useEffect(() => {
+    setHints({})
+    if (!state.semantic || doc.status !== 'review' || !doc.slots?.some((s) => !s.key)) return
+    let current = true
+    request(base + '/docs/' + doc.id + '/hints?revision=' + encodeURIComponent(doc.revision))
+      .then((result) => {
+        if (current) setHints(result)
+      })
+      .catch(() => {
+        // The dictionary and manual mapping remain available without E5.
+      })
+    return () => {
+      current = false
+    }
+  }, [base, doc, state.semantic])
   const old = p.docs.filter(
     (d) =>
       d.version < doc.version &&
@@ -132,7 +153,13 @@ export function SourceSetup({
           Область данных
           <select
             value={settings.scope}
-            onChange={(e) => change({ ...settings, scope: e.target.value, replaces: undefined })}
+            onChange={(e) =>
+              change({
+                ...settings,
+                scope: e.target.value,
+                replaces: undefined,
+              })
+            }
           >
             {Object.entries(state.scopes).map(([k, v]) => (
               <option key={k} value={k}>
@@ -181,7 +208,10 @@ export function SourceSetup({
                 value={settings.mapping[s.id] || ''}
                 onFocus={() => focus(s.ref)}
                 onChange={(e) =>
-                  change({ ...settings, mapping: { ...settings.mapping, [s.id]: e.target.value } })
+                  change({
+                    ...settings,
+                    mapping: { ...settings.mapping, [s.id]: e.target.value },
+                  })
                 }
               >
                 <option value="">Не заполнять</option>
@@ -189,6 +219,21 @@ export function SourceSetup({
                   <option key={k}>{k}</option>
                 ))}
               </select>
+              {hints[s.id] && !settings.mapping[s.id] && (
+                <button
+                  className="source field-hint"
+                  type="button"
+                  onClick={() => {
+                    focus(s.ref)
+                    change({
+                      ...settings,
+                      mapping: { ...settings.mapping, [s.id]: hints[s.id] },
+                    })
+                  }}
+                >
+                  Подсказка E5 · выбрать «{hints[s.id]}»
+                </button>
+              )}
             </div>
           ))}
         </details>

@@ -20,7 +20,7 @@ from PIL import Image
 
 tmp = tempfile.TemporaryDirectory()
 os.environ["STROYSVOD_DB"] = str(Path(tmp.name) / "bis.sqlite")
-from server import artifacts, preview, providers, workflow
+from server import artifacts, knowledge, preview, providers, workflow
 from server.extraction import Reader, extract
 from server.main import app
 from server.storage import database
@@ -343,6 +343,37 @@ class Safety(unittest.TestCase):
         self.assertIsNone(draft["fields"]["Дата работ"])
         other = self.draft("Завершили армирование фундаментной плиты на участке С-3.")
         self.assertNotIn("С-24", other["body"])
+
+    def test_field_hints_are_local_optional_and_never_confirm_a_value(self):
+        doc = Document()
+        doc.add_heading("Акт освидетельствования скрытых работ", 1)
+        for term in (
+            "Название строительного объекта",
+            "Наименование выполненных работ",
+            "Цвет документа",
+            "Решение комиссии",
+            "Лист",
+        ):
+            doc.add_paragraph("{{" + term + "}}")
+        form = self.upload("Бланк.docx", package(doc), confirm=False)
+        url = self.url + "/docs/" + form["id"] + "/hints?revision=" + form["revision"]
+        with patch.object(knowledge, "semantic_enabled", return_value=False):
+            self.assertEqual(self.client.get(url).raise_for_status().json(), {})
+        if knowledge.semantic_enabled():
+            with patch.object(providers, "ask") as external:
+                hints = self.client.get(url).raise_for_status().json()
+                self.assertEqual(
+                    hints,
+                    {
+                        form["slots"][0]["id"]: "Объект",
+                        form["slots"][1]["id"]: "Работы",
+                    },
+                )
+                external.assert_not_called()
+        self.assertEqual(self.details(form["id"]), form)
+        self.review(form, mapping={form["slots"][0]["id"]: "Участок"})
+        self.assertEqual(self.client.get(url).status_code, 409)
+        self.assertEqual(self.details(form["id"])["slots"][0]["key"], "Участок")
 
     def test_unknown_form_mapping_history_and_revoke(self):
         label = "Точка-" + secrets.token_hex(5)

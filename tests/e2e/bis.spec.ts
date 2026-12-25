@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 
 async function lab(page: Page) {
   page.on('pageerror', (e) => {
@@ -8,7 +10,9 @@ async function lab(page: Page) {
   await page.goto('/')
   await page.locator('.switch').click()
   await page.getByText('Хандыга · учебный комплект ПТО').click()
-  await expect(page.locator('.switch')).toContainText('Хандыга', { timeout: 40000 })
+  await expect(page.locator('.switch')).toContainText('Хандыга', {
+    timeout: 40000,
+  })
 }
 async function ask(page: Page, text: string, follow = false) {
   const input = page.getByLabel(follow ? 'Продолжить поручение' : 'Поручение', { exact: true }).last()
@@ -44,6 +48,30 @@ test('Хандыга · условное согласие, тот же файл 
   await page.keyboard.press('Escape')
   await page.locator('nav').getByText('Поручения').click()
   await expect(page.locator('.docrow')).toHaveCount(1)
+})
+test('Подсказка E5 для незнакомой метки требует решения инженера', async ({ page }) => {
+  test.skip(!existsSync('.data/e5/model_quantized.onnx'), 'Требуется локальная E5')
+  await lab(page)
+  const buffer = execFileSync('python', [
+    '-c',
+    'import sys,docx; d=docx.Document(); d.add_heading("Акт освидетельствования скрытых работ"); d.add_paragraph("{{Название строительного объекта}}"); d.add_paragraph("{{Работы}}"); d.save(sys.stdout.buffer)',
+  ])
+  await page.getByTitle('Загрузить', { exact: true }).click()
+  await page.locator('input[accept^=".pdf"]').setInputFiles({
+    name: 'Другая форма.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer,
+  })
+  const hint = page.getByText('Подсказка E5 · выбрать «Объект»')
+  await expect(hint).toBeVisible()
+  const field = page.getByLabel('Поле формы 1', { exact: true })
+  await expect(field).toHaveValue('')
+  await hint.click()
+  await expect(field).toHaveValue('Объект')
+  await expect(page.locator('.original .marked')).toContainText('строительного объекта')
+  await field.selectOption('Участок')
+  await expect(field).toHaveValue('Участок')
+  await expect(page.getByText('Подтвердить данные')).toBeVisible()
 })
 test('Выбор бланка, координаты поля, мобильный вид', async ({ page }) => {
   await lab(page)

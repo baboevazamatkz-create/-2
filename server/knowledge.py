@@ -112,6 +112,39 @@ def neural_scores(pid, query, passages):
         return scores
 
 
+def slot_hints(slots):
+    """Read-only suggestions. Only the public dictionary is cached, never form values."""
+    from .extraction import KEYS
+
+    if not semantic_enabled():
+        return {}
+    vocabulary = [(key, text) for key, names in KEYS.items() for text in [key, *names]]
+    passages = [text for _, text in vocabulary]
+    choices = {}
+    hints = {}
+    for slot in slots:
+        label = slot["label"]
+        if slot["key"] or label == "Поле без подписи" or len(label) < 4:
+            continue
+        if label not in choices:
+            if len(choices) >= 24:
+                continue
+            try:
+                scores = neural_scores("form-slots", label, passages)
+            except (OSError, ValueError, RuntimeError):
+                return hints
+            ranks = {}
+            for (key, _), score in zip(vocabulary, scores):
+                ranks[key] = max(ranks.get(key, -1), score)
+            first, second = sorted(ranks, key=ranks.get, reverse=True)[:2]
+            # The runner-up must represent another field, not a synonym of the first.
+            decisive = ranks[first] >= 0.90 and ranks[first] - ranks[second] >= 0.018
+            choices[label] = first if decisive else ""
+        if choices[label]:
+            hints[slot["id"]] = choices[label]
+    return hints
+
+
 POSTINGS = OrderedDict()
 INDEX_LOCK = Lock()
 
