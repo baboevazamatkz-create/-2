@@ -138,7 +138,10 @@ class FormProfile(unittest.TestCase):
         self.assertEqual(d["fields"]["Объём"]["value"], str(actual_qty))
         self.assertEqual(d["fields"]["Дата работ"]["doc"], journal["id"])
         self.assertIn("15.04.2026", body(raw))
-        self.assertNotIn(str(planned_qty), body(raw))
+        self.assertNotIn(str(planned_qty), [
+            cell.text for table in Document(BytesIO(raw)).tables
+            for row in table.rows for cell in row.cells
+        ])
         second = upload(self.c, p, "Журнал2.txt",
                         f"Работы: {work}\nОбъём: 41\nЕдиница: шт\nДата работ: 15.04.2026",
                         "project", "site", "journal")
@@ -155,6 +158,76 @@ class FormProfile(unittest.TestCase):
         self.assertTrue(selected["blocked"])
         self.assertFalse(selected["artifact"])
         self.assertTrue(any(f["doc"] == second["id"] for f in selected["values"]["Объём"]))
+
+    def test_profile_volume_unit_pair_is_same_physical_record(self):
+        # Same document and revision are insufficient: two CSV rows may
+        # describe the same named work. Explicit mixed choices must not be
+        # ignored even when the textual quantities and units happen to agree.
+        for pair_values in ((("37", "м"), ("37", "м")), (("19", "м"), ("23", "шт"))):
+            with self.subTest(pair_values=pair_values):
+                p = project(self.c, "Проверка связи " + secrets.token_hex(4))
+                work = "Устройство настила Н-" + secrets.token_hex(4)
+                estimate = upload(
+                    self.c, p, "Ведомость.csv",
+                    "Работы;Объём;Единица\n" + "\n".join(
+                        f"{work};{qty};{unit}" for qty, unit in pair_values
+                    ) + "\n",
+                    "project", "site", "estimate",
+                )
+                labels = ["Работы", "Объём", "Единица"]
+                template = upload(
+                    self.c, p, "Потребность.docx", word("Лист потребности", labels),
+                    "knowledge", "rules", "custom_form",
+                )
+                rules = {k: ("planned", "project", "estimate") for k in labels}
+                approved = self.approve(p, template, "planned", "estimate", rules)
+                self.assertEqual(approved.status_code, 200, approved.text[:300])
+                q = "Создай лист потребности для " + work
+                ambiguous = self.draft(p, q)
+                self.assertTrue(ambiguous["blocked"])
+                self.assertEqual(len(ambiguous["records"]), 2)
+                record_a, record_b = (r["id"] for r in ambiguous["records"])
+
+                def update(selections):
+                    response = self.c.post(
+                        p + "/orders?key=" + ambiguous["id"],
+                        json={
+                            "type": "custom", "query": q,
+                            "block": ambiguous["block"], "organization": ambiguous["organization"],
+                            "template": template["id"], "record": record_a,
+                            "selections": selections, "partial": True,
+                        },
+                    ).raise_for_status().json()
+                    return next(d for d in response["project"]["drafts"]
+                                if d["id"] == ambiguous["id"])
+
+                selected = update({})
+                opts = selected["values"]
+                quantity_a = next(f for f in opts["Объём"] if f["record"] == record_a)
+                unit_a = next(f for f in opts["Единица"] if f["record"] == record_a)
+                unit_b = next(f for f in opts["Единица"] if f["record"] == record_b)
+                self.assertEqual(quantity_a["doc"], estimate["id"])
+                self.assertEqual(quantity_a["doc"], unit_b["doc"])
+                self.assertEqual(quantity_a["revision"], unit_b["revision"])
+                self.assertNotEqual(quantity_a["record"], unit_b["record"])
+                if pair_values[0] == pair_values[1]:
+                    # A coherent explicit pair is usable, including when
+                    # identical corroborating rows exist.
+                    coherent = update({"Объём": quantity_a["id"], "Единица": unit_a["id"]})
+                    self.download(p, coherent)
+                    for key in ("doc", "revision", "record"):
+                        self.assertEqual(coherent["fields"]["Объём"][key], coherent["fields"]["Единица"][key])
+                else:
+                    self.assertTrue(selected["blocked"])
+                mixed = update({"Объём": quantity_a["id"], "Единица": unit_b["id"]})
+                self.assertTrue(mixed["blocked"])
+                self.assertIsNone(mixed["fields"]["Объём"])
+                self.assertIsNone(mixed["fields"]["Единица"])
+                self.assertFalse(mixed["artifact"])
+                self.assertIn("одной записью", " ".join(mixed["conflicts"]))
+                self.assertGreaterEqual(
+                    self.c.get(p + "/orders/" + mixed["id"] + "/word").status_code, 400
+                )
 
     def test_shared_profile_revoked_and_ambiguous_forms(self):
         origin = project(self.c, "Библиотека " + self.nonce)

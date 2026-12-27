@@ -221,7 +221,7 @@ def resolve(graph, doc, order, title):
         return jobs, None, {}, [], "Уточните подходящую подтверждённую запись согласно назначению формы."
     entity = norm(job.one(anchor["key"]))
     opts = {}
-    evidence = list(job.get(anchor["key"]))
+    evidence = [dict(f, record=job.id) for f in job.get(anchor["key"])]
     for key, rule in profile["fields"].items():
         role, scope, kind = rule["role"], rule["scope"], rule["kind"]
         rows = []
@@ -252,10 +252,71 @@ def resolve(graph, doc, order, title):
                     graph.conflicts.append("Нет однозначной единицы объёма в подтверждённой записи.")
                 continue
             for f in row.get(key):
-                values.append(f)
-                evidence.extend(row.get(anchor["key"]))
+                # Facts may be inherited from a common header. Their original
+                # fact ID alone cannot prove which physical record was used.
+                values.append(dict(f, record=row.id))
+                evidence.extend(dict(x, record=row.id) for x in row.get(anchor["key"]))
                 if key == "Объём":
-                    evidence.extend(row.get("Единица"))
+                    evidence.extend(dict(x, record=row.id) for x in row.get("Единица"))
         opts[key] = values
     refs = list({canonical(f): f for f in evidence}.values())
     return jobs, job, opts, refs, ""
+
+
+def enforce_volume_pair(profile, fields, values, order, graph, job):
+    """A profiled automatic quantity and its unit are one evidence relation.
+
+    A UI-selected fact ID does not authorize suppressing conflicts. Both
+    candidates must be from the same authorized document, revision and row.
+    No unit conversion, independent winner selection or guessed record.
+    """
+    if not profile or not {"Объём", "Единица"} <= profile["fields"].keys():
+        return
+    volume, unit = "Объём", "Единица"
+
+    def blank(conflict=False):
+        fields[volume] = fields[unit] = None
+        if conflict:
+            graph.conflicts.append(
+                "Объём и единица измерения должны быть подтверждены одной записью "
+                "одного документа и редакции. Уточните основания."
+            )
+
+    if any(profile["fields"][key]["role"] == "manual" for key in (volume, unit)):
+        blank()
+        return
+    if not fields.get(volume) or not fields.get(unit):
+        # Completely absent data remains a visible partial-draft gap; conflicting
+        # or half-present data cannot be completed from an unrelated record.
+        blank(bool(values.get(volume) or values.get(unit)))
+        return
+
+    def paired_candidates(key):
+        selected = order["selections"].get(key)
+        result = {}
+        for f in values.get(key, []):
+            if selected and f.get("id") != selected:
+                continue
+            doc, revision, record = (f.get(k) for k in ("doc", "revision", "record"))
+            if not (doc and revision and record and record.startswith(doc + ":")):
+                continue
+            result.setdefault((doc, revision, record), []).append(f)
+        return result
+
+    left, right = paired_candidates(volume), paired_candidates(unit)
+    shared = left.keys() & right.keys()
+    if not shared:
+        blank(True)
+        return
+    # A specifically selected anchor can resolve identical corroborating rows;
+    # it cannot hide conflicting values or override an explicit mixed selection.
+    anchored = [key for key in shared if job and key[2] == job.id]
+    if len(anchored) == 1:
+        chosen = anchored[0]
+    elif len(shared) == 1:
+        chosen = next(iter(shared))
+    else:
+        blank(True)
+        return
+    fields[volume] = left[chosen][0]
+    fields[unit] = right[chosen][0]

@@ -9,7 +9,15 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import artifacts, decisions, knowledge, matching, quantities, rag, semantic_lookup
+from . import (
+    artifacts,
+    decisions,
+    knowledge,
+    matching,
+    quantities,
+    rag,
+    semantic_lookup,
+)
 from .evidence import Evidence, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
@@ -447,7 +455,7 @@ def question(graph, intent, active):
     )
 
 
-def execute(con, p, cmd, intent, method, *, principal=None):
+def execute(con, p, cmd, intent, method, *, principal=None, model_proposal=()):
     tic = monotonic()
     q = cmd.query.strip()
     require(q, "Введите поручение")
@@ -562,10 +570,15 @@ def execute(con, p, cmd, intent, method, *, principal=None):
                 )
                 answer, sources = quantities.cost(graph, hits)
             else:
-                planned = semantic_lookup.try_answer(graph, principal=principal)
+                planned = semantic_lookup.try_answer(
+                    graph, principal=principal, model_proposal=model_proposal
+                )
                 if planned is not None:
                     answer, sources = planned["answer"], planned["sources"]
-                    result_method, result_kind = planned["method"], planned.get("kind", "answer")
+                    result_method, result_kind = (
+                        planned["method"],
+                        planned.get("kind", "answer"),
+                    )
                 else:
                     quantity = quantities.requested_volume(graph)
                     answer, sources = (

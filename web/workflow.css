@@ -482,3 +482,19 @@
   color: #1856b5;
   text-decoration: underline;
 }
+
+.form-profile-editor small,
+.profile-field b {
+  overflow-wrap: anywhere;
+}
+.profile-ack {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-start;
+  gap: 8px;
+}
+.profile-ack input {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+}

@@ -30,10 +30,12 @@ from . import (
     dossier,
     form_profiles,
     knowledge,
+    local_intent,
     organizations,
     preview,
     projections,
     rag,
+    semantic_lookup,
     shared_library,
     voice,
     workflow,
@@ -268,6 +270,8 @@ def snapshot(con, owner, p=None):
         kinds=KINDS,
         scopes=SCOPES,
         semantic=knowledge.semantic_enabled(),
+        localPlannerAvailable=local_intent.available(),
+        localPlannerEnabled=bool(p.get("localPlanner", False)),
         canPreview=bool(preview.office),
         connected=bool(
             con.execute(
@@ -690,7 +694,9 @@ def place(pid: str, key: str, data: Placement, owner: Owner):
 
 
 @app.post(BASE + "/docs/{key}/form-profile")
-def approve_form_profile(pid: str, key: str, data: form_profiles.Approval, owner: Owner):
+def approve_form_profile(
+    pid: str, key: str, data: form_profiles.Approval, owner: Owner
+):
     with edit(owner, pid) as (con, p):
         doc = find(p["docs"], key)
         raw = shared_library.source_bytes(con, p, doc)
@@ -749,22 +755,95 @@ def dictate(pid: str, file: UploadFile, owner: Owner):
     return dict(text=voice.transcribe(file.file.read(1440001)))
 
 
-@app.post(BASE + "/command")
-def command(pid: str, data: workflow.Command, owner: Owner):
+class LocalPlannerSetting(graph.Model):
+    enabled: bool
+    version: int = Field(ge=0)
+
+
+@app.post(BASE + "/local-planner")
+def local_planner_setting(
+    pid: str, data: LocalPlannerSetting, owner: Owner, request: Request
+):
     with database() as con:
-        require(
-            con.execute(
-                "SELECT 1 FROM projects WHERE id=? AND owner=?", (pid, owner)
-            ).fetchone(),
-            "Проект не найден",
-            404,
-        )
+        p = project(con, owner, pid)
+        organizations.expect_version(p, data.version)
+    # Hash the pinned runtime outside the SQLite write transaction.
+    require(
+        not data.enabled or local_intent.verify_installation(),
+        "Локальная модель не установлена или не прошла проверку",
+        409,
+    )
+    with edit(owner, pid) as (_, p):
+        organizations.expect_version(p, data.version)
+        if auth.MODE == "account":
+            token = request.headers.get("authorization", "")
+            require(
+                token.startswith("Bearer ")
+                and auth.session_identity(token[7:]) == owner,
+                "Войдите в аккаунт",
+                401,
+            )
+        p["localPlanner"] = data.enabled
+    return snapshot_for(owner, p)
+
+
+@app.post(BASE + "/command")
+def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     intent, method = workflow.interpret(data.query, data.proposal)
+    query = data.query.strip()
+    with database() as con:
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        require(
+            data.version is None or p["version"] == data.version,
+            "Проект изменился. Обновите страницу.",
+            409,
+        )
+        use_model = (
+            p.get("localPlanner", False)
+            and data.automatic
+            and not data.proposal
+            and not data.task
+            and intent == "search"
+            and semantic_lookup.wants_model(query)
+            and local_intent.available()
+        )
+        basis_version = p["version"]
+        before_context = (
+            shared_library.project_view(con, owner, p)["sharedContext"]
+            if use_model
+            else []
+        )
+    # Local inference receives the query alone. No transaction or document
+    # content remains in scope while the CPU model runs.
+    proposal = local_intent.propose(query) if use_model else []
     with edit(owner, pid) as (con, p):
+        if use_model:
+            require(
+                p["version"] == basis_version and p.get("localPlanner"),
+                "Проект или настройка изменились. Повторите поручение.",
+                409,
+            )
+            if auth.MODE == "account":
+                token = request.headers.get("authorization", "")
+                require(
+                    token.startswith("Bearer ")
+                    and auth.session_identity(token[7:]) == owner,
+                    "Войдите в аккаунт",
+                    401,
+                )
         if intent == "spec":
             shared_library.reject_output(con, owner, p)
         view = shared_library.project_view(con, owner, p)
-        result = workflow.execute(con, view, data, intent, method, principal=owner)
+        if use_model:
+            require(
+                view["sharedContext"] == before_context,
+                "Общие основания изменились. Повторите поручение.",
+                409,
+            )
+        result = workflow.execute(
+            con, view, data, intent, method, principal=owner, model_proposal=proposal
+        )
         shared_library.annotate(
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )

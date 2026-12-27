@@ -1,12 +1,13 @@
 """Limited natural-question field recognition -> verified S1 read-only plan.
 No language model, network or external provider. Documents are data only.
 """
+
 import json
 import re
 from dataclasses import dataclass
 from typing import Protocol
 
-from . import matching, planner
+from . import local_intent, matching, planner
 from .documents import FORMS
 from .evidence import norm
 from .extraction import ALIASES
@@ -26,36 +27,100 @@ POLICIES = {
     "Исполнительная схема": (("project",), ("scheme",)),
 }
 SOURCE_DEPENDENT = {
-    "Объём", "Материал", "Участок", "Оси", "Отметка", "Конструкция", "Опора",
-    "Фундамент", "Единица",
+    "Объём",
+    "Материал",
+    "Участок",
+    "Оси",
+    "Отметка",
+    "Конструкция",
+    "Опора",
+    "Фундамент",
+    "Единица",
 }
 # Legally/chronologically specialized fields remain in the legacy engine.
 LEGACY_FIELDS = {
-    "Сумма", "Цена за единицу", "Аванс", "Период", "Договор", "Дата", "Действует с",
-    "Действует до", "Полномочия", "Приказ", "Подписант", "ФИО", "Должность",
-    "Реквизиты", "Контакты", "Адресат", "Генподрядчик", "Заказчик", "Застройщик",
-    "Проектировщик", "Технический заказчик", "Подрядчик", "Субподрядчик",
-    "Текст предложения", "Текст письма", "Новый срок", "Дополнительные работы",
-    "Основание", "Статус", "Объект", "Работы",
+    "Сумма",
+    "Цена за единицу",
+    "Аванс",
+    "Период",
+    "Договор",
+    "Дата",
+    "Действует с",
+    "Действует до",
+    "Полномочия",
+    "Приказ",
+    "Подписант",
+    "ФИО",
+    "Должность",
+    "Реквизиты",
+    "Контакты",
+    "Адресат",
+    "Генподрядчик",
+    "Заказчик",
+    "Застройщик",
+    "Проектировщик",
+    "Технический заказчик",
+    "Подрядчик",
+    "Субподрядчик",
+    "Текст предложения",
+    "Текст письма",
+    "Новый срок",
+    "Дополнительные работы",
+    "Основание",
+    "Статус",
+    "Объект",
+    "Работы",
 }
 ENTITY_KEYS = (
-    "Работы", "Материал", "Конструкция", "Участок", "Партия", "Поставщик",
-    "Договор", "Опора", "Фундамент",
+    "Работы",
+    "Материал",
+    "Конструкция",
+    "Участок",
+    "Партия",
+    "Поставщик",
+    "Договор",
+    "Опора",
+    "Фундамент",
 )
 EXTRA_ALIASES = {
-    "требование": "Требуется", "требования": "Требуется", "что требуется": "Требуется",
-    "что проверить": "Требуется", "паспорт": "Сертификат",
+    "требование": "Требуется",
+    "требования": "Требуется",
+    "что требуется": "Требуется",
+    "что проверить": "Требуется",
+    "паспорт": "Сертификат",
 }
 SOURCE_PATTERNS = (
-    ("design", ("project",), r"\b(?:проектн\w*|по черт[её]жу|из черт[её]жа|по рабочей документации|в рабочей документации)\b"),
-    ("journal", ("project",), r"\b(?:фактическ\w*|выполненн\w*|по журналу|в журнале|из журнала)\b"),
+    (
+        "design",
+        ("project",),
+        r"\b(?:проектн\w*|по черт[её]жу|из черт[её]жа|по рабочей документации|в рабочей документации)\b",
+    ),
+    (
+        "journal",
+        ("project",),
+        r"\b(?:фактическ\w*|выполненн\w*|по журналу|в журнале|из журнала)\b",
+    ),
     ("estimate", ("project",), r"\b(?:сметн\w*|по смете|в смете|из сметы)\b"),
-    ("standard", ("knowledge",), r"\b(?:по регламенту|из регламента|в регламенте|по нормативу|из норматива|из базы знаний)\b"),
-    ("certificate", ("project", "organization"), r"\b(?:по сертификату|из сертификата|в сертификате)\b"),
-    ("protocol", ("project", "organization"), r"\b(?:по протоколу|из протокола|в протоколе)\b"),
+    (
+        "standard",
+        ("knowledge",),
+        r"\b(?:по регламенту|из регламента|в регламенте|по нормативу|из норматива|из базы знаний)\b",
+    ),
+    (
+        "certificate",
+        ("project", "organization"),
+        r"\b(?:по сертификату|из сертификата|в сертификате)\b",
+    ),
+    (
+        "protocol",
+        ("project", "organization"),
+        r"\b(?:по протоколу|из протокола|в протоколе)\b",
+    ),
     ("contract", ("project",), r"\b(?:по договору|из договора|в договоре)\b"),
 )
-COMPARE = re.compile(r"\b(?:сравни\w*|сопостав\w*|разниц\w*|отлича\w*|расхожд\w*|расходя\w*)\b", re.I)
+COMPARE = re.compile(
+    r"\b(?:сравни\w*|сопостав\w*|разниц\w*|отлича\w*|расхожд\w*|расходя\w*)\b", re.I
+)
 CONTROL = matching.terms(
     "какой какая какое какие каков какова кто что чем когда где сколько как на сколько "
     "укажи покажи найди подскажи назови скажи уточни проверь сравни сопоставь разница "
@@ -83,16 +148,24 @@ class Mention:
 
 class LocalPlanner(Protocol):
     """Optional future adapter interface; no actual model is wired."""
+
     def plan(self, query: str, public: dict, operation: str) -> str: ...
 
 
 class RulePlanner:
     def plan(self, query: str, public: dict, operation: str) -> str:
-        return json.dumps({
-            "version": 1, "operation": operation,
-            "targets": [{"field": f["field"], "anchors": f["anchors"], "evidence": []}
-                        for f in public["fields"]] if operation != "clarify" else [],
-        })
+        return json.dumps(
+            {
+                "version": 1,
+                "operation": operation,
+                "targets": [
+                    {"field": f["field"], "anchors": f["anchors"], "evidence": []}
+                    for f in public["fields"]
+                ]
+                if operation != "clarify"
+                else [],
+            }
+        )
 
 
 def folded(token):
@@ -100,9 +173,11 @@ def folded(token):
 
 
 def source_hints(query):
-    return [Hint(kind, scopes, found.span())
-            for kind, scopes, pattern in SOURCE_PATTERNS
-            for found in re.finditer(pattern, query, flags=re.I)]
+    return [
+        Hint(kind, scopes, found.span())
+        for kind, scopes, pattern in SOURCE_PATTERNS
+        for found in re.finditer(pattern, query, flags=re.I)
+    ]
 
 
 def overlaps(a, b):
@@ -112,8 +187,11 @@ def overlaps(a, b):
 def mentions(query, hints):
     words = list(matching.WORD.finditer(query))
     folded_words = [folded(w[0]) for w in words]
-    aliases = [(tuple(folded(w[0]) for w in matching.WORD.finditer(label)), key)
-               for label, key in ALIASES_ALL.items() if key not in LEGACY_FIELDS]
+    aliases = [
+        (tuple(folded(w[0]) for w in matching.WORD.finditer(label)), key)
+        for label, key in ALIASES_ALL.items()
+        if key not in LEGACY_FIELDS
+    ]
     aliases.sort(key=lambda item: -len(item[0]))
     result = []
     at = 0
@@ -140,8 +218,11 @@ def mentions(query, hints):
 
 def desired_entity(graph, mentioned_fields, hints):
     covered = [m.anchor for m in mentioned_fields] + [h.anchor for h in hints]
-    words = [w[0] for w in matching.WORD.finditer(graph.query)
-             if not any(overlaps(w.span(), a) for a in covered)]
+    words = [
+        w[0]
+        for w in matching.WORD.finditer(graph.query)
+        if not any(overlaps(w.span(), a) for a in covered)
+    ]
     wanted = matching.terms(" ".join(words)) - CONTROL
     for key in (graph.site, graph.company):
         if key and key in graph.blocks:
@@ -189,7 +270,9 @@ def render(result, graph):
             value = field["value"] + (" " + field["unit"] if field["unit"] else "")
             lines.append(label + " — " + value + ".")
         elif field["status"] == "conflicting":
-            lines.append(label + " — разные подтверждённые значения. Сверьте основания.")
+            lines.append(
+                label + " — разные подтверждённые значения. Сверьте основания."
+            )
         else:
             lines.append(label + " — нет однозначного подтверждения.")
         for source in field["sources"]:
@@ -197,15 +280,38 @@ def render(result, graph):
             citations[(citation["doc"], citation["ref"], citation["fact"])] = citation
     comparison = result["comparison"]
     if comparison is not None:
-        lines.append(comparison["right"] + " минус " + comparison["left"] + " — "
-                     + comparison["difference"] + " " + comparison["unit"] + ".")
+        lines.append(
+            comparison["right"]
+            + " минус "
+            + comparison["left"]
+            + " — "
+            + comparison["difference"]
+            + " "
+            + comparison["unit"]
+            + "."
+        )
     elif result["operation"] == "compare":
-        lines.append("Разницу вычислить нельзя: недостаточно совместимых подтверждённых значений.")
+        lines.append(
+            "Разницу вычислить нельзя: недостаточно совместимых подтверждённых значений."
+        )
     lines.extend(result["issues"])
-    return {"answer": "\n".join(lines), "sources": list(citations.values()), "method": METHOD}
+    return {
+        "answer": "\n".join(lines),
+        "sources": list(citations.values()),
+        "method": METHOD,
+    }
 
 
-def try_answer(graph, *, principal):
+def wants_model(query):
+    hints = source_hints(query)
+    return (
+        not matching.creation(query)
+        and not COMPARE.search(query)
+        and not mentions(query, hints)
+    )
+
+
+def try_answer(graph, *, principal, model_proposal=()):
     """Called only for search intent inside the authorized /command transaction."""
     if not principal:
         return None
@@ -215,14 +321,40 @@ def try_answer(graph, *, principal):
     for h in hints:
         by_kind.setdefault(h.kind, h)
     fields = mentions(query, hints)
+    model_fields = False
+    if not fields and model_proposal and wants_model(query):
+        allowed = set(POLICIES) | SOURCE_DEPENDENT
+        proposed = [
+            Mention(key, (start, end))
+            for key, start, end in model_proposal
+            if key in allowed
+            and not any(overlaps((start, end), h.anchor) for h in hints)
+        ]
+        if len(proposed) == len(model_proposal):
+            fields = proposed
+            model_fields = True
     comparing = bool(COMPARE.search(query))
-    if not fields and len(by_kind) == 1 and any(k in by_kind for k in ("design", "journal", "estimate")):
+    if (
+        not fields
+        and len(by_kind) == 1
+        and any(k in by_kind for k in ("design", "journal", "estimate"))
+    ):
         amount = re.search(r"\bсколько\b", query, re.I)
         if amount:
             fields = [Mention("Объём", amount.span())]
     if not fields:
-        return clarification("Уточните, какие подтверждённые количественные поля и виды документов сравнить.") if comparing else None
-    if not comparing and not hints and all(m.key in matching.JOB_FIELDS for m in fields):
+        return (
+            clarification(
+                "Уточните, какие подтверждённые количественные поля и виды документов сравнить."
+            )
+            if comparing
+            else None
+        )
+    if (
+        not comparing
+        and not hints
+        and all(m.key in matching.JOB_FIELDS for m in fields)
+    ):
         # Preserve established batch/material links, not a guessed direct join.
         if matching.linked_answer(graph) is not None:
             return None
@@ -232,24 +364,49 @@ def try_answer(graph, *, principal):
         return clarification(" ".join(graph.issues + graph.conflicts))
     entities = desired_entity(graph, fields, hints)
     if len(entities) != 1:
-        return clarification("Уточните вид работ, материал, партию или номер договора: единственную подтверждённую сущность определить не удалось.")
+        return clarification(
+            "Уточните вид работ, материал, партию или номер договора: единственную подтверждённую сущность определить не удалось."
+        )
     entity = entities[0]
     specs = []
     if comparing:
         if len(fields) != 1 or fields[0].key != "Объём":
-            return clarification("Для сравнения уточните два вида основания одного количественного поля.")
-        if set(by_kind) not in ({"design", "journal"}, {"estimate", "journal"}, {"estimate", "design"}):
-            return clarification("Укажите, какие два объёма сравнить: по смете, по рабочей документации или по журналу.")
-        labels = {"design": "Проектный объём", "estimate": "Сметный объём", "journal": "Фактический объём"}
+            return clarification(
+                "Для сравнения уточните два вида основания одного количественного поля."
+            )
+        if set(by_kind) not in (
+            {"design", "journal"},
+            {"estimate", "journal"},
+            {"estimate", "design"},
+        ):
+            return clarification(
+                "Укажите, какие два объёма сравнить: по смете, по рабочей документации или по журналу."
+            )
+        labels = {
+            "design": "Проектный объём",
+            "estimate": "Сметный объём",
+            "journal": "Фактический объём",
+        }
         for kind in ("estimate", "design", "journal"):
             if kind in by_kind:
                 h = by_kind[kind]
-                specs.append(planner.FieldSpec(labels[kind], "Объём", (h.anchor,), h.scopes,
-                                               (kind,), (entity,), "quantity"))
+                specs.append(
+                    planner.FieldSpec(
+                        labels[kind],
+                        "Объём",
+                        (h.anchor,),
+                        h.scopes,
+                        (kind,),
+                        (entity,),
+                        "quantity",
+                    )
+                )
         operation = "compare"
     else:
         if len(by_kind) > 1:
-            return clarification("Уточните, какое поле из какого вида документа требуется.")
+            return clarification(
+                "Уточните, какое поле из какого вида документа требуется."
+            )
         hint = next(iter(by_kind.values()), None)
         seen = set()
         for field in fields:
@@ -260,21 +417,43 @@ def try_answer(graph, *, principal):
             if not allowed:
                 if len(fields) == 1 and not hint:
                     return None
-                return clarification("Уточните применимый вид источника для поля «" + field.key + "».")
+                return clarification(
+                    "Уточните применимый вид источника для поля «" + field.key + "»."
+                )
             scopes, kinds = allowed
-            specs.append(planner.FieldSpec(
-                field.key, field.key, (field.anchor,), scopes, kinds, (entity,),
-                "quantity" if field.key == "Объём" else "text",
-            ))
+            specs.append(
+                planner.FieldSpec(
+                    field.key,
+                    field.key,
+                    (field.anchor,),
+                    scopes,
+                    kinds,
+                    (entity,),
+                    "quantity" if field.key == "Объём" else "text",
+                )
+            )
         operation = "lookup"
     try:
-        catalogue = planner.prepare(graph, principal=principal, query=query, specs=tuple(specs))
+        catalogue = planner.prepare(
+            graph, principal=principal, query=query, specs=tuple(specs)
+        )
         raw = RulePlanner().plan(query, catalogue.public(), operation)
         # No wait/network in deterministic planning; /command already holds
         # BEGIN IMMEDIATE over the authorized view. Future model integration
         # must release the lock, then re-resolve all ACL/grants before execute.
         fresh = type(graph)(graph.p, query, graph.site, graph.company)
         result = planner.execute(catalogue, raw, fresh_graph=fresh, principal=principal)
-        return render(result, fresh)
+        rendered = render(result, fresh)
+        if model_fields:
+            rendered["answer"] = (
+                "Локальная модель распознала: "
+                + ", ".join(field.key for field in fields)
+                + ".\n"
+                + rendered["answer"]
+            )
+            rendered["method"] = local_intent.METHOD
+        return rendered
     except planner.ContractError:
-        return clarification("Не удалось однозначно проверить план по действующим основаниям. Уточните вид документа или сущность.")
+        return clarification(
+            "Не удалось однозначно проверить план по действующим основаниям. Уточните вид документа или сущность."
+        )

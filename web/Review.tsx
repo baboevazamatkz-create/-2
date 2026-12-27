@@ -44,7 +44,7 @@ function Scan({ doc, active }: { doc: Detail; active: string }) {
 export function Review({ id, focus: citation, field }: { id: string; focus?: string; field?: string }) {
   // Citation labels describe provenance; the document viewer uses the unmodified row location.
   const focus = citation?.replace(/ · ручное уточнение \(не цитата\)$/, '')
-  const { base, p, save, file, state, close, tell, busy } = useApp()
+  const { base, p, save, file, state, close, tell, busy, open } = useApp()
   const [doc, setDoc] = useState<Detail>()
   const [settings, change] = useState<{
     kind: string
@@ -72,9 +72,14 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         'Застройщик',
       ].includes(f.key),
   )
+  const nativeRevision = p.docs.find((d) => d.id === id)?.revision
   useEffect(() => {
+    let current = true
+    setError('')
+    setDoc(undefined)
     request(base + '/docs/' + id)
       .then((d: Detail) => {
+        if (!current) return
         setDoc(d)
         change({
           kind: d.kind,
@@ -85,8 +90,13 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         set(d.facts)
         setLinks(d.blocks)
       })
-      .catch((e: Error) => setError(e.message))
-  }, [id])
+      .catch((e: Error) => {
+        if (current) setError(e.message)
+      })
+    return () => {
+      current = false
+    }
+  }, [id, base, nativeRevision])
   useEffect(() => {
     if (active) document.querySelector('.original .marked')?.scrollIntoView({ block: 'center' })
   }, [active, doc])
@@ -99,6 +109,21 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         <div className="pad">{error || 'Загрузка…'}</div>
       </Modal>
     )
+  const profileEligible =
+    doc.status === 'confirmed' &&
+    doc.kind === 'custom_form' &&
+    /\.docx$/i.test(doc.name) &&
+    Boolean(doc.slots?.length)
+  const profileCurrent = Boolean(
+    doc.formProfile && doc.formProfile.revision === doc.revision && doc.formProfile.digest === doc.digest,
+  )
+  const dirty =
+    settings.kind !== doc.kind ||
+    settings.scope !== doc.scope ||
+    settings.replaces !== doc.replaces ||
+    (doc.slots || []).some((slot) => (settings.mapping[slot.id] || '') !== slot.key) ||
+    JSON.stringify(facts) !== JSON.stringify(doc.facts) ||
+    [...links].sort().join('|') !== [...doc.blocks].sort().join('|')
   const refs = new Set([id, settings.replaces].filter(Boolean))
   const impact = p.drafts
     .map((d) => ({
@@ -158,7 +183,26 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           <Download />
           Оригинал
         </button>
+        {profileEligible && (
+          <button
+            className="btn"
+            disabled={busy || dirty}
+            title={dirty ? 'Сначала сохраните карту и данные формы' : 'Подтвердить назначение полей бланка'}
+            onClick={() => open({ type: 'form-profile', id })}
+          >
+            {profileCurrent
+              ? 'Профиль подтверждён · открыть'
+              : doc.formProfile
+                ? 'Профиль устарел · обновить'
+                : 'Настроить профиль формы'}
+          </button>
+        )}
       </div>
+      {profileEligible && dirty && (
+        <div className="notice">
+          Сначала подтвердите изменения карты и данных. Профиль использует только сохранённую редакцию.
+        </div>
+      )}
       <div className="split">
         <div className="original">
           <h3>Текст источника</h3>

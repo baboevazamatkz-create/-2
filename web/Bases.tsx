@@ -127,6 +127,19 @@ export function Bases() {
             Открыть учебный проект «Терминал»
           </button>
         )}
+        <section className="base-card stack">
+          <b>Локальное понимание поручений</b>
+          <small>{state.localPlannerEnabled
+            ? state.localPlannerAvailable ? 'Qwen3 помогает распознавать незнакомые формулировки. Сведения проверяются по подтверждённым документам.' : 'Модель была включена, но файлы сейчас недоступны. Работают ограниченные правила.'
+            : 'Сейчас помощник использует проверяемые правила. Локальный языковой разбор можно включить отдельно.'}</small>
+          {(state.localPlannerAvailable || state.localPlannerEnabled)
+            ? <button className="btn" disabled={busy} aria-pressed={Boolean(state.localPlannerEnabled)} onClick={() =>
+                save('/local-planner', { enabled: !state.localPlannerEnabled, version: p.version })}>
+                {state.localPlannerEnabled ? 'Отключить локальную модель' : 'Включить локальную модель'}
+              </button>
+            : <small>Опциональная модель не установлена. Доступны текстовые правила и E5.</small>}
+          <small>Модель работает без сети, получает текст поручения, не исходные документы; документы и действия проверяет сервер.</small>
+        </section>
         <button className="btn" onClick={() => open({ type: 'organization-registry' })}>
           <Building2 size={17} /> Реестр организаций · {state.organizationBindings?.length || 0} привязок
         </button>

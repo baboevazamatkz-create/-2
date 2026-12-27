@@ -1,0 +1,123 @@
+import { test, expect } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+
+test('Подтверждение профиля плановой формы, устаревшая версия и редактируемый Word', async ({ page }) => {
+  const marker = randomBytes(4).toString('hex')
+  const name = 'Лист ' + marker + '.docx'
+  const raw = execFileSync('python', [
+    '-c',
+    `
+import sys, docx
+d = docx.Document()
+d.add_heading("Лист планирования", 1)
+for label in ("Работы","Объём","Единица","Номер зоны"):
+    p = d.add_paragraph(label + ": ")
+    p.add_run("{{" + label + "}}")
+d.save(sys.stdout.buffer)
+`,
+  ])
+  await page.goto('/')
+  await page.locator('.base-launch').click()
+  await page.getByText('Свой проект', { exact: true }).click()
+  await page.getByLabel('Моя организация').fill('Учебная организация')
+  await page.getByLabel('Название проекта').fill('Плановый стенд ' + marker)
+  await page.getByLabel('Заказчик', { exact: true }).fill('Учебный заказчик')
+  await page.getByText('Создать и подключить базы').click()
+  const bases = page.getByRole('dialog', { name: 'Три базы помощника' })
+  const upload = async (base: string, name: string, buffer: Buffer, mimeType: string) => {
+    await page.getByTitle('Добавить · ' + base).click()
+    await page.locator('input[accept^=".pdf"]').setInputFiles({ name, mimeType, buffer })
+    await page.getByText('Подтвердить данные', { exact: true }).click()
+    await expect(bases.locator('.base-file').filter({ hasText: name })).toBeVisible()
+  }
+  await upload(
+    'База проекта',
+    'Смета.csv',
+    Buffer.from('Работы;Объём;Единица\nМонтаж короба К-' + marker + ';37;м\n'),
+    'text/csv',
+  )
+  await upload(
+    'База знаний',
+    name,
+    raw,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  )
+  await bases.locator('.base-file').filter({ hasText: name }).click()
+  const review = page.getByRole('dialog', { name })
+  await review.getByRole('button', { name: 'Настроить профиль формы' }).click()
+  const editor = page.getByRole('dialog', { name: 'Профиль формы' })
+  const confirm = editor.getByRole('button', { name: 'Подтвердить профиль формы' })
+  const ack = editor.getByLabel('Подтверждаю назначения всех мест заполнения и создание новой редакции.')
+  await expect(confirm).toBeDisabled()
+  await expect(editor.getByText('Неизвестная метка: только ручное заполнение.')).toBeVisible()
+  async function configure() {
+    await editor.getByLabel('Назначение формы').selectOption('planned')
+    await editor.getByLabel('Вид записи-основания').selectOption('estimate')
+    await editor.getByLabel('Поле идентификации сущности').selectOption('Работы')
+    for (const key of ['Работы', 'Объём', 'Единица']) {
+      await editor.getByLabel('Назначение поля «' + key + '»').selectOption('planned')
+      await editor.getByLabel('Вид источника поля «' + key + '»').selectOption('estimate')
+    }
+    await expect(editor.getByText('Смысловые поля · 4 из 4')).toBeVisible()
+    await expect(confirm).toBeDisabled()
+    await ack.check()
+    await expect(confirm).toBeEnabled()
+  }
+  await configure()
+  // Competing project edit between form configuration and approval: server
+  // must reject the exact pinned version; refresh never silently re-approves.
+  const update = await page.evaluate(async () => {
+    const token =
+      localStorage.getItem('stroysvod.acceptance.v1') ||
+      localStorage.getItem('stroysvod.bis2.lab') ||
+      localStorage.getItem('stroysvod.session')
+    const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
+    const ws = await (await fetch('/api/workspace', { headers })).json()
+    const point = ws.project.blocks[0]
+    return (
+      await fetch('/api/p/' + ws.project.id + '/positions', {
+        headers,
+        method: 'POST',
+        body: JSON.stringify([{ id: point.id, x: point.x, y: point.y }]),
+      })
+    ).status
+  })
+  expect(update).toBe(200)
+  await confirm.click()
+  await expect(editor.getByRole('alert')).toContainText('Сервер не подтвердил профиль')
+  await editor.getByRole('button', { name: 'Обновить редакцию и профиль' }).click()
+  await configure()
+  await confirm.click()
+  await expect(review.getByRole('button', { name: 'Профиль подтверждён · открыть' })).toBeVisible()
+  await review.getByRole('button', { name: 'Профиль подтверждён · открыть' }).click()
+  await expect(editor.getByRole('status')).toContainText('Профиль подтверждён для этой редакции')
+  await expect(ack).not.toBeChecked()
+  await editor.getByRole('button', { name: 'Закрыть' }).click()
+  await review.getByRole('button', { name: 'Закрыть' }).click()
+  await bases.getByText('К помощнику').click()
+  const input = page.getByLabel('Поручение', { exact: true }).last()
+  await input.fill('Создай лист планирования для монтажа короба К-' + marker + ' с пропусками')
+  await input.press('Enter')
+  await expect(page.locator('.paper')).toContainText('37')
+  await expect(page.locator('.paper')).toContainText('⟦Номер зоны⟧')
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Скачать Word' }).click()
+  const bytes = readFileSync((await (await download).path())!)
+  const text = execFileSync(
+    'python',
+    [
+      '-c',
+      `
+import sys, io, docx
+d=docx.Document(io.BytesIO(sys.stdin.buffer.read()))
+print("\\n".join(p.text for p in d.paragraphs))
+`,
+    ],
+    { input: bytes, encoding: 'utf8' },
+  )
+  expect(text).toContain('Монтаж короба К-' + marker)
+  expect(text).toContain('37')
+  expect(text).toContain('⟦Номер зоны⟧')
+})

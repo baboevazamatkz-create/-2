@@ -447,6 +447,8 @@ def assemble(p, order):
             )
         if not fields[k] and (chosen or len(opts) > 1):
             graph.conflicts.append("Уточните значение · " + k)
+    if profiled:
+        form_profiles.enforce_volume_pair(profile, fields, values, order, graph, job)
     if template and template["kind"] == "letter_form" and "Текст письма" not in tags:
         error = "Укажите в карте бланка место для текста письма."
         # The original single-field sample is available as a trial, never as a complete letter.

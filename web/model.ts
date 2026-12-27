@@ -80,7 +80,23 @@ export type Fact = {
   raw: string
 }
 type Item = { name: string; qty: string; unit: string }
+export type ProfileRole =
+  'planned' | 'actual' | 'normative' | 'contract_party' | 'contract_total' | 'organization' | 'manual'
+export type ProfilePurpose = 'planned' | 'actual' | 'normative' | 'mixed' | 'general'
+export type ProfileAnchorRole = 'planned' | 'actual' | 'normative'
+export type FormProfile = {
+  revision: string
+  digest: string
+  slotDigest: string
+  purpose: ProfilePurpose
+  anchor: { role: ProfileAnchorRole; scope: 'project' | 'knowledge'; kind: string; key: string }
+  fields: Record<string, { role: ProfileRole; scope: string | null; kind: string | null }>
+  slotKeys: Record<string, string>
+  approved: string
+}
 export type Detail = Doc & {
+  digest?: string
+  formProfile?: FormProfile
   slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number }[]
   history?: { reviewer?: string; status: string; checked?: string }[]
   uncertain?: string[]
@@ -201,7 +217,7 @@ export type SharedSource =
       revision: string
       libraryRevision: string
       vectors?: number
-      indexMode?: "hybrid" | "lexical"
+      indexMode?: 'hybrid' | 'lexical'
       version: number
       blocks: string[]
     })
@@ -224,6 +240,8 @@ export type State = {
   sharedReadOnly?: boolean
   sharedArtifacts?: boolean
   sharedIndex?: boolean
+  localPlannerAvailable?: boolean
+  localPlannerEnabled?: boolean
   role: string
   canPreview: boolean
   semantic: boolean
@@ -243,6 +261,7 @@ export type Layer = {
   type:
     | 'bases'
     | 'organization-registry'
+    | 'form-profile'
     | 'shared-library'
     | 'setup'
     | 'projects'
@@ -316,7 +335,13 @@ export function layout(blocks: Block[]): Point[] {
 export const labMode = Boolean(document.querySelector('meta[name=bis-lab]'))
 export const acceptance = !!document.querySelector('meta[name="bis-acceptance"]')
 export const accountMode = Boolean(document.querySelector('meta[name=bis-account]'))
-const auth = accountMode ? 'stroysvod.account.v1' : acceptance ? 'stroysvod.acceptance.v1' : labMode ? 'stroysvod.bis2.lab' : 'stroysvod.session'
+const auth = accountMode
+  ? 'stroysvod.account.v1'
+  : acceptance
+    ? 'stroysvod.acceptance.v1'
+    : labMode
+      ? 'stroysvod.bis2.lab'
+      : 'stroysvod.session'
 const authStore = accountMode ? sessionStorage : localStorage
 export const accountSession = () => accountMode && Boolean(authStore.getItem(auth))
 export function clearAccountSession() {
