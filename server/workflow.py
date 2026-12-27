@@ -17,6 +17,7 @@ from . import (
     knowledge,
     matching,
     quantities,
+    provisional,
     rag,
     semantic_lookup,
 )
@@ -499,6 +500,12 @@ def search_result(con, graph, principal, model_proposal=()):
         graph, principal=principal, model_proposal=model_proposal
     )
     if planned is not None:
+        if planned.get("kind") == "clarify" and not planned["sources"] and not graph.docs:
+            pending = provisional.retrieve(graph)
+            if pending:
+                return Result(kind="clarify", intent="search",
+                              answer=planned["answer"] + "\n" + provisional.render(pending),
+                              sources=pending, method=provisional.METHOD)
         return Result(
             kind=planned.get("kind", "answer"),
             intent="search",
@@ -508,6 +515,12 @@ def search_result(con, graph, principal, model_proposal=()):
         )
     quantity = quantities.requested_volume(graph)
     answer, sources = quantity if quantity is not None else rag.answer(con, graph)
+    if answer == rag.UNKNOWN and not sources:
+        pending = provisional.retrieve(graph)
+        if pending:
+            return Result(kind="clarify", intent="search",
+                          answer=provisional.render(pending), sources=pending,
+                          method=provisional.METHOD)
     return Result(
         kind="answer",
         intent="search",
@@ -667,6 +680,14 @@ def execute(
         else:
             result = question(graph, intent, linked)
             result.method = method
+        if (intent in ("advance", "cost") and not result.sources
+                and not graph.docs and not graph.conflicts):
+            pending = provisional.retrieve(graph)
+            if pending:
+                result.kind = "clarify"
+                result.answer += "\n" + provisional.render(pending)
+                result.sources = pending
+                result.method = provisional.METHOD
     elif intent == "spec":
         return Result(kind="spec", intent=intent)
     elif intent.startswith("suggest_"):

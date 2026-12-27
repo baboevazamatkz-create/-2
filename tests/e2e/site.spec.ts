@@ -1,3 +1,4 @@
+import { openUploadedReview } from './word-fixture'
 import { test, expect, type Page } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
@@ -35,7 +36,7 @@ test('Письмо, проверка, обновление черновика и
   await btn(page, 'Составить письмо').click()
   await expect(page.locator('.paper')).toContainText('⟦Основание⟧')
   await page.keyboard.press('Escape')
-  await page.locator('nav').getByText('Проверка').click()
+  await page.locator('nav').getByText('Документы').click()
   await page.getByText('Уведомление по объекту.docx').click()
   await page.getByLabel('Основание', { exact: true }).fill('ожидание решения заказчика')
   await btn(page, 'Подтвердить данные').click()
@@ -61,6 +62,7 @@ test('Импорт, загрузка ведомости, сведение стр
   await expect(page.locator('.project-card')).toContainText('Учебная подстанция')
   await page.getByTitle('Загрузить', { exact: true }).click()
   await page.locator('input[accept^=".pdf"]').setInputFiles('tests/fixtures/materials.csv')
+  await openUploadedReview(page, 'materials.csv')
   await expect(page.getByText('Позиций для спецификации · 3')).toBeVisible()
   await btn(page, 'Подтвердить данные').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -105,6 +107,7 @@ test('После проверки реквизитов схема заполня
     mimeType: 'text/plain',
     buffer: Buffer.from('Заказчик: Тестовая компания\nОбъект: Участок Б\nПоставщик: Лишний блок'),
   })
+  await openUploadedReview(page,'договор.txt')
   await expect(page.getByRole('dialog')).toContainText('Связать организации')
   await page.getByTitle('Отклонить поле').last().click()
   await btn(page, 'Подтвердить данные').click()

@@ -1,3 +1,4 @@
+import { openUploadedReview } from './word-fixture'
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
@@ -25,6 +26,7 @@ const uploadApproved = async (page: Page, scope: string, name: string, data: str
     mimeType: 'text/plain',
     buffer: Buffer.from(data),
   })
+  await openUploadedReview(page,name)
   await page.getByText('Подтвердить данные', { exact: true }).click()
   await expect(bases(page).locator('.base-file').filter({ hasText: name })).toBeVisible()
 }

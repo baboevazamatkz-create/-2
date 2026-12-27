@@ -38,6 +38,7 @@ from . import (
     organizations,
     preview,
     projections,
+    provisional,
     rag,
     semantic_lookup,
     shared_library,
@@ -1137,7 +1138,8 @@ def search(pid: str, q: str, owner: Owner):
         docs = shared_library.readable(con, owner, p)
         view = shared_library.read_view(p, docs)
         return shared_library.annotate(
-            rag.retrieve(con, view, q[:300], list(confirmed(view))), docs
+            rag.retrieve(con, view, q[:300], list(confirmed(view)))
+            + provisional.retrieve(workflow.search_graph(view, q[:300])), docs
         )
 
 

@@ -1,3 +1,4 @@
+import { openUploadedReview } from './word-fixture'
 import { test, expect } from '@playwright/test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,6 +36,7 @@ test('Три базы · новый проект, девять Word и Excel, о
       for (const f of files) {
         await page.getByTitle('Добавить · ' + base).click()
         await page.locator('input[accept^=".pdf"]').setInputFiles(join(dir, f))
+        await openUploadedReview(page,f)
         await page.getByText('Подтвердить данные', { exact: true }).click({ timeout: 45000 })
         await expect(page.locator('.base-file').filter({ hasText: f })).toContainText('Векторов ·', {
           timeout: 50000,

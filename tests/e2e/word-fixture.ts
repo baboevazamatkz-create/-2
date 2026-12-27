@@ -26,4 +26,11 @@ export async function uploadFixture(page: Page, data: {name: string, mimeType: s
   await page.locator('input[accept^=".pdf"]').setInputFiles(data)
   const response = await pending
   expect(response.ok(), 'Upload response: ' + await response.text()).toBeTruthy()
+  await openUploadedReview(page,data.name)
+}
+
+// Upload is asynchronous; open the optional detail explicitly.
+export async function openUploadedReview(page: Page, name: string) {
+  const dialog = page.getByRole('dialog', { name: 'Загрузить документы' })
+  await dialog.locator('[data-testid=upload-job]').filter({ hasText: name }).last().getByRole('button', {name:'Открыть и проверить'}).click({timeout:60000})
 }

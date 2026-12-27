@@ -82,7 +82,7 @@ export function Answer({ query, result }: { query: string; result: Outcome }) {
         )}
         {sources.length > 0 && (
           <>
-            <h3>Основания · {sources.length}</h3>
+            <h3>Источники · {sources.length}</h3>
             {sources.map((s) => (
               <button
                 key={s.doc + s.ref}
@@ -90,7 +90,7 @@ export function Answer({ query, result }: { query: string; result: Outcome }) {
                 onClick={() => open({ type: 'document', id: s.doc, ref: s.ref })}
               >
                 <Link2 />
-                {s.name} · версия {s.version} · {s.ref}
+                {s.name} · версия {s.version} · {s.ref}{s.provisional && ' · Автоматически прочитано, не проверено'}
               </button>
             ))}
           </>

@@ -76,10 +76,10 @@ export function Empty({ text }: { text: string }) {
   )
 }
 export function Documents() {
-  const { p, page, open, state } = useApp()
+  const { p, open } = useApp()
   const [term, set] = useState('')
   const [block, setBlock] = useState('')
-  const [status, setStatus] = useState(page === 'review' ? 'review' : '')
+  const [status, setStatus] = useState('')
   const docs = p.docs.filter(
     (d) =>
       (!status || d.status === status) &&
@@ -89,14 +89,6 @@ export function Documents() {
   return (
     <section className="page">
       <div className="content">
-        {page === 'review' && (
-          <p>
-            Проверьте распознанные данные.{' '}
-            {sharedOutputBlocked(state)
-              ? 'Подтверждение сохранит источник; выдача черновиков заблокирована до проверки общих связей.'
-              : 'После подтверждения проверьте использование источника в черновиках и спецификации.'}
-          </p>
-        )}
         <div className="filters">
           <label className="filter">
             <Search />
@@ -110,20 +102,18 @@ export function Documents() {
               </option>
             ))}
           </select>
-          {page !== 'review' && (
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">Все статусы</option>
               <option value="confirmed">Проверен</option>
               <option value="review">На проверке</option>
               <option value="rejected">Отклонён</option>
             </select>
-          )}
         </div>
         <div className="surface">
           {docs.length ? (
             docs.map((d) => <DocRow key={d.id} d={d} wide />)
           ) : (
-            <Empty text={page === 'review' ? 'Нет документов для проверки' : 'Документы не найдены'} />
+            <Empty text="Документы не найдены" />
           )}
         </div>
         <button className="btn import-btn" onClick={() => open({ type: 'upload' })}>

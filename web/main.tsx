@@ -18,6 +18,7 @@ import {
   acceptance,
   accountMode,
   accountSession,
+  sessionKey,
   clearAccountSession,
   loginAccount,
   AppContext,
@@ -33,6 +34,7 @@ import {
   type Page,
   type Layer,
   type Context,
+  type UploadJob,
 } from './model'
 import { Canvas } from './Graph'
 import { Panels } from './Panels'
@@ -44,7 +46,6 @@ import './workflow.css'
 
 function Sidebar() {
   const { p, page, state, go, open } = useApp()
-  const pending = p.docs.filter((d) => d.status === 'review').length
   const pinned = p.blocks.filter((b) => b.pinned)
   return (
     <aside>
@@ -67,16 +68,12 @@ function Sidebar() {
           const n =
             key === 'docs'
               ? p.docs.length
-              : key === 'review'
-                ? pending
-                : key === 'orders'
-                  ? p.drafts.length
-                  : 0
+              : key === 'orders' ? p.drafts.length : 0
           return (
             <button key={key} className={page === key ? 'active' : ''} onClick={() => go(key)}>
               <Icon />
               {title}
-              {n > 0 && <span className={'counter ' + (key === 'review' ? 'amber' : '')}>{n}</span>}
+              {n > 0 && <span className="counter">{n}</span>}
             </button>
           )
         })}
@@ -135,6 +132,30 @@ function App({ initial }: { initial: State }) {
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(0)
   const [toggle, setToggle] = useState(false)
+  const [uploads, setUploads] = useState<UploadJob[]>([])
+  const live = useRef(true)
+  const uploadId = useRef(0)
+  const runningUploads = useRef(0)
+  type PendingUpload = { job: UploadJob; file: File }
+  const uploadQueue = useRef<PendingUpload[]>([])
+  const activeState = useRef(state)
+  activeState.current = state
+  const queueSession = useRef(sessionKey())
+  useEffect(() => {
+    live.current = true
+    const warn = (event: BeforeUnloadEvent) => {
+      if (runningUploads.current || uploadQueue.current.length) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => {
+      live.current = false
+      uploadQueue.current = []
+      window.removeEventListener('beforeunload', warn)
+    }
+  }, [])
   const timer = useRef<number>(0)
   const p = state.project,
     base = '/p/' + p.id
@@ -143,6 +164,19 @@ function App({ initial }: { initial: State }) {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setToast(''), 4000)
   }
+  // An inactive project's upload may finish just as its activation response
+  // is in flight. Re-read on activation so that response cannot hide new files.
+  const refreshedProject = useRef(p.id)
+  useEffect(() => {
+    if (refreshedProject.current === p.id) return
+    refreshedProject.current = p.id
+    let current = true
+    request('/workspace').then((next: State) => {
+      if (current) setState(prev => prev.project.id === p.id && next.project.id === p.id
+        && next.project.version > prev.project.version ? {...prev, project:next.project} : prev)
+    }).catch(() => { /* The activation response is still usable. */ })
+    return () => { current = false }
+  }, [p.id])
   const manifest = p.docs
     .filter((d) => d.status === 'confirmed')
     .map((d) => d.revision)
@@ -193,6 +227,67 @@ function App({ initial }: { initial: State }) {
       setBusy((n) => n - 1)
     }
   }
+  const markUpload = (id: number, changes: Partial<UploadJob>) => {
+    if (live.current) setUploads(old => old.map(job => job.id === id ? { ...job, ...changes } : job))
+  }
+  // Queue entries belong to their captured project/base, not the currently visible modal.
+  // Uploads use the server's existing independent transaction, never the global save spinner.
+  const pumpUploads = () => {
+    while (live.current && sessionKey() === queueSession.current && runningUploads.current < 2 && uploadQueue.current.length) {
+      const {job, file} = uploadQueue.current.shift()!
+      runningUploads.current += 1
+      markUpload(job.id, {status: 'processing'})
+      const data = new FormData()
+      data.set('file', file)
+      void request('/p/' + encodeURIComponent(job.project) + '/upload?block=' + encodeURIComponent(job.block) + '&scope=' + encodeURIComponent(job.scope), 'POST', data)
+        .then((next: State) => {
+          if (!live.current || sessionKey() !== queueSession.current) return
+          if (!next.uploaded) throw new Error('Сервер не вернул загруженный документ')
+          // Project version is monotonically increased by the upload transaction.
+          // Do not switch project or overwrite newer edits, project-list/role state.
+          setState(prev => prev.project.id !== job.project || next.project.id !== job.project ||
+            prev.project.version > next.project.version ? prev : {
+              ...prev,
+              project: next.project,
+              organizationBindings: next.organizationBindings,
+              sharedSources: next.sharedSources,
+              sharedReadOnly: next.sharedReadOnly,
+              sharedArtifacts: next.sharedArtifacts,
+              sharedIndex: next.sharedIndex,
+            })
+          markUpload(job.id, {status:'done',doc:next.uploaded,duplicate:next.duplicate})
+
+        })
+        .catch(err => markUpload(job.id,{status:'failed',error:err instanceof Error ? err.message : 'Ошибка обработки'}))
+        .finally(() => { runningUploads.current -= 1; pumpUploads() })
+    }
+  }
+  const enqueueUploads: Context['enqueueUploads'] = (files, block, scope) => {
+    if (files.length > 100 || files.length + runningUploads.current + uploadQueue.current.length > 100)
+      return tell('В очереди может быть не больше 100 файлов.')
+    const project = activeState.current.project
+    const entries = files.map(file => {
+      const job: UploadJob = {id:++uploadId.current,name:file.name,project:project.id,
+        projectName:project.blocks[0].name,block,blockName:project.blocks.find(b=>b.id===block)?.name || 'Автоматически',
+        scope,status:file.size > 50*1024*1024 ? 'failed' : 'queued',
+        ...(file.size > 50*1024*1024 ? {error:'Больше 50 МБ'} : {})}
+      if (job.status === 'queued') uploadQueue.current.push({job,file})
+      return job
+    })
+    setUploads(old => [...old.filter(j=>j.status==='queued'||j.status==='processing'),...old.filter(j=>j.status==='done'||j.status==='failed').slice(-100), ...entries])
+    pumpUploads()
+  }
+  const reviewUpload: Context['reviewUpload'] = async job => {
+    if (job.status !== 'done' || !job.doc) return
+    if (activeState.current.project.id !== job.project) {
+      if (!await save('@/p/'+encodeURIComponent(job.project)+'/activate',undefined)) return
+      go('canvas')
+      open({type:'document',id:job.doc})
+      return
+    }
+    setLayers(old => [...old.slice(0,-1), {type:'document',id:job.doc}])
+  }
+  const clearFinishedUploads = () => setUploads(old=>old.filter(j=>j.status==='queued'||j.status==='processing'))
   const file = async (path: string, name: string) => {
     try {
       download(await request(base + path, 'GET', undefined, true), name)
@@ -241,7 +336,7 @@ function App({ initial }: { initial: State }) {
   }, [])
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
-  const value = { connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy }
+  const value = { connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
@@ -266,6 +361,10 @@ function App({ initial }: { initial: State }) {
                 <Search />
                 <span>Поиск</span>
                 <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} K</kbd>
+              </button>
+              <button className="btn" title="Очередь загрузки" aria-label="Очередь загрузки" onClick={() => open({ type: 'uploads' })}>
+                <Upload size={16} />
+                <span>Очередь {uploads.filter(j=>j.status==='processing'||j.status==='queued').length || ''}</span>
               </button>
               <button className="btn" onClick={() => open({ type: 'upload' })} title="Загрузить">
                 <Upload />

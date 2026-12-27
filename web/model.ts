@@ -51,7 +51,6 @@ export function describe(b: Block) {
 export const nav = {
   canvas: ['Схема проекта', Network],
   docs: ['Документы', Files],
-  review: ['Проверка', FileCheck2],
   orders: ['Поручения', ClipboardList],
   spec: ['Спецификация', SquareStack],
 } satisfies Record<string, [string, LucideIcon]>
@@ -111,7 +110,7 @@ export type Detail = Doc & {
   facts: Fact[]
   items: (Item & { ref: string })[]
 }
-export type Source = { doc: string; name: string; ref: string; version: number }
+export type Source = { doc: string; name: string; ref: string; version: number; provisional?: boolean; warning?: string }
 export type Result = Source & { text: string }
 type Value = Source & {
   id: string
@@ -283,6 +282,7 @@ export type Layer = {
     | 'roles'
     | 'add'
     | 'upload'
+    | 'uploads'
     | 'block'
     | 'edit'
     | 'document'
@@ -300,6 +300,19 @@ export type Layer = {
   field?: string
   ref?: string
 }
+export type UploadJob = {
+  id: number
+  name: string
+  project: string
+  projectName: string
+  block: string
+  blockName: string
+  scope: string
+  status: 'queued' | 'processing' | 'done' | 'failed'
+  doc?: string
+  duplicate?: boolean
+  error?: string
+}
 export type Context = {
   state: State
   p: Project
@@ -314,6 +327,10 @@ export type Context = {
   file: (path: string, name: string) => Promise<void>
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice) => Promise<void>
   connected: (v: boolean) => void
+  uploads: UploadJob[]
+  enqueueUploads: (files: File[], block: string, scope: string) => void
+  reviewUpload: (job: UploadJob) => Promise<void>
+  clearFinishedUploads: () => void
 }
 export const AppContext = createContext<Context>(null!)
 export const useApp = () => useContext(AppContext)
@@ -356,6 +373,7 @@ const auth = accountMode
       ? 'stroysvod.bis2.lab'
       : 'stroysvod.session'
 const authStore = accountMode ? sessionStorage : localStorage
+export const sessionKey = () => authStore.getItem(auth)
 export const accountSession = () => accountMode && Boolean(authStore.getItem(auth))
 export function clearAccountSession() {
   if (accountMode) authStore.removeItem(auth)
