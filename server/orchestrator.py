@@ -504,6 +504,13 @@ def assemble(p, order):
     if error:
         warning.insert(0, error)
     requirements = graph.requirements(job) if kind in ("act", "aosr") else []
+    shared_context = p.get("sharedContext", [])
+    shared_invalid = p.get("sharedIncomplete") or any(
+        dep not in shared_context for dep in order.get("sharedDependencies", [])
+    )
+    if shared_invalid:
+        error = "Общее основание недоступно или отозвано. Создайте новое поручение."
+        warning.insert(0, error)
     signature = json.dumps(
         [
             kind,
@@ -517,6 +524,7 @@ def assemble(p, order):
             candidates,
             requirements,
             error,
+            *([shared_context] if shared_context else []),
         ],
         ensure_ascii=False,
         sort_keys=True,
@@ -528,7 +536,7 @@ def assemble(p, order):
     blocked = bool(error or graph.blocked)
     if blocked or order.get("paused"):
         artifact = {}
-    body = fill(text, fields)
+    body = error if shared_invalid else fill(text, fields)
     if not body:
         body = error
     return {

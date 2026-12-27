@@ -6,7 +6,7 @@ from hashlib import sha256
 from html import escape
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from . import artifacts
+from . import artifacts, shared_library
 from .documents import KINDS, confirmed
 from .evidence import Evidence
 from .projects import require
@@ -30,6 +30,20 @@ def delivery_index(p, draft):
                 checked=doc.get("checked"),
                 reasons=[],
                 sha256=doc["digest"],
+                **(
+                    {
+                        k: doc[k]
+                        for k in (
+                            "shared",
+                            "libraryRevision",
+                            "sourceProject",
+                            "sourceDoc",
+                            "sourceRevision",
+                        )
+                    }
+                    if doc.get("shared")
+                    else {}
+                ),
             )
         if purpose not in sources[key]["reasons"]:
             sources[key]["reasons"].append(purpose)
@@ -118,6 +132,7 @@ def assemble_zip(con, p, draft):
         status="engineering_review",
         draftSha256=sha256(word).hexdigest(),
         basis=draft["basis"],
+        sharedDependencies=draft.get("sharedDependencies", []),
         fields=draft["fields"],
         missing=draft["missing"],
         linkEvidence=draft.get("linkEvidence", []),
@@ -136,11 +151,10 @@ def assemble_zip(con, p, draft):
 
         write("draft.docx", word)
         for n, (key, source) in enumerate(sources.items(), 1):
-            record = con.execute(
-                "SELECT data FROM files WHERE project=? AND doc=?", (p["id"], key)
-            ).fetchone()
+            doc = next(d for d in p["docs"] if d["id"] == key)
+            raw = shared_library.source_bytes(con, p, doc)
             require(
-                record and sha256(record[0]).hexdigest() == source["sha256"],
+                sha256(raw).hexdigest() == source["sha256"],
                 "Не удалось подтвердить целостность оригинала. Архив не выдан.",
                 409,
             )
@@ -158,7 +172,7 @@ def assemble_zip(con, p, draft):
             ):
                 ext = "bin"
             source["file"] = f"sources/{n:03d}.{ext}"
-            write(source["file"], record[0])
+            write(source["file"], raw)
         write("index.html", html_report(manifest))
         write(
             "manifest.json",

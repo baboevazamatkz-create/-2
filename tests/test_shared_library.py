@@ -151,7 +151,8 @@ class SharedLibrary(unittest.TestCase):
         )
         result = grant(self.c, self.b, rev["id"], "rules").raise_for_status().json()
         key = result["granted"]
-        self.assertTrue(result["sharedReadOnly"])
+        self.assertFalse(result["sharedReadOnly"])
+        self.assertTrue(result["sharedArtifacts"])
         self.assertFalse(result["project"]["docs"])
         self.assertEqual(self.c.get(self.b + "/docs/" + key + "/file").content, raw)
         self.assertEqual(
@@ -185,13 +186,7 @@ class SharedLibrary(unittest.TestCase):
             ).status_code,
             409,
         )
-        self.assertEqual(
-            self.c.post(
-                self.b + "/command",
-                json={"query": "Составь АОСР по имеющимся документам"},
-            ).status_code,
-            409,
-        )
+
         self.assertEqual(self.c.get(self.b + "/specification").status_code, 409)
         owner = identity(self.c.headers["Authorization"])
         with database() as con:

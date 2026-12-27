@@ -340,6 +340,7 @@ def readable(con, owner, p):
 def read_view(p, docs):
     q = deepcopy(p)
     q["docs"].extend(docs)
+    q["sharedContext"] = dependency_list(docs)
     return q
 
 
@@ -406,7 +407,7 @@ def listed_grants(con, owner, p):
 def reject_output(con, owner, p):
     require(
         not has_grants(con, owner, p["id"]),
-        "Общие источники пока подключаются только для поиска и чтения. Создание и выгрузка с их участием отключены.",
+        "Эта операция с подключёнными общими источниками пока не поддерживается.",
         409,
     )
 
@@ -452,3 +453,108 @@ def revoke_source_doc(con, owner, pid, doc):
         (owner, pid, doc),
     ).fetchall():
         revoke_revision(con, owner, r["id"])
+
+
+def dependency_list(docs):
+    return sorted(
+        [
+            {"grant": d["id"], "revision": d["libraryRevision"], "digest": d["digest"]}
+            for d in docs
+        ],
+        key=lambda x: x["grant"],
+    )
+
+
+def project_view(con, owner, p, *, strict=True):
+    docs = active(con, owner, p)
+    live = con.execute(
+        "SELECT count(*) FROM shared_grants WHERE owner=? AND project=? AND revoked IS NULL",
+        (owner, p["id"]),
+    ).fetchone()[0]
+    incomplete = len(docs) != live
+    if strict:
+        require(
+            not incomplete,
+            "Некоторые общие источники недоступны. Проверьте редакции или отключите привязки.",
+            409,
+        )
+    view = read_view(p, docs)
+    view["sharedIncomplete"] = incomplete
+    return view
+
+
+def save_view(p, view):
+    # Only server-generated order state survives, never shared document facts/bytes.
+    for key in ("drafts", "activeTask", "journey", "preferences"):
+        if key in view:
+            p[key] = view[key]
+        else:
+            p.pop(key, None)
+
+
+def source_bytes(con, p, source):
+    # Caller already passed browser project ownership; re-resolve shared grant live.
+    if source.get("shared"):
+        owner = con.execute(
+            "SELECT owner FROM projects WHERE id=?", (p["id"],)
+        ).fetchone()
+        require(owner, "Проект недоступен", 409)
+        _, r = resolve(con, owner["owner"], p, source["id"])
+        require(
+            r["id"] == source["revision"] and r["digest"] == source["digest"],
+            "Редакция общего источника изменена",
+            409,
+        )
+        return blob(con, owner["owner"], r)
+    raw = con.execute(
+        "SELECT data FROM files WHERE project=? AND doc=?", (p["id"], source["id"])
+    ).fetchone()
+    require(
+        raw and sha256(raw["data"]).hexdigest() == source["digest"],
+        "Оригинал недоступен или изменён",
+        409,
+    )
+    return raw["data"]
+
+
+def dependency_digest(deps):
+    return sha256(json.dumps(deps, sort_keys=True).encode()).hexdigest()
+
+
+def validate_dependencies(con, pid, task, basis, expected, item):
+    rows = [
+        dict(row)
+        for row in con.execute(
+            "SELECT grant_id AS grant,revision,digest FROM artifact_shared_dependencies WHERE project=? AND task=? AND basis=? ORDER BY grant_id",
+            (pid, task, basis),
+        )
+    ]
+    require(rows == expected, "Основания общего источника не совпали", 409)
+    if not expected:
+        require(
+            not item.get("sharedDependencies"),
+            "Отсутствуют сохранённые зависимости общего источника",
+            409,
+        )
+        return
+    require(
+        item.get("sharedDependencies") == dependency_digest(expected),
+        "Контрольная сумма оснований общего источника не совпала",
+        409,
+    )
+    owner = con.execute("SELECT owner FROM projects WHERE id=?", (pid,)).fetchone()
+    require(owner, "Проект недоступен", 409)
+    p = project(con, owner["owner"], pid)
+    for dep in expected:
+        try:
+            _, r = resolve(con, owner["owner"], p, dep["grant"])
+        except HTTPException as exc:
+            raise HTTPException(
+                409, "Общее основание отозвано. Создайте новое поручение."
+            ) from exc
+        require(
+            r["id"] == dep["revision"] and r["digest"] == dep["digest"],
+            "Общее основание изменено. Создайте новое поручение.",
+            409,
+        )
+        blob(con, owner["owner"], r)

@@ -92,6 +92,13 @@ with database() as db:
             FOREIGN KEY(owner,project) REFERENCES projects(owner,id),
             FOREIGN KEY(owner,revision) REFERENCES shared_revisions(owner,id));
         CREATE UNIQUE INDEX IF NOT EXISTS shared_active_grant ON shared_grants(project,revision) WHERE revoked IS NULL;
+        CREATE TABLE IF NOT EXISTS artifact_shared_dependencies(
+            project TEXT NOT NULL, task TEXT NOT NULL, basis TEXT NOT NULL,
+            grant_id TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL,
+            PRIMARY KEY(project,task,basis,grant_id),
+            FOREIGN KEY(project,task,basis) REFERENCES artifacts(project,task,basis) ON DELETE CASCADE,
+            FOREIGN KEY(grant_id) REFERENCES shared_grants(id),
+            FOREIGN KEY(revision) REFERENCES shared_revisions(id));
         CREATE TABLE IF NOT EXISTS connectors(
             project TEXT, id TEXT, label TEXT, protocol TEXT, url TEXT,
             model TEXT, sealed BLOB, PRIMARY KEY(project,id));

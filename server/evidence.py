@@ -68,6 +68,20 @@ def ref(d, loc):
         revision=d["revision"],
         scope=d["scope"],
         kind=d["kind"],
+        **(
+            {
+                k: d[k]
+                for k in (
+                    "shared",
+                    "libraryRevision",
+                    "sourceProject",
+                    "sourceDoc",
+                    "sourceRevision",
+                )
+            }
+            if d.get("shared")
+            else {}
+        ),
     )
 
 

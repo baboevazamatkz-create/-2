@@ -11,7 +11,7 @@ from docx import Document
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import forms
+from . import forms, shared_library
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -106,15 +106,8 @@ def render(con, p, draft):
         data = builtin(draft["body"])
     else:
         source = find(p["docs"], selected)
-        row = con.execute(
-            "SELECT data FROM files WHERE project=? AND doc=?", (p["id"], selected)
-        ).fetchone()
-        require(
-            row and sha256(row[0]).hexdigest() == source["digest"],
-            "Оригинал бланка недоступен или изменён",
-            409,
-        )
-        slots = source.get("slots") or forms.inspect_word(row[0], ALIASES)[1]
+        raw = shared_library.source_bytes(con, p, source)
+        slots = source.get("slots") or forms.inspect_word(raw, ALIASES)[1]
         values = dict(draft["fields"])
         if any(s["key"] == "Текст письма" for s in slots):
             paragraph = LETTER_BODIES[draft["type"]]
@@ -122,16 +115,16 @@ def render(con, p, draft):
         if draft["type"] == "offer":
             values["Текст предложения"] = {"value": fill(OFFER, values)}
         if draft["type"] == "offer" and not slots:
-            with zipfile.ZipFile(io.BytesIO(row[0])) as src:
+            with zipfile.ZipFile(io.BytesIO(raw)) as src:
                 forms.verify_passive(src)
-            doc = Document(io.BytesIO(row[0]))
+            doc = Document(io.BytesIO(raw))
             for line in fill(OFFER, values).splitlines():
                 doc.add_paragraph(line)
             result = io.BytesIO()
             doc.save(result)
             data = result.getvalue()
         else:
-            data = forms.render(row[0], values, slots)
+            data = forms.render(raw, values, slots)
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             if not any(n.startswith("word/header") for n in z.namelist()):
                 copy = Document(io.BytesIO(data))
@@ -166,6 +159,9 @@ def read(con, pid, draft):
         "Файл недоступен или повреждён. Повторите сборку.",
         409,
     )
+    shared_library.validate_dependencies(
+        con, pid, draft["id"], draft["basis"], draft.get("sharedDependencies", []), item
+    )
     return row[1]
 
 
@@ -178,6 +174,11 @@ def ensure(con, p, order, *, retry=False):
         order.pop("artifact", None)
         event(order, "Проверка", " · ".join(draft["warnings"][:1]))
         return draft
+    context = p.get("sharedContext", [])
+    if context != order.get("sharedDependencies", []):
+        # Conservative: pin the complete linked context, including candidate evidence.
+        order["sharedDependencies"] = context
+        draft = assemble(p, order)
     if draft["artifact"] and not retry:
         try:
             read(con, p["id"], draft)
@@ -208,6 +209,22 @@ def ensure(con, p, order, *, retry=False):
                 (p["id"], order["id"], draft["basis"], digest, data),
             )
             item = dict(sha256=digest, basis=draft["basis"], size=len(data), time=now())
+            if context:
+                con.executemany(
+                    "INSERT INTO artifact_shared_dependencies(project,task,basis,grant_id,revision,digest) VALUES (?,?,?,?,?,?)",
+                    [
+                        (
+                            p["id"],
+                            order["id"],
+                            draft["basis"],
+                            x["grant"],
+                            x["revision"],
+                            x["digest"],
+                        )
+                        for x in context
+                    ],
+                )
+                item["sharedDependencies"] = shared_library.dependency_digest(context)
             read(con, p["id"], {**draft, "artifact": item})
         except Exception as exc:
             con.execute("ROLLBACK TO materialize")

@@ -27,6 +27,8 @@ def fingerprint(p):
         p.get("preferences", {}),
         [(b["id"], b["name"], b["type"], b["kind"]) for b in p["blocks"]],
         p["links"],
+        p.get("sharedIncomplete", False),
+        p.get("sharedContext", []),
         [
             (
                 d["id"],

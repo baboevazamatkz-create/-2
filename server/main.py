@@ -20,7 +20,6 @@ from . import (
     decisions,
     dossier,
     knowledge,
-    matching,
     organizations,
     preview,
     projections,
@@ -156,6 +155,7 @@ def snapshot(con, owner, p=None):
     ]
     # Keep the original document text on the server except during review.
     ready = rag.indexed(con, p)
+    view = shared_library.project_view(con, owner, p, strict=False)
     compact = {
         **p,
         "vectors": ready,
@@ -177,7 +177,7 @@ def snapshot(con, owner, p=None):
             }
             for d in p["docs"]
         ],
-        "drafts": projections.views(con, p),
+        "drafts": projections.views(con, view),
         "spec": tasks.specification(p),
     }
     return dict(
@@ -185,7 +185,8 @@ def snapshot(con, owner, p=None):
         projects=projects,
         organizationBindings=organizations.bindings(con, owner, p["id"]),
         sharedSources=shared_library.listed_grants(con, owner, p),
-        sharedReadOnly=shared_library.has_grants(con, owner, p["id"]),
+        sharedReadOnly=view["sharedIncomplete"],
+        sharedArtifacts=bool(view["sharedContext"]) and not view["sharedIncomplete"],
         role=next((b["kind"] for b in p["blocks"] if b["id"] == p.get("own")), role),
         roles=graph.ROLES,
         keys=list(KEYS),
@@ -573,8 +574,10 @@ def decide(pid: str, key: str, data: Review, owner: Owner, background: Backgroun
                 graph.from_document(p, approved)
         # Refresh the active draft eagerly. Inactive drafts are rechecked when resumed.
         active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
-        if active and not shared_library.has_grants(con, owner, pid):
-            artifacts.ensure(con, p, active)
+        if active:
+            view = shared_library.project_view(con, owner, p, strict=False)
+            artifacts.ensure(con, view, find(view["drafts"], active["id"]))
+            shared_library.save_view(p, view)
     background.add_task(rag.sync, owner, pid)
     return snapshot_for(owner, p)
 
@@ -612,21 +615,14 @@ def command(pid: str, data: workflow.Command, owner: Owner):
         )
     intent, method = workflow.interpret(data.query, data.proposal)
     with edit(owner, pid) as (con, p):
-        if shared_library.has_grants(con, owner, pid):
-            require(
-                intent == "search" and not matching.creation(data.query),
-                "Общие источники пока работают только в режиме поиска. Создание и выгрузка отключены.",
-                409,
-            )
-            docs = shared_library.readable(con, owner, p)
-            view = shared_library.read_view(p, docs)
-            result = workflow.execute(
-                con, view, data, intent, "Локально · общие базы (только чтение)"
-            )
-            require(result.kind in ("answer", "clarify"), "Доступен только поиск", 409)
-            shared_library.annotate(result.sources, docs)
-        else:
-            result = workflow.execute(con, p, data, intent, method)
+        if intent == "spec":
+            shared_library.reject_output(con, owner, p)
+        view = shared_library.project_view(con, owner, p)
+        result = workflow.execute(con, view, data, intent, method)
+        shared_library.annotate(
+            result.sources, [d for d in view["docs"] if d.get("shared")]
+        )
+        shared_library.save_view(p, view)
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 
@@ -635,37 +631,39 @@ def order(
     pid: str, data: tasks.Order, owner: Owner, key: str = "", version: int | None = None
 ):
     with edit(owner, pid) as (con, p):
-        shared_library.reject_output(con, owner, p)
+        view = shared_library.project_view(con, owner, p)
         require(
             version is None or version == p["version"],
             "Поручение изменилось. Откройте его заново.",
             409,
         )
-        saved = tasks.save_order(p, data, key)
-        artifacts.ensure(con, p, saved)
+        saved = tasks.save_order(view, data, key)
+        artifacts.ensure(con, view, saved)
+        shared_library.save_view(p, view)
     return snapshot_for(owner, p)
 
 
 @app.post(BASE + "/orders/{key}/preference")
 def remember(pid: str, key: str, action: decisions.Preference, owner: Owner):
     with edit(owner, pid) as (con, p):
-        shared_library.reject_output(con, owner, p)
+        view = shared_library.project_view(con, owner, p)
         require(
             p["version"] == action.version,
             "Поручение изменилось. Откройте его заново.",
             409,
         )
-        saved = find(p["drafts"], key)
-        draft = tasks.assemble(p, saved)
+        saved = find(view["drafts"], key)
+        draft = tasks.assemble(view, saved)
         if action.enabled:
             artifacts.read(con, pid, draft)
-        decisions.learn(p, draft, action)
+        decisions.learn(view, draft, action)
         label = "бланк" if action.target == "template" else "основание подписи"
         artifacts.event(
             saved,
             "Выбор для объекта",
             ("Запомнить · " if action.enabled else "Не применять повторно · ") + label,
         )
+        shared_library.save_view(p, view)
     return snapshot_for(owner, p)
 
 
@@ -682,8 +680,8 @@ def delete_order(pid: str, key: str, owner: Owner):
 @app.get(BASE + "/orders/{key}/word")
 def word(pid: str, key: str, owner: Owner):
     with database() as con:
-        p = project(con, owner, pid)
-        shared_library.reject_output(con, owner, p)
+        con.execute("BEGIN")
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
         return download(artifacts.read(con, pid, draft))
 
@@ -692,8 +690,7 @@ def word(pid: str, key: str, owner: Owner):
 def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
     with database() as con:
         con.execute("BEGIN")
-        p = project(con, owner, pid)
-        shared_library.reject_output(con, owner, p)
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
         data = artifacts.read(con, pid, draft)
         require(
@@ -705,14 +702,15 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
         result = preview.page(pid, sha, data, number)
     with database() as con:
         # A source could have been revoked during conversion.
-        p = project(con, owner, pid)
-        shared_library.reject_output(con, owner, p)
+        con.execute("BEGIN")
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         live = tasks.assemble(p, find(p["drafts"], key))
         require(
             live["artifact"].get("sha256") == sha,
             "Документ изменился во время проверки.",
             409,
         )
+        artifacts.read(con, pid, live)
     return result
 
 
@@ -720,10 +718,16 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
 def package(pid: str, key: str, owner: Owner):
     with workers, database() as con:
         con.execute("BEGIN")
-        p = project(con, owner, pid)
-        shared_library.reject_output(con, owner, p)
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
         content = dossier.assemble_zip(con, p, draft)
+    # ZIP assembly may outlive the authorization snapshot. Recheck before issue.
+    with database() as con:
+        con.execute("BEGIN")
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
+        live = tasks.assemble(p, find(p["drafts"], key))
+        require(live["basis"] == draft["basis"], "Основания комплекта изменились.", 409)
+        artifacts.read(con, pid, live)
     return Response(
         content,
         media_type="application/zip",
