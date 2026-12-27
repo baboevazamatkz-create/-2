@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from test_shared_library import grant, project, promote, session, snapshot, upload
 
+from synthetic_model_diagnostics import synthetic_model_diagnostics
+
 from server import local_intent
 
 # Storage is imported by the synthetic test helpers. No production data.
@@ -171,6 +173,7 @@ class IntentHTTP(unittest.TestCase):
     @unittest.skipUnless(
         local_intent.available(), "Опциональная локальная Qwen3-4B не установлена"
     )
+    @synthetic_model_diagnostics
     def test_actual_qwen_semantic_gap_over_shared_knowledge(self):
         self.toggle(True).raise_for_status()
         response = self.ask().raise_for_status().json()["result"]

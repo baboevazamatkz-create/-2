@@ -92,12 +92,26 @@ def main():
         resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
         with contextlib.redirect_stdout(sys.stderr):
             offline()
+    system_prompt = {
+        "fields": SYSTEM,
+        "forms": FORM_SYSTEM,
+        "excerpts": EXCERPT_SYSTEM,
+        "correspondence": CORRESPONDENCE_SYSTEM,
+    }[sys.argv[5]]
+    # Windows narrow char** argv may encode Russian using an ANSI codepage.
+    # The verified b13368 runner supports --system-prompt-file (-sysf).
+    if windows:
+        system_file = Path(prompt).parent / "system.txt"
+        system_file.write_bytes(system_prompt.encode("utf-8"))
+        system_args = ["-sysf", system_file.name]
+    else:
+        system_args = ["-sys", system_prompt]
     args = [
         binary,
         "-m",
         model,
         "-jf",
-        schema,
+        Path(schema).name if windows else schema,
         "--offline",
         "--conversation",
         "--single-turn",
@@ -120,15 +134,9 @@ def main():
         "0",
         "--seed",
         "42",
-        "-sys",
-        {
-            "fields": SYSTEM,
-            "forms": FORM_SYSTEM,
-            "excerpts": EXCERPT_SYSTEM,
-            "correspondence": CORRESPONDENCE_SYSTEM,
-        }[sys.argv[5]],
+        *system_args,
         "-f",
-        prompt,
+        Path(prompt).name if windows else prompt,
     ]
     os.chdir(str(Path(prompt).parent))
     os.umask(0o077)

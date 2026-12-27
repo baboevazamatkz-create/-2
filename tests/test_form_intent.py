@@ -8,6 +8,8 @@ from unittest.mock import patch
 import test_form_profile as fp
 from test_shared_library import grant, project, promote, session, snapshot, upload
 
+from synthetic_model_diagnostics import synthetic_model_diagnostics
+
 from server import local_intent
 
 
@@ -226,6 +228,7 @@ class FormIntent(unittest.TestCase):
     @unittest.skipUnless(
         local_intent.available(), "Опциональная Qwen3-4B не установлена"
     )
+    @synthetic_model_diagnostics
     def test_actual_qwen_model_selects_form_and_confirmed_word(self):
         self.c.post(
             self.p + "/local-planner",

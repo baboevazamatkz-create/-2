@@ -11,6 +11,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+# The pinned native C++ model opens paths through narrow Windows argv.
+# Fail before downloading if this installation path cannot be represented reliably.
+if ($project -match '[^\x20-\x7E]') {
+    throw 'Extract BIS into an ASCII-only folder, e.g. C:\BIS2-test or D:\BIS2-test, then retry.'
+}
 $tools = Join-Path $project '.data\windows-tools'
 $downloads = Join-Path $tools 'downloads'
 $python = Join-Path $project '.venv-win\Scripts\python.exe'

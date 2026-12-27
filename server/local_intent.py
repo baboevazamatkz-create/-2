@@ -292,8 +292,8 @@ def complete(prompt_text, schema_value, mode="fields"):
                 path / "schema.json",
                 path / "result.txt",
             )
-            prompt.write_text(prompt_text, "utf-8")
-            schema.write_text(json.dumps(schema_value, ensure_ascii=False), "utf-8")
+            prompt.write_bytes(prompt_text.encode("utf-8"))
+            schema.write_bytes(json.dumps(schema_value, ensure_ascii=False).encode("utf-8"))
             # Only known variables reach the worker, no provider tokens or user data in argv.
             env = {
                 "PATH": "/usr/bin:/bin",

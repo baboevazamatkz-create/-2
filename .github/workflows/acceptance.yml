@@ -139,8 +139,17 @@ jobs:
         if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' }}
         shell: pwsh
         run: python -m unittest discover -v -s tests -p test_windows_model_diagnostic.py
-      - name: Independent API acceptance and complete native backend regression
+      - name: Four real Qwen API holdouts (synthetic only)
+        id: model_api_windows
         if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' && steps.diagnostic_windows.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          python -m unittest discover -v -s tests -p 'test_*intent.py' -k actual
+          $intentExit = $LASTEXITCODE
+          python -m unittest discover -v -s tests -p 'test_correspondence_suggestion.py' -k actual
+          if ($intentExit -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Native Qwen API acceptance failed' }
+      - name: Independent API acceptance and complete native backend regression
+        if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' && steps.model_api_windows.outcome == 'success' }}
         shell: pwsh
         run: python -m unittest discover -v -s tests
       - name: Real Chromium browser acceptance on Windows
