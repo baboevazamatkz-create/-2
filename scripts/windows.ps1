@@ -109,7 +109,7 @@ try {
     Invoke-BisCommand (Join-Path $ocrDir 'tesseract.exe') @('--version')
 
     if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
-        Invoke-BisCommand $uv @('venv','--python','3.12.12','--managed-python','.venv-win')
+        Invoke-BisCommand $uv @('venv','--python','3.12.12','.venv-win')
     }
     Invoke-BisCommand $python @('-c','import sys; assert sys.version_info[:3] == (3,12,12)')
     $lock = Join-Path $project 'requirements-acceptance.lock'
