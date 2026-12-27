@@ -29,6 +29,7 @@ from . import (
     collaboration_sources,
     decisions,
     dossier,
+    form_intent,
     form_profiles,
     knowledge,
     local_intent,
@@ -807,24 +808,33 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             "Проект изменился. Обновите страницу.",
             409,
         )
-        use_model = (
+        enabled = (
             p.get("localPlanner", False)
             and data.automatic
             and not data.proposal
             and not data.task
-            and intent == "search"
-            and semantic_lookup.wants_model(query)
+            and not data.formChoice
             and local_intent.available()
         )
-        basis_version = p["version"]
-        before_context = (
-            shared_library.project_view(con, owner, p)["sharedContext"]
-            if use_model
-            else []
+        initial_view = shared_library.project_view(con, owner, p) if enabled else None
+        form_candidates = (
+            form_intent.wants(initial_view, query, intent) if enabled else []
         )
-    # Local inference receives the query alone. No transaction or document
-    # content remains in scope while the CPU model runs.
-    proposal = local_intent.propose(query) if use_model else []
+        use_model = bool(
+            enabled
+            and (
+                form_candidates
+                or (intent == "search" and semantic_lookup.wants_model(query))
+            )
+        )
+        basis_version = p["version"]
+        before_context = initial_view["sharedContext"] if use_model else []
+    # The model receives only query and bounded form-title metadata; never facts,
+    # storage records, document bodies, credentials or a database transaction.
+    form_suggestion = (
+        form_intent.propose(query, form_candidates) if form_candidates else None
+    )
+    proposal = local_intent.propose(query) if use_model and not form_candidates else []
     with edit(owner, pid) as (con, p):
         if use_model:
             require(
@@ -849,9 +859,46 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 "Общие основания изменились. Повторите поручение.",
                 409,
             )
-        result = workflow.execute(
-            con, view, data, intent, method, principal=owner, model_proposal=proposal
-        )
+        confirmed_form = ""
+        if data.formChoice:
+            require(
+                not data.task and not data.proposal and intent != "restricted",
+                "Подтверждение формы применяется только к новому черновику",
+                409,
+            )
+            confirmed_form = form_intent.confirmed(view, query, data.formChoice)
+        if form_candidates:
+            require(
+                form_intent.wants(view, query, intent) == form_candidates,
+                "Список подтверждённых форм изменился. Повторите поручение.",
+                409,
+            )
+            result = workflow.Result(
+                kind="clarify",
+                intent="custom",
+                method=form_intent.METHOD
+                if form_suggestion
+                else "Локальный выбор формы · требуется уточнение",
+                answer=(
+                    "Предлагаю форму «"
+                    + form_suggestion.title
+                    + "». Проверьте изменённое поручение и подтвердите создание черновика."
+                    if form_suggestion
+                    else "Не удалось однозначно выбрать форму. Укажите точный заголовок подтверждённого бланка."
+                ),
+                formSuggestion=form_suggestion,
+            )
+        else:
+            result = workflow.execute(
+                con,
+                view,
+                data,
+                intent,
+                method,
+                principal=owner,
+                model_proposal=proposal,
+                confirmed_form=confirmed_form,
+            )
         shared_library.annotate(
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )

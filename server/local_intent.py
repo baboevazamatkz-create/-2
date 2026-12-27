@@ -242,16 +242,17 @@ def validate(query, raw):
     return sorted(result, key=lambda item: item[1])
 
 
-def propose(query):
-    if not isinstance(query, str) or not query.strip() or len(query) > 600:
-        return []
+def complete(prompt_text, schema_value, mode="fields"):
+    """One verified, resource-limited worker; callers validate output separately."""
+    if mode not in {"fields", "forms"} or len(prompt_text) > 3000:
+        return ""
     config = paths()
     if not config or not WORKERS.acquire(blocking=False):
-        return []
+        return ""
     try:
         binary, model = config
         if not verify_runtime(binary, model):
-            return []
+            return ""
         with tempfile.TemporaryDirectory(prefix="bis-local-intent-") as folder:
             path = Path(folder)
             prompt, schema, output = (
@@ -259,8 +260,8 @@ def propose(query):
                 path / "schema.json",
                 path / "result.txt",
             )
-            prompt.write_text(query, "utf-8")
-            schema.write_text(json.dumps(SCHEMA, ensure_ascii=False), "utf-8")
+            prompt.write_text(prompt_text, "utf-8")
+            schema.write_text(json.dumps(schema_value, ensure_ascii=False), "utf-8")
             # Only known variables reach the worker, no provider tokens or user data in argv.
             env = {
                 "PATH": "/usr/bin:/bin",
@@ -279,6 +280,7 @@ def propose(query):
                         str(model),
                         str(prompt),
                         str(schema),
+                        mode,
                     ],
                     cwd=ROOT,
                     env=env,
@@ -296,11 +298,17 @@ def propose(query):
                     except ProcessLookupError:
                         pass
                     process.wait()
-                    return []
+                    return ""
             if returncode != 0 or output.stat().st_size > 16384:
-                return []
-            return validate(query, output.read_text("utf-8"))
+                return ""
+            return output.read_text("utf-8")
     except (OSError, ValueError, tarfile.TarError, subprocess.TimeoutExpired):
-        return []
+        return ""
     finally:
         WORKERS.release()
+
+
+def propose(query):
+    if not isinstance(query, str) or not query.strip() or len(query) > 600:
+        return []
+    return validate(query, complete(query, SCHEMA))

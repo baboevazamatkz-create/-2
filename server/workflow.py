@@ -12,6 +12,7 @@ from pydantic import Field
 from . import (
     artifacts,
     decisions,
+    form_intent,
     knowledge,
     matching,
     quantities,
@@ -29,6 +30,7 @@ class Command(Model):
     task: Key | None = None
     version: int | None = None
     proposal: str | None = Field(default=None, max_length=32)
+    formChoice: form_intent.Choice | None = None
 
 
 class Result(Model):
@@ -39,6 +41,7 @@ class Result(Model):
     sources: list[dict] = Field(default_factory=list)
     focus: dict[str, str] | None = None
     method: str = "локально"
+    formSuggestion: form_intent.Suggestion | None = None
 
 
 @dataclass(frozen=True)
@@ -455,7 +458,9 @@ def question(graph, intent, active):
     )
 
 
-def execute(con, p, cmd, intent, method, *, principal=None, model_proposal=()):
+def execute(
+    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form=""
+):
     tic = monotonic()
     q = cmd.query.strip()
     require(q, "Введите поручение")
@@ -470,7 +475,9 @@ def execute(con, p, cmd, intent, method, *, principal=None, model_proposal=()):
     require(not cmd.task or active, "Неизвестное поручение", 404)
     if cmd.task:
         p["activeTask"] = cmd.task
-    if intent != "restricted" and matching.creation(q):
+    if confirmed_form:
+        intent, method = "custom", "Явно подтверждённая форма и карта полей"
+    elif intent != "restricted" and matching.creation(q):
         if any(
             d["kind"] == "custom_form" and matching.title_score(d, q)
             for d in Evidence(p, q).docs
@@ -484,7 +491,12 @@ def execute(con, p, cmd, intent, method, *, principal=None, model_proposal=()):
             )
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:
-        if not active or active["type"] != intent or norm(active["query"]) != norm(q):
+        if (
+            not active
+            or active["type"] != intent
+            or norm(active["query"]) != norm(q)
+            or (confirmed_form and active.get("template") != confirmed_form)
+        ):
             partial = bool(
                 re.search(
                     "по имеющимся|из того|с пропусками|неполны|остальное.*допиш",
@@ -498,7 +510,9 @@ def execute(con, p, cmd, intent, method, *, principal=None, model_proposal=()):
                     "только полн|без пропуск|неполный не|сначала покажи", norm(q)
                 )
             )
-            active = save_order(p, Order(type=intent, query=q, partial=partial))
+            active = save_order(
+                p, Order(type=intent, query=q, partial=partial, template=confirmed_form)
+            )
             artifacts.event(
                 active,
                 "План",

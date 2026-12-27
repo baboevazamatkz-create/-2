@@ -200,9 +200,9 @@ function App({ initial }: { initial: State }) {
       tell((err as Error).message)
     }
   }
-  const command = async (query: string, task?: string, proposal?: string) => {
+  const command: Context['command'] = async (query, task, proposal, formChoice) => {
     if (busy || !query.trim()) return
-    const next = await save('/command', { query, task, proposal, automatic: true, version: p.version })
+    const next = await save('/command', { query, task, proposal, formChoice, automatic: true, version: p.version })
     const result = next?.result
     if (!next || !result) return
     const draft = next.project.drafts.find((d) => d.id === result.draft)

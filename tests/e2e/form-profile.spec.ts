@@ -56,10 +56,16 @@ d.save(sys.stdout.buffer)
     await editor.getByLabel('Назначение формы').selectOption('planned')
     await editor.getByLabel('Вид записи-основания').selectOption('estimate')
     await editor.getByLabel('Поле идентификации сущности').selectOption('Работы')
+    await editor.getByLabel('Назначение поля «Работы»').selectOption('manual')
+    await editor.getByRole('button', { name: 'Предложить назначения по записи-основанию' }).click()
+    await expect(editor.getByLabel('Назначение поля «Работы»')).toHaveValue('manual')
+    await editor.getByLabel('Назначение поля «Работы»').selectOption('')
+    await editor.getByRole('button', { name: 'Предложить назначения по записи-основанию' }).click()
     for (const key of ['Работы', 'Объём', 'Единица']) {
-      await editor.getByLabel('Назначение поля «' + key + '»').selectOption('planned')
-      await editor.getByLabel('Вид источника поля «' + key + '»').selectOption('estimate')
+      await expect(editor.getByLabel('Назначение поля «' + key + '»')).toHaveValue('planned')
+      await expect(editor.getByLabel('Вид источника поля «' + key + '»')).toHaveValue('estimate')
     }
+    await expect(editor.getByLabel('Назначение поля «Номер зоны»')).toHaveValue('manual')
     await expect(editor.getByText('Смысловые поля · 4 из 4')).toBeVisible()
     await expect(confirm).toBeDisabled()
     await ack.check()
@@ -120,4 +126,43 @@ print("\\n".join(p.text for p in d.paragraphs))
   expect(text).toContain('Монтаж короба К-' + marker)
   expect(text).toContain('37')
   expect(text).toContain('⟦Номер зоны⟧')
+
+  // CI does not download Qwen. Script ONLY its proposed choice, then check the
+  // real browser confirmation and actual server's revision-bound Word response.
+  await page.getByRole('button', { name: 'Закрыть' }).last().click()
+  const current = await page.evaluate(async (filename) => {
+    const token = localStorage.getItem('stroysvod.acceptance.v1') ||
+      localStorage.getItem('stroysvod.bis2.lab') ||
+      localStorage.getItem('stroysvod.session')
+    const headers = { Authorization: 'Bearer ' + token }
+    const state = await (await fetch('/api/workspace', { headers })).json()
+    const doc = state.project.docs.find((d: {name:string}) => d.name === filename)
+    const detail = await (await fetch('/api/p/' + state.project.id + '/docs/' + doc.id, { headers })).json()
+    return { state, detail }
+  }, name)
+  const paraphrase = 'Подготовь карточку будущей операции для монтажа короба К-' + marker
+  const chosenQuery = 'Создай Лист планирования для монтажа короба К-' + marker + ' с пропусками'
+  const suggestion = {
+    id: current.detail.id, revision: current.detail.revision, digest: current.detail.digest,
+    title: 'Лист планирования', query: chosenQuery,
+  }
+  await page.route('**/api/p/*/command', async (route) => {
+    if (route.request().postDataJSON()?.query !== paraphrase) return route.continue()
+    await route.fulfill({ json: {
+      ...current.state,
+      result: {kind: 'clarify', intent: 'custom', method: 'Подстановочная проверка UI',
+        answer: 'Предложение формы требует подтверждения', sources: [], formSuggestion: suggestion},
+    }})
+  })
+  await input.fill(paraphrase)
+  await input.press('Enter')
+  await expect(page.getByText('Поручение после уточнения: ' + chosenQuery, { exact: true })).toBeVisible()
+  const confirmed = page.waitForRequest((req) =>
+    req.url().endsWith('/command') && req.postDataJSON()?.formChoice?.id === suggestion.id)
+  await page.getByRole('button', { name: 'Подтвердить форму и подготовить черновик' }).click()
+  expect((await confirmed).postDataJSON().formChoice).toEqual({
+    id: suggestion.id, revision: suggestion.revision, digest: suggestion.digest,
+  })
+  await expect(page.locator('.paper')).toContainText('37')
+  await expect(page.locator('.paper')).toContainText('⟦Номер зоны⟧')
 })

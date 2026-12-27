@@ -220,6 +220,22 @@ export function FormProfileEditor({ id }: { id: string }) {
     )
   }
 
+  function proposeFromAnchor() {
+    if (!purpose || !anchorRole || !anchorKind || !anchorKey) return
+    setAck(false)
+    setChoices((old) => {
+      const next = { ...old }
+      for (const [key, slots] of entries) {
+        if (next[key]?.role) continue // Never overwrite a deliberate choice.
+        if (!allowedRoles(slots, purpose).includes(anchorRole)) continue
+        if (!allowedKinds(key, anchorRole).includes(anchorKind)) continue
+        if (key === 'Объём' && !groups['Единица']) continue
+        next[key] = { role: anchorRole, kind: anchorKind }
+      }
+      return next
+    })
+  }
+
   return (
     <Modal title="Профиль формы">
       <form
@@ -393,6 +409,18 @@ export function FormProfileEditor({ id }: { id: string }) {
                   <h3>
                     Смысловые поля · {assigned} из {entries.length}
                   </h3>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={disabled || !purpose || !anchorRole || !anchorKind || !anchorKey}
+                    onClick={proposeFromAnchor}
+                  >
+                    Предложить назначения по записи-основанию
+                  </button>
+                  <small>
+                    Заполняет только свободные совместимые назначения, не меняет ваш выбор и не подтверждает профиль.
+                    Поля с другими источниками нужно назначить отдельно.
+                  </small>
                   {entries.map(([key, slots]) => {
                     const choice = choices[key] || { role: '', kind: '' }
                     const choicesForKey = allowedRoles(slots, purpose)

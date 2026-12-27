@@ -50,6 +50,7 @@ export function FollowUp({ id }: { id?: string }) {
 export function Answer({ query, result }: { query: string; result: Outcome }) {
   const { p, open, command, busy, state } = useApp()
   const suggestion = result.intent.startsWith('suggest_') ? result.intent.slice(8) : ''
+  const form = result.formSuggestion
   const sources = result.sources.filter(
     (s, i, list) => list.findIndex((v) => v.doc === s.doc && v.ref === s.ref) === i,
   )
@@ -69,6 +70,15 @@ export function Answer({ query, result }: { query: string; result: Outcome }) {
           >
             Подготовить черновик
           </button>
+        )}
+        {form && (
+          <div className="stack">
+            <p>Поручение после уточнения: {form.query}</p>
+            <button className="btn primary" disabled={busy || sharedOutputBlocked(state)}
+              onClick={() => command(form.query, undefined, undefined, { id: form.id, revision: form.revision, digest: form.digest })}>
+              Подтвердить форму и подготовить черновик
+            </button>
+          </div>
         )}
         {sources.length > 0 && (
           <>

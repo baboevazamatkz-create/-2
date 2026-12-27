@@ -175,7 +175,9 @@ export type Project = {
   journey?: { query: string; intent: string; time: string; task?: string; method: string; ms: number }[]
   spec: (Item & { sources: (Source & { qty: string })[] })[]
 }
+export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
+  formSuggestion?: (FormChoice & { title: string; query: string }) | null
   kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'package' | 'clarify'
   intent: string
   draft?: string
@@ -300,7 +302,7 @@ export type Context = {
   busy: boolean
   save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<void>
-  command: (query: string, task?: string, proposal?: string) => Promise<void>
+  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice) => Promise<void>
   connected: (v: boolean) => void
 }
 export const AppContext = createContext<Context>(null!)

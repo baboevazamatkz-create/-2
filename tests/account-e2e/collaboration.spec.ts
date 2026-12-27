@@ -176,6 +176,7 @@ test("Только выбранные строки: два аккаунта, о�
     await o
       .getByRole("button", { name: "Подтвердить отзыв источника" })
       .click();
+    await expect(o.getByText("Доступ к источнику отозван.")).toBeVisible();
     await m.getByRole("button", { name: "Прочитать открытые строки" }).click();
     await expect(m.getByRole("alert")).toContainText("Источник недоступен");
     await expect(m.getByText("OPEN-ALPHA", { exact: true })).toHaveCount(0);
@@ -208,6 +209,7 @@ test("Только выбранные строки: два аккаунта, о�
     await o
       .getByRole("button", { name: "Подтвердить отзыв участника" })
       .click();
+    await expect(o.getByText("Доступ участника отозван.")).toBeVisible();
     await m
       .getByRole("button", { name: "Обновить приглашения и доступы" })
       .click();
