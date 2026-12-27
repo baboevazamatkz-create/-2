@@ -20,6 +20,7 @@ from . import (
     decisions,
     dossier,
     knowledge,
+    organizations,
     preview,
     projections,
     rag,
@@ -180,6 +181,7 @@ def snapshot(con, owner, p=None):
     return dict(
         project=compact,
         projects=projects,
+        organizationBindings=organizations.bindings(con, owner, p["id"]),
         role=next((b["kind"] for b in p["blocks"] if b["id"] == p.get("own")), role),
         roles=graph.ROLES,
         keys=list(KEYS),
@@ -277,7 +279,54 @@ def set_role(role: str, owner: Owner):
         return snapshot(con, owner)
 
 
+@app.get("/api/organizations")
+def organization_list(owner: Owner):
+    with database() as con:
+        return organizations.listed(con, owner)
+
+
+@app.post("/api/organizations")
+def organization_create(data: organizations.Create, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return organizations.create(con, owner, data)
+
+
+@app.get("/api/organizations/{key}")
+def organization_get(key: str, owner: Owner):
+    with database() as con:
+        return organizations.get(con, owner, key)
+
+
+@app.patch("/api/organizations/{key}")
+def organization_rename(key: str, data: organizations.Rename, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return organizations.rename(con, owner, key, data)
+
+
 BASE = "/api/p/{pid}"
+
+
+@app.get(BASE + "/organization-bindings")
+def organization_bindings(pid: str, owner: Owner):
+    with database() as con:
+        project(con, owner, pid)
+        return organizations.bindings(con, owner, pid)
+
+
+@app.post(BASE + "/organization-bindings/{key}")
+def organization_bind(pid: str, key: str, data: organizations.Binding, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        organizations.bind(con, owner, p, key, data)
+    return snapshot_for(owner, p)
+
+
+@app.delete(BASE + "/organization-bindings/{key}")
+def organization_unbind(pid: str, key: str, version: int, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        organizations.unbind(con, owner, p, key, version)
+    return snapshot_for(owner, p)
 
 
 @app.post(BASE + "/activate")
@@ -290,7 +339,8 @@ def activate(pid: str, owner: Owner):
 
 @app.post(BASE + "/blocks")
 def block(pid: str, b: graph.Block, owner: Owner):
-    with edit(owner, pid) as (_, p):
+    with edit(owner, pid) as (con, p):
+        organizations.before_card_update(con, owner, p, b)
         graph.save_block(p, b)
     return snapshot_for(owner, p)
 
@@ -302,7 +352,8 @@ def snapshot_for(owner, p):
 
 @app.delete(BASE + "/blocks/{key}")
 def remove(pid: str, key: str, owner: Owner):
-    with edit(owner, pid) as (_, p):
+    with edit(owner, pid) as (con, p):
+        organizations.before_card_remove(con, owner, p, key)
         graph.remove_block(p, key)
     return snapshot_for(owner, p)
 

@@ -121,6 +121,9 @@ export function Bases() {
             Открыть учебный проект «Терминал»
           </button>
         )}
+        <button className="btn" onClick={() => open({ type: 'organization-registry' })}>
+          <Building2 size={17} /> Реестр организаций · {state.organizationBindings?.length || 0} привязок
+        </button>
         {bases.map(({ key, icon: Icon, name, help }) => {
           const docs = p.docs.filter((d) => d.scope === key)
           const review = docs.filter((d) => d.status === 'review').length

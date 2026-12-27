@@ -30,6 +30,7 @@ def database():
     DB.parent.mkdir(exist_ok=True)
     con = sqlite3.connect(DB, timeout=15)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
     try:
         with con:
             yield con
@@ -52,6 +53,17 @@ with database() as db:
         CREATE TABLE IF NOT EXISTS owners(id TEXT PRIMARY KEY,role TEXT,active TEXT);
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,owner TEXT,name TEXT,state TEXT);
         CREATE INDEX IF NOT EXISTS project_owners ON projects(owner);
+        CREATE UNIQUE INDEX IF NOT EXISTS project_owner_identity ON projects(owner,id);
+        CREATE TABLE IF NOT EXISTS organizations(
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK(version>=1), created TEXT NOT NULL,
+            UNIQUE(owner,id), FOREIGN KEY(owner) REFERENCES owners(id));
+        CREATE TABLE IF NOT EXISTS project_organization_bindings(
+            project TEXT NOT NULL, block TEXT NOT NULL, owner TEXT NOT NULL,
+            organization TEXT NOT NULL, role TEXT NOT NULL,
+            PRIMARY KEY(project,block),
+            FOREIGN KEY(owner,project) REFERENCES projects(owner,id),
+            FOREIGN KEY(owner,organization) REFERENCES organizations(owner,id));
         CREATE TABLE IF NOT EXISTS files(project TEXT,doc TEXT,data BLOB, PRIMARY KEY(project,doc));
         CREATE TABLE IF NOT EXISTS connectors(
             project TEXT, id TEXT, label TEXT, protocol TEXT, url TEXT,

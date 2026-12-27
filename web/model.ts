@@ -168,12 +168,21 @@ export type Outcome = {
   sources: Source[]
   method: string
 }
+export type Organization = { id: string; name: string; version: number; created: string }
+export type OrganizationBinding = {
+  block: string
+  organization: string
+  role: string
+  name: string
+  organizationVersion: number
+}
 export type State = {
   result?: Outcome
   kinds: Record<string, string>
   scopes: Record<string, string>
   project: Project
   projects: Named[]
+  organizationBindings?: OrganizationBinding[]
   role: string
   canPreview: boolean
   semantic: boolean
@@ -186,6 +195,7 @@ export type State = {
 export type Layer = {
   type:
     | 'bases'
+    | 'organization-registry'
     | 'setup'
     | 'projects'
     | 'create'
