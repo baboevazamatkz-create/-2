@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import zipfile
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -15,7 +16,9 @@ from .projects import require
 
 DATA = Path(__file__).resolve().parents[1] / ".data" / "tessdata"
 EXTENSIONS = {"pdf", "doc", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "csv"}
-MAX_BYTES = 12 * 1024 * 1024
+MAX_FILE_MIB = 50
+MAX_BYTES = MAX_FILE_MIB * 1024 * 1024
+MAX_FILE_MESSAGE = f"Один файл — не больше {MAX_FILE_MIB} МБ"
 KEYS = {
     "Субподрядчик": ["организация субподрядчика", "исполнитель субподряда"],
     "Сумма": [
@@ -142,6 +145,9 @@ class Reader:
         self.ocr = False
         self.uncertain = []
         self.warnings = set()
+        self.ocr_calls = 0
+        # Bound the total OCR budget as well as each external call.
+        self.ocr_deadline = time.monotonic() + 32
 
     def line(self, ref, raw, extract_pairs=True):
         for n, l in enumerate(raw.splitlines(), 1):
@@ -282,8 +288,13 @@ class Reader:
         if len(self.items) > 1000:
             raise ValueError("Разделите ведомость на части до 1000 позиций.")
 
-    def image(self, image, ref):
+    def image(self, image, ref, first=1):
         self.ocr = True
+        remaining = self.ocr_deadline - time.monotonic()
+        if self.ocr_calls >= 12 or remaining < 2:
+            self.warnings.add(ref + " · не выполнено OCR: разделите документ для полного чтения")
+            return 0
+        self.ocr_calls += 1
         if image.width * image.height > 22_000_000:
             raise ValueError("Слишком большое изображение")
         image.thumbnail((2700, 2700))
@@ -304,14 +315,18 @@ class Reader:
         ]
         if not (DATA / "rus.traineddata").is_file():
             raise ValueError("Не установлен русский язык OCR")
-        proc = subprocess.run(
-            cmd,
-            input=out.getvalue(),
-            capture_output=True,
-            timeout=18,
-            check=True,
-            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=out.getvalue(),
+                capture_output=True,
+                timeout=min(18, remaining),
+                check=True,
+                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+            )
+        except (subprocess.SubprocessError, OSError):
+            self.warnings.add(ref + " · OCR не завершено: проверьте оригинал")
+            return 0
         # TSV confidence describes recognition, not factual correctness.
         groups = {}
         for row in proc.stdout.decode().splitlines()[1:]:
@@ -321,11 +336,60 @@ class Reader:
             groups.setdefault(tuple(parts[1:5]), []).append(
                 (parts[11], float(parts[10]))
             )
-        for n, words in enumerate(groups.values(), 1):
+        for n, words in enumerate(groups.values(), first):
             loc = f"{ref} · {n}"
             self.line(loc, " ".join(word for word, _ in words))
             if min(conf for _, conf in words) < 75:
                 self.uncertain.append(loc)
+        return len(groups)
+
+    def mixed_pdf_images(self, page, sheet, ref, text):
+        """Read raster areas without a native text layer, not duplicated PDF text."""
+        if not sheet.images:
+            return
+        w, h = page.get_size()
+        if abs(w - sheet.width) > 2 or abs(h - sheet.height) > 2:
+            self.warnings.add(ref + " · графика не прочитана: координаты страницы различаются")
+            return
+        # pdfplumber positions reflect page rotation. Render the same physical page.
+        ox, oy = sheet.bbox[:2]
+        regions = []
+        for item in sheet.images:
+            x0, y0, x1, y1 = item["x0"], item["top"], item["x1"], item["bottom"]
+            x0, y0 = max(ox, x0), max(oy, y0)
+            x1, y1 = min(ox+w, x1), min(oy+h, y1)
+            area = max(0, x1-x0) * max(0, y1-y0)
+            if area >= .08*w*h:
+                regions.append((area, (x0,y0,x1,y1)))
+        if not regions:
+            self.warnings.add(ref + " · проверьте графику рядом с текстом")
+            return
+        if len(regions) > 4:
+            self.warnings.add(ref + " · OCR ограничено четырьмя крупными областями")
+        rendered = None
+        seen = []
+        number = len(text.splitlines()) + 1
+        for area, bounds in sorted(regions, reverse=True)[:4]:
+            x0,y0,x1,y1 = bounds
+            if any(x0 >= a and y0 >= b and x1 <= c and y1 <= d for a,b,c,d in seen):
+                continue
+            seen.append(bounds)
+            # Existing visible or hidden text in this raster region could be a
+            # text layer for the scan. Never create competing OCR facts from it.
+            if any(x0 <= (c["x0"]+c["x1"])/2 <= x1 and y0 <= (c["top"]+c["bottom"])/2 <= y1
+                   for c in sheet.chars if c.get("text", "").strip()):
+                self.warnings.add(ref + " · графика пересекается с текстовым слоем: сверьте оригинал")
+                continue
+            if rendered is None:
+                rendered = page.render(scale=min(2.6, 2600/max(w,h))).to_pil().copy()
+            sx,sy = rendered.width/w, rendered.height/h
+            crop = rendered.crop(tuple(round(v) for v in ((x0-ox)*sx,(y0-oy)*sy,(x1-ox)*sx,(y1-oy)*sy)))
+            count = self.image(crop, ref, number)
+            number += count
+            if not count:
+                self.warnings.add(ref + " · текст графической области не распознан")
+            else:
+                self.warnings.add(ref + " · смешанная страница: текст и OCR графики, сверьте оригинал")
 
     def read(self, ext, data):
         stream = io.BytesIO(data)
@@ -440,7 +504,7 @@ class Reader:
                     if len(self.lines) == before:
                         self.warnings.add(ref + " · текст не распознан")
                     if text.strip() and tabular.pages[i].images:
-                        self.warnings.add(ref + " · проверьте графику рядом с текстом")
+                        self.mixed_pdf_images(page, tabular.pages[i], ref, text)
                     page.close()
         elif ext in ("jpg", "jpeg", "png"):
             from PIL import Image, ImageOps
@@ -497,7 +561,8 @@ def extract(name, data):
         ext in EXTENSIONS and "." in name,
         "Нужен PDF, DOC, DOCX, XLSX, CSV, TXT, PNG или JPEG",
     )
-    require(0 < len(data) <= MAX_BYTES, "Файл должен быть непустым и не больше 12 МБ")
+    require(bool(data), "Файл пуст")
+    require(len(data) <= MAX_BYTES, MAX_FILE_MESSAGE, 413)
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "server.extraction", ext],

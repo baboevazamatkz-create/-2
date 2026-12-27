@@ -123,7 +123,7 @@ export function SourceSetup({
   focus: (s: string) => void
 }) {
   const { p, state, base } = useApp()
-  const slots = doc.slots || []
+  const slots = (doc.slots || []).filter(s => !s.plainBody || settings.kind === "letter_form")
   const [hints, setHints] = useState<Record<string, string>>({})
   useEffect(() => {
     setHints({})
@@ -200,6 +200,22 @@ export function SourceSetup({
           </select>
         </label>
       )}
+      {settings.kind === 'letter_form' && !slots.some(s => settings.mapping[s.id] === 'Текст письма') && (
+        <div className="notice">
+          <b>Где разместить текст письма?</b>
+          {slots.filter(s => s.plainBody).length === 1 ? (
+            <button className="btn primary" type="button" onClick={() => {
+              const slot = slots.find(s => s.plainBody)!
+              focus(slot.ref)
+              change({ ...settings, mapping: { ...settings.mapping, [slot.id]: 'Текст письма' } })
+            }}>Использовать найденный пустой абзац</button>
+          ) : slots.length ? (
+            <p>Выберите нужное место в карте ниже, затем подтвердите данные. Бланк не заменяется учебным.</p>
+          ) : (
+            <p>Добавьте пустой абзац или метку {'{{Текст письма}}'} в исходный DOCX и загрузите новую редакцию.</p>
+          )}
+        </div>
+      )}
       {slots.length > 0 && (
         <details className="map-panel" open={doc.status === 'review'}>
           <summary>
@@ -207,7 +223,7 @@ export function SourceSetup({
           </summary>
           <p>
             Нажмите на координату для сверки. Проверяйте бланк и реквизиты до подтверждения. Если это пример,
-            выберите «Образец или входящий документ».
+            выберите «Образец или входящий документ». Для обычного фирменного бланка выберите один пустой абзац и назначьте ему «Текст письма».
           </p>
           {slots.map((s, i) => (
             <div key={s.id} className="map-entry">
@@ -230,11 +246,11 @@ export function SourceSetup({
                 }
               >
                 <option value="">Не заполнять</option>
-                {state.keys.map((k) => (
+                {state.keys.filter(k => !s.plainBody || k === "Текст письма").map((k) => (
                   <option key={k}>{k}</option>
                 ))}
               </select>
-              {hints[s.id] && !settings.mapping[s.id] && (
+              {!s.plainBody && hints[s.id] && !settings.mapping[s.id] && (
                 <button
                   className="source field-hint"
                   type="button"

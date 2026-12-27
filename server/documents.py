@@ -47,18 +47,22 @@ def classify(d):
     head = text[:650]
     source = head + " " + name
     keys = {f["key"] for f in d["facts"]}
+    slots = [s for s in d.get("slots", []) if not s.get("plainBody")]
+    if d.get("slots") and not slots and re.search(r"бланк|шапка|письм|корреспонденц", name) and name.endswith(".docx"):
+        if not re.search(r"образец|входящ|архивн|пример заполн", source):
+            return "letter_form"
     if re.search(r"образец|входящ|архивн|пример заполн", source):
         return "archive"
     if (
-        not d.get("slots")
+        not slots
         and re.search("коммерческ.*предложени|\\bкп\\b", name)
         and name.endswith(".docx")
     ):
         return "offer_form"
-    if d.get("slots") or "{{" in text or "[[" in text:
+    if slots or "{{" in text or "[[" in text:
         if re.search(r"^\s*(?:приказ|доверенност)", head[:70]):
             return "archive"
-        if d.get("slots"):
+        if slots:
             source = head
         if re.search("коммерческ.{0,10}предложени", source):
             return "offer_form"
@@ -74,7 +78,7 @@ def classify(d):
             r"^бланк\s*(?:\n|$)", source
         ):
             return "letter_form"
-        if d.get("slots") and name.endswith(".docx"):
+        if slots and name.endswith(".docx"):
             return "custom_form"
         return "archive"
     if re.match(r"^договор\b", name) and not re.search("субподряд|соглашени", name):
@@ -351,8 +355,14 @@ def review(p, key, decision, role):
                 loc in slots and (not field or field in KEYS),
                 "Неизвестное место или поле формы",
             )
+            if slots[loc].get("plainBody"):
+                require(not field or (kind == "letter_form" and field == "Текст письма"),
+                        "Пустой абзац можно назначить только текстом письма")
             slots[loc]["key"] = field
         if slots:
+            require(sum(s["key"] == "Текст письма" for s in slots.values()) <= 1 or
+                    not any(s.get("plainBody") for s in slots.values()),
+                    "Выберите только один абзац для текста письма")
             doc["slots"] = list(slots.values())
         if decision.replaces:
             old = find(p["docs"], decision.replaces)

@@ -58,7 +58,7 @@ from .documents import (
     attach,
     review,
 )
-from .extraction import KEYS, MAX_BYTES, extract, render_scan
+from .extraction import KEYS, MAX_BYTES, MAX_FILE_MESSAGE, extract, render_scan
 from .integrations import router as integrations
 from .projects import find, require
 from .storage import LAB, Owner, database, project
@@ -150,8 +150,17 @@ async def headers(request: Request, call_next):
         size = request.headers.get(
             "content-length", "0" if request.method == "DELETE" else ""
         )
-        if not size.isdecimal() or int(size) > MAX_BYTES + 65536:
-            return JSONResponse({"detail": "Слишком большой запрос"}, 413)
+        upload_request = (
+            request.method == "POST"
+            and path.startswith("/api/p/")
+            and path.count("/") == 4
+            and path.endswith("/upload")
+        )
+        max_request = MAX_BYTES if upload_request else 12 * 1024 * 1024
+        if not size.isdecimal() or int(size) > max_request + 65536:
+            return JSONResponse(
+                {"detail": MAX_FILE_MESSAGE if upload_request else "Слишком большой запрос"}, 413
+            )
     response = await call_next(request)
     # Do not return a protected read after a session was revoked during processing.
     # In-flight writes already authorized can finish; this is not cancellation.
@@ -580,6 +589,8 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
     name = Path((file.filename or "").replace("\\", "/")).name.strip()
     require(0 < len(name) <= 180 and name.isprintable(), "Проверьте имя файла")
     data = file.file.read(MAX_BYTES + 1)
+    require(bool(data), "Файл пуст")
+    require(len(data) <= MAX_BYTES, MAX_FILE_MESSAGE, 413)
     digest = sha256(data).hexdigest()
     with database() as con:
         p = project(con, owner, pid)

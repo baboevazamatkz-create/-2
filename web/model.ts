@@ -72,6 +72,13 @@ export type Doc = {
   scope: string
   replaces?: string
 }
+// Warnings remain attached to the exact document revision even after factual review.
+export function readingIncomplete(doc: Pick<Doc, 'warnings'>) {
+  return (doc.warnings || []).some((warning) =>
+    /не (?:прочитан|распознан|выполнено|завершено|найден)|ограничено|прочитан[ыа]? перв|разделите документ|координаты страницы различаются|скрытый лист|пересекается с текстовым слоем/i.test(warning),
+  )
+}
+
 export type Fact = {
   key: string
   value: string
@@ -97,7 +104,7 @@ export type FormProfile = {
 export type Detail = Doc & {
   digest?: string
   formProfile?: FormProfile
-  slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number }[]
+  slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number; plainBody?: boolean }[]
   history?: { reviewer?: string; status: string; checked?: string }[]
   uncertain?: string[]
   lines: { ref: string; text: string }[]

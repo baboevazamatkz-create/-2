@@ -140,6 +140,14 @@ def select_form(graph, order):
             continue
         if kind == "correspondence" and not correspondence.eligible(graph, d):
             continue
+        if kind in {"letter", "delay"} and graph.p.get("own"):
+            # A real own organisation never silently inherits an educational
+            # form from the knowledge or neighbouring project base.
+            own = graph.p["own"]
+            if d["scope"] != "organization" or own not in d["blocks"]:
+                continue
+            if d["kind"] == "letter_form" and not correspondence.eligible(graph, d):
+                continue
         score = matching.title_score(d, order["query"]) if kind == "custom" else 0
         if kind == "custom" and not score:
             # Explicit selection of an approved profile is not a guessed form.
@@ -188,6 +196,8 @@ def select_form(graph, order):
             and selected["revision"] != order["templateRevision"]
         ):
             error = "Редакция бланка письма изменилась. Явно выберите новую редакцию."
+    if kind in {"letter", "delay"} and graph.p.get("own") and not selected and not error and supplied != "builtin":
+        error = "Не найдено готового собственного бланка письма. Подтвердите бланк организации и карту полей или явно выберите встроенный образец."
     if kind == "custom" and not selected and not error:
         error = "Нужен подтверждённый бланк с подходящим заголовком."
     if graph.blocked:

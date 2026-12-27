@@ -359,6 +359,9 @@ function BlockView({ b }: { b: Block }) {
     </Modal>
   )
 }
+const MAX_FILE_MIB = 50
+const MAX_UPLOAD_BYTES = MAX_FILE_MIB * 1024 * 1024
+
 function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string }) {
   const [scope, setScope] = useState(initialScope || '')
   const { p, save, open, go, close, tell } = useApp()
@@ -378,15 +381,15 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
       const data = new FormData()
       data.set('file', f)
       const result =
-        f.size <= 12582912
+        f.size <= MAX_UPLOAD_BYTES
           ? await save('/upload?block=' + encodeURIComponent(block) + '&scope=' + scope, data)
           : null
       const status = result?.duplicate
         ? 'Уже загружен'
         : result
           ? 'Обработан'
-          : f.size > 12582912
-            ? 'Больше 12 МБ'
+          : f.size > MAX_UPLOAD_BYTES
+            ? `Больше ${MAX_FILE_MIB} МБ`
             : 'Ошибка обработки'
       setLog((old) => [...old, status + ' · ' + f.name])
       if (result?.uploaded) ids.push(result.uploaded)
@@ -432,7 +435,7 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
         >
           <Upload />
           <b>{pending ? 'Чтение данных…' : 'Выберите файлы или перетащите сюда'}</b>
-          <small>{pending || 'PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до 12 МБ каждый'}</small>
+          <small>{pending || `PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до ${MAX_FILE_MIB} МБ каждый`}</small>
         </button>
         <input
           hidden

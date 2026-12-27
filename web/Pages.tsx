@@ -13,7 +13,7 @@ import {
   Search,
   Upload,
 } from 'lucide-react'
-import { fmt, useApp, type Doc, hasSharedSources, sharedOutputBlocked } from './model'
+import { fmt, useApp, type Doc, hasSharedSources, sharedOutputBlocked, readingIncomplete } from './model'
 import { Composer } from './Graph'
 
 export function Status({ status }: { status: Doc['status'] }) {
@@ -48,7 +48,7 @@ export function DocRow({ d, wide = false }: { d: Doc; wide?: boolean }) {
       <div className="grow">
         <b>{d.name}</b>
         <small>
-          {Math.max(1, Math.round(d.size / 1024))} КБ · Версия {d.version} {d.ocr && '· OCR'}
+          {Math.max(1, Math.round(d.size / 1024))} КБ · Версия {d.version} {d.ocr && '· OCR'} {readingIncomplete(d) && '· Не полностью прочитан'}
         </small>
       </div>
       {wide && (

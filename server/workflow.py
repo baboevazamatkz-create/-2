@@ -172,7 +172,7 @@ def classify(query):
         r"^(?:пожалуйста[, ]+)?(?:подготов|состав|оформ|сдела|созда|напиш|сформир)\w*\b",
         text,
     ) and re.search(
-        r"\b(?:письм\w*|уведомлени\w*|запрос\w*)\b(?:\s+\w+){0,3}\s+(?:о|об|по|на|для|с)\s+\S+",
+        r"\b(?:письм\w*|уведомлени\w*)\b|\bзапрос\w*\b(?:\s+\w+){0,3}\s+(?:о|об|по|на|для|с)\s+\S+",
         text,
     )
     if explicit_letter:
@@ -269,7 +269,7 @@ def interpret(query, proposal=None):
     if target and target != "purpose":
         return target, "контекст и предметные признаки"
     # A letter with an unclear purpose may only lead to a letter proposal.
-    allowed = {"delay", "letter"} if target == "purpose" else set(REGISTRY)
+    allowed = {"correspondence"} if target == "purpose" else set(REGISTRY)
     if proposal in allowed:
         return proposal, "подтверждённое предложение модели"
     fallback = (
@@ -557,7 +557,7 @@ def execute(
             return Result(
                 kind="clarify",
                 intent="purpose",
-                answer="Нет подходящего подтверждённого бланка письма собственной организации с полем текста письма.",
+                answer="Не найдено готового собственного бланка письма. Откройте документ базы организации, выберите назначение «Бланк письма», укажите в карте один абзац «Текст письма» и подтвердите редакцию. Учебный бланк не использован.",
             )
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:
