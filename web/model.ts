@@ -176,6 +176,43 @@ export type OrganizationBinding = {
   name: string
   organizationVersion: number
 }
+export type SharedRevision = {
+  id: string
+  library: string
+  scope: 'knowledge' | 'organization'
+  organization: string | null
+  name: string
+  kind: string
+  digest: string
+  size: number
+  sourceProject: string
+  sourceDoc: string
+  sourceRevision: string
+  created: string
+  available: boolean
+  revoked: boolean
+}
+export type SharedSource =
+  | { id: string; block: string; available: false }
+  | (Omit<SharedRevision, 'created' | 'revoked' | 'available'> & {
+      available: true
+      shared: true
+      status: 'confirmed'
+      revision: string
+      libraryRevision: string
+      vectors?: number
+      indexMode?: "hybrid" | "lexical"
+      version: number
+      blocks: string[]
+    })
+export type SharedDetail = Detail & {
+  shared: true
+  digest: string
+  libraryRevision: string
+  sourceProject: string
+  sourceDoc: string
+  sourceRevision: string
+}
 export type State = {
   result?: Outcome
   kinds: Record<string, string>
@@ -183,6 +220,10 @@ export type State = {
   project: Project
   projects: Named[]
   organizationBindings?: OrganizationBinding[]
+  sharedSources?: SharedSource[]
+  sharedReadOnly?: boolean
+  sharedArtifacts?: boolean
+  sharedIndex?: boolean
   role: string
   canPreview: boolean
   semantic: boolean
@@ -192,10 +233,17 @@ export type State = {
   uploaded?: string
   duplicate?: boolean
 }
+export const hasSharedSources = (state: State) =>
+  Boolean(state.sharedReadOnly || state.sharedArtifacts || state.sharedSources?.length)
+export const sharedOutputBlocked = (state: State) =>
+  state.sharedReadOnly === true ||
+  Boolean(state.sharedSources?.some((source) => !source.available)) ||
+  (hasSharedSources(state) && state.sharedArtifacts !== true)
 export type Layer = {
   type:
     | 'bases'
     | 'organization-registry'
+    | 'shared-library'
     | 'setup'
     | 'projects'
     | 'create'

@@ -92,6 +92,16 @@ with database() as db:
             FOREIGN KEY(owner,project) REFERENCES projects(owner,id),
             FOREIGN KEY(owner,revision) REFERENCES shared_revisions(owner,id));
         CREATE UNIQUE INDEX IF NOT EXISTS shared_active_grant ON shared_grants(project,revision) WHERE revoked IS NULL;
+        CREATE TABLE IF NOT EXISTS shared_index(
+            owner TEXT NOT NULL, revision TEXT NOT NULL, model TEXT NOT NULL,
+            n INTEGER NOT NULL CHECK(n>=0), fragment_hash TEXT NOT NULL,
+            PRIMARY KEY(owner,revision,model),
+            FOREIGN KEY(owner,revision) REFERENCES shared_revisions(owner,id));
+        CREATE TABLE IF NOT EXISTS shared_vectors(
+            owner TEXT NOT NULL, revision TEXT NOT NULL, model TEXT NOT NULL,
+            idx INTEGER NOT NULL CHECK(idx>=0), vector BLOB NOT NULL,
+            PRIMARY KEY(owner,revision,model,idx),
+            FOREIGN KEY(owner,revision,model) REFERENCES shared_index(owner,revision,model) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS artifact_shared_dependencies(
             project TEXT NOT NULL, task TEXT NOT NULL, basis TEXT NOT NULL,
             grant_id TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL,

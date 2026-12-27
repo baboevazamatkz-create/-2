@@ -36,7 +36,7 @@ import {
   ClipboardCheck,
   Banknote,
 } from 'lucide-react'
-import { type Block, count, describe, layout, useApp } from './model'
+import { type Block, count, describe, layout, useApp, hasSharedSources, sharedOutputBlocked } from './model'
 
 type Card = Node<{ b: Block }, 'card'>
 const anchors = ['l', 'r']
@@ -148,11 +148,22 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
 import { Voice } from './Voice'
 const nodeTypes = { card: CardNode }
 export function Composer() {
-  const { open, command, busy, p } = useApp()
+  const { open, command, busy, p, state } = useApp()
+  const blocked = sharedOutputBlocked(state)
+  const hasShared = hasSharedSources(state)
   const hasActs = p.docs.some((d) => d.kind === 'aosr_form' && d.status === 'confirmed')
   const [text, setText] = useState('')
   return (
     <div className="composer">
+      {hasShared && (
+        <div className="shared-composer-note">
+          {blocked
+            ? 'Общие источники · создание и выдача черновиков заблокированы'
+            : 'Общие источники · проверка оснований перед выдачей'}
+          {' · '}
+          <button onClick={() => open({ type: 'shared-library' })}>Библиотека</button>
+        </div>
+      )}
       <div className="shortcuts">
         {p.sample === 'terminal' ? (
           <>
@@ -167,23 +178,27 @@ export function Composer() {
               Сверить Ф-20
             </button>
             <button
+              disabled={blocked}
               onClick={() => command('Подготовь коммерческое предложение на устройство временной дороги')}
             >
               <Mail />
               Составить КП
             </button>
-            <button onClick={() => command('Подготовь АОСР на устройство фундамента Ф-2')}>
+            <button disabled={blocked} onClick={() => command('Подготовь АОСР на устройство фундамента Ф-2')}>
               <FileText />
               АОСР на Ф-2
             </button>
           </>
         ) : hasActs ? (
           <>
-            <button onClick={() => command('Подготовь АОСР')}>
+            <button disabled={blocked} onClick={() => command('Подготовь АОСР')}>
               <FileText />
               АОСР
             </button>
-            <button onClick={() => command('Подготовь письмо заказчику о переносе сроков')}>
+            <button
+              disabled={blocked}
+              onClick={() => command('Подготовь письмо заказчику о переносе сроков')}
+            >
               <Mail />
               Письмо о переносе
             </button>
@@ -198,19 +213,19 @@ export function Composer() {
           </>
         ) : (
           <>
-            <button onClick={() => command('Составить письмо о приостановлении работ')}>
+            <button disabled={blocked} onClick={() => command('Составить письмо о приостановлении работ')}>
               <Mail />
               Составить письмо
             </button>
-            <button onClick={() => command('Подготовить акт монтажа опоры')}>
+            <button disabled={blocked} onClick={() => command('Подготовить акт монтажа опоры')}>
               <ScrollText />
               Подготовить акт
             </button>
-            <button onClick={() => command('Подготовь АОСР')}>
+            <button disabled={blocked} onClick={() => command('Подготовь АОСР')}>
               <FileText />
               АОСР
             </button>
-            <button onClick={() => command('Собрать спецификацию')}>
+            <button disabled={hasShared} onClick={() => command('Собрать спецификацию')}>
               <Table2 />
               Собрать спецификацию
             </button>

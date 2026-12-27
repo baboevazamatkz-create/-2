@@ -3,7 +3,7 @@ import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-rea
 import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
-import { request, useApp, type Detail, type Fact, type Order } from './model'
+import { request, useApp, type Detail, type Fact, type Order, sharedOutputBlocked } from './model'
 
 function Scan({ doc, active }: { doc: Detail; active: string }) {
   const { base } = useApp()
@@ -141,7 +141,9 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         added
           ? 'Данные подтверждены. Добавлено блоков: ' + added
           : status === 'confirmed'
-            ? 'Данные подтверждены. Черновики обновлены'
+            ? sharedOutputBlocked(result)
+              ? 'Данные подтверждены. Выдача черновиков заблокирована.'
+              : 'Данные подтверждены. Проверьте состояние черновиков.'
             : 'Документ исключён из заполнения',
       )
     }
@@ -363,10 +365,23 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
 }
 
 export function DraftView({ id }: { id: string }) {
-  const { p, save, open, file, close, busy, command } = useApp()
+  const { p, save, open, file, close, busy, command, state } = useApp()
   const d = p.drafts.find((item) => item.id === id)
   const [remove, setRemove] = useState(false)
   if (!d) return null
+  if (sharedOutputBlocked(state))
+    return (
+      <Modal title={d.title}>
+        <div className="pad stack">
+          <p role="alert" className="notice issue">
+            Создание, просмотр и выдача черновика заблокированы до проверки общих источников.
+          </p>
+          <button className="btn" onClick={() => open({ type: 'shared-library' })}>
+            Общая библиотека
+          </button>
+        </div>
+      </Modal>
+    )
   const { type, query, template, record, block, selections, organization, partial, authority } = d
   const update = (patch: Partial<Order>) =>
     save('/orders?key=' + id + '&version=' + p.version, {

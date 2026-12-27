@@ -13,7 +13,7 @@ import {
   Search,
   Upload,
 } from 'lucide-react'
-import { fmt, useApp, type Doc } from './model'
+import { fmt, useApp, type Doc, hasSharedSources, sharedOutputBlocked } from './model'
 import { Composer } from './Graph'
 
 export function Status({ status }: { status: Doc['status'] }) {
@@ -76,7 +76,7 @@ export function Empty({ text }: { text: string }) {
   )
 }
 export function Documents() {
-  const { p, page, open } = useApp()
+  const { p, page, open, state } = useApp()
   const [term, set] = useState('')
   const [block, setBlock] = useState('')
   const [status, setStatus] = useState(page === 'review' ? 'review' : '')
@@ -91,8 +91,10 @@ export function Documents() {
       <div className="content">
         {page === 'review' && (
           <p>
-            Проверьте распознанные данные. После подтверждения они автоматически попадут в черновики и
-            спецификацию.
+            Проверьте распознанные данные.{' '}
+            {sharedOutputBlocked(state)
+              ? 'Подтверждение сохранит источник; выдача черновиков заблокирована до проверки общих связей.'
+              : 'После подтверждения проверьте использование источника в черновиках и спецификации.'}
           </p>
         )}
         <div className="filters">
@@ -133,7 +135,8 @@ export function Documents() {
   )
 }
 export function Orders() {
-  const { p, open } = useApp()
+  const { p, open, state } = useApp()
+  const blocked = sharedOutputBlocked(state)
   return (
     <section className="page">
       <div className="content">
@@ -168,18 +171,20 @@ export function Orders() {
                     </small>
                   </div>
                   <span className="date">{fmt(d.created)}</span>
-                  <span className={'status ' + (missing ? 'review' : 'confirmed')}>
-                    {d.stage === 'paused'
-                      ? 'Пауза'
-                      : d.stage === 'failed'
-                        ? 'Ошибка сборки'
-                        : d.blocked
-                          ? 'Уточнить выбор'
-                          : missing
-                            ? 'Пропуски · ' + missing
-                            : d.artifact.sha256
-                              ? 'Word проверен'
-                              : 'Проверить'}
+                  <span className={'status ' + (blocked || missing ? 'review' : 'confirmed')}>
+                    {blocked
+                      ? 'Выдача заблокирована'
+                      : d.stage === 'paused'
+                        ? 'Пауза'
+                        : d.stage === 'failed'
+                          ? 'Ошибка сборки'
+                          : d.blocked
+                            ? 'Уточнить выбор'
+                            : missing
+                              ? 'Пропуски · ' + missing
+                              : d.artifact.sha256
+                                ? 'Word проверен'
+                                : 'Проверить'}
                   </span>
                   <ChevronRight className="end" />
                 </button>
@@ -194,7 +199,8 @@ export function Orders() {
   )
 }
 export function Specification() {
-  const { p, open, file } = useApp()
+  const { p, open, file, state } = useApp()
+  const hasShared = hasSharedSources(state)
   return (
     <section className="page">
       <div className="content">
@@ -202,7 +208,7 @@ export function Specification() {
           <h2>Сводная ведомость</h2>
           <button
             className="btn primary"
-            disabled={!p.spec.length}
+            disabled={!p.spec.length || hasShared}
             onClick={() => file('/specification', 'Спецификация.xlsx')}
           >
             <Download />В Excel
@@ -212,6 +218,11 @@ export function Specification() {
           Строки с одинаковым наименованием и единицей измерения суммируются по проверенным таблицам.
           Проверьте источники перед закупкой.
         </p>
+        {hasShared && (
+          <p className="notice">
+            Ведомость показывает локальные документы. Выгрузка Excel с общими источниками пока отключена.
+          </p>
+        )}
         <div className="surface spec">
           {p.spec.length ? (
             <table>

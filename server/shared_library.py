@@ -432,6 +432,9 @@ def revoke_revision(con, owner, key):
             "UPDATE shared_grants SET revoked=? WHERE owner=? AND revision=? AND revoked IS NULL",
             (now(), owner, key),
         )
+        con.execute(
+            "DELETE FROM shared_index WHERE owner=? AND revision=?", (owner, key)
+        )
     return public(con, owner, revision(con, owner, key))
 
 

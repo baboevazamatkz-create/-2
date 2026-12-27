@@ -142,6 +142,8 @@ def create(con, owner, pair):
 
 
 def snapshot(con, owner, p=None):
+    if not con.in_transaction:
+        con.execute("BEGIN")
     role, active = con.execute(
         "SELECT role,active FROM owners WHERE id=?", (owner,)
     ).fetchone()
@@ -154,8 +156,8 @@ def snapshot(con, owner, p=None):
         )
     ]
     # Keep the original document text on the server except during review.
-    ready = rag.indexed(con, p)
     view = shared_library.project_view(con, owner, p, strict=False)
+    ready = rag.indexed(con, view)
     compact = {
         **p,
         "vectors": ready,
@@ -184,9 +186,19 @@ def snapshot(con, owner, p=None):
         project=compact,
         projects=projects,
         organizationBindings=organizations.bindings(con, owner, p["id"]),
-        sharedSources=shared_library.listed_grants(con, owner, p),
+        sharedSources=[
+            {
+                **d,
+                "vectors": ready.get(d["id"], 0),
+                "indexMode": "hybrid"
+                if knowledge.semantic_enabled() and ready.get(d["id"], 0) > 0
+                else "lexical",
+            }
+            for d in shared_library.listed_grants(con, owner, p)
+        ],
         sharedReadOnly=view["sharedIncomplete"],
         sharedArtifacts=bool(view["sharedContext"]) and not view["sharedIncomplete"],
+        sharedIndex=not view["sharedIncomplete"],
         role=next((b["kind"] for b in p["blocks"] if b["id"] == p.get("own")), role),
         roles=graph.ROLES,
         keys=list(KEYS),
@@ -364,9 +376,12 @@ def shared_list(pid: str, owner: Owner):
 
 
 @app.post(BASE + "/shared-sources")
-def shared_grant(pid: str, data: shared_library.Grant, owner: Owner):
+def shared_grant(
+    pid: str, data: shared_library.Grant, owner: Owner, background: BackgroundTasks
+):
     with edit(owner, pid) as (con, p):
         key = shared_library.grant(con, owner, p, data)
+    background.add_task(rag.sync_shared, owner, pid)
     return dict(**snapshot_for(owner, p), granted=key)
 
 
@@ -585,14 +600,18 @@ def decide(pid: str, key: str, data: Review, owner: Owner, background: Backgroun
 @app.get(BASE + "/index")
 def index_status(pid: str, owner: Owner):
     with database() as con:
-        return rag.indexed(con, project(con, owner, pid))
+        con.execute("BEGIN")
+        return rag.indexed(
+            con, shared_library.project_view(con, owner, project(con, owner, pid))
+        )
 
 
 @app.post(BASE + "/index")
 def build_index(pid: str, owner: Owner):
     with database() as con:
-        shared_library.reject_output(con, owner, project(con, owner, pid))
+        shared_library.project_view(con, owner, project(con, owner, pid))
     rag.sync(owner, pid)
+    rag.sync_shared(owner, pid)
     return index_status(pid, owner)
 
 

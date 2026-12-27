@@ -18,6 +18,7 @@ import {
   acceptance,
   AppContext,
   labMode,
+  hasSharedSources,
   describe,
   download,
   nav,
@@ -134,8 +135,9 @@ function App({ initial }: { initial: State }) {
     .filter((d) => d.status === 'confirmed')
     .map((d) => d.revision)
     .join(',')
+  const hasShared = hasSharedSources(state)
   useEffect(() => {
-    if (!state.semantic || !manifest) return
+    if (!state.semantic || !manifest || hasShared) return
     let current = true
     request(base + '/index', 'POST')
       .then((vectors) => {
@@ -150,7 +152,7 @@ function App({ initial }: { initial: State }) {
     return () => {
       current = false
     }
-  }, [base, manifest, state.semantic])
+  }, [base, manifest, state.semantic, hasShared])
   const go = (v: Page) => {
     setPage(v)
     setLayers([])

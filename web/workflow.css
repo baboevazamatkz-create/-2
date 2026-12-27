@@ -455,3 +455,30 @@
   border-radius: 10px;
   color: #8a281b;
 }
+
+.shared-source-view small,
+.shared-library small {
+  overflow-wrap: anywhere;
+}
+.shared-source-view .registry-form {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.shared-marked {
+  border-color: #659af2;
+  background: #eaf2ff;
+}
+.shared-composer-note {
+  padding: 5px 10px;
+  margin-bottom: 4px;
+  color: #526581;
+  background: #f4f8ff;
+  border: 1px solid #d9e2ef;
+  border-radius: 8px;
+  font-size: 12px;
+  text-align: center;
+}
+.shared-composer-note button {
+  color: #1856b5;
+  text-decoration: underline;
+}

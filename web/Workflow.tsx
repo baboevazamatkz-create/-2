@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Archive, BookOpen, ArrowUp, FileSearch, Link2, History, ShieldCheck } from 'lucide-react'
-import { request, useApp, type Outcome, type Draft, type Detail, fmt } from './model'
+import { request, useApp, type Outcome, type Draft, type Detail, fmt, sharedOutputBlocked } from './model'
 import { Voice } from './Voice'
 import { Modal } from './Panels'
 
@@ -48,7 +48,7 @@ export function FollowUp({ id }: { id?: string }) {
   )
 }
 export function Answer({ query, result }: { query: string; result: Outcome }) {
-  const { p, open, command, busy } = useApp()
+  const { p, open, command, busy, state } = useApp()
   const suggestion = result.intent.startsWith('suggest_') ? result.intent.slice(8) : ''
   const sources = result.sources.filter(
     (s, i, list) => list.findIndex((v) => v.doc === s.doc && v.ref === s.ref) === i,
@@ -64,7 +64,7 @@ export function Answer({ query, result }: { query: string; result: Outcome }) {
         {suggestion && (
           <button
             className="btn primary"
-            disabled={busy}
+            disabled={busy || sharedOutputBlocked(state)}
             onClick={() => command(query, undefined, suggestion)}
           >
             Подготовить черновик
@@ -261,6 +261,8 @@ export function SourceSetup({
 
 export function DraftStatus({ draft: d }: { draft: Draft }) {
   const { command, busy, file, open, state } = useApp()
+  if (sharedOutputBlocked(state))
+    return <div className="notice issue">Выдача черновика с общими источниками заблокирована.</div>
   return (
     <>
       {d.failure && (
