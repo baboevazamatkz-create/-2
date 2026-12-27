@@ -66,6 +66,9 @@ jobs:
       - name: Full Playwright browser acceptance
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: npm run test:e2e -- --reporter=line
+      - name: Separate account-mode browser acceptance
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: python scripts/test_account_browser.py
       - name: Standalone offline browser viewer
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: npm run test:web

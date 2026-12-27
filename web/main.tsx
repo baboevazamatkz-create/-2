@@ -101,6 +101,7 @@ function Sidebar() {
           ИИ и MCP {state.connected && <i aria-label="Есть подключения" />}
         </button>
       )}
+      {accountMode && <button className="help" onClick={() => open({ type: 'collaboration' })}>Совместная работа</button>}
       {accountMode && <button className="help" onClick={async () => {
         let message = 'Вы вышли из аккаунта.'
         try { await request('/auth/logout', 'POST') }

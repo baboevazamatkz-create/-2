@@ -34,6 +34,7 @@ import { Bases, Setup } from './Bases'
 import { OrganizationRegistry } from './OrganizationRegistry'
 import { FormProfileEditor } from './FormProfileEditor'
 import { SharedLibrary, SharedSourceView } from './SharedLibrary'
+import { Collaboration } from './Collaboration'
 import { Answer } from './Workflow'
 import { Review, DraftView, PrintedDraft } from './Review'
 
@@ -613,6 +614,8 @@ export function Panels({ layer: l }: { layer: Layer }) {
       return <OrganizationRegistry key={p.id} initialBlock={l.id} />
     case 'form-profile':
       return <FormProfileEditor key={p.id + ':' + l.id} id={l.id!} />
+    case 'collaboration':
+      return <Collaboration key={p.id} />
     case 'shared-library':
       return <SharedLibrary key={p.id} />
     case 'setup':

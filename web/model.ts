@@ -263,6 +263,7 @@ export type Layer = {
     | 'organization-registry'
     | 'form-profile'
     | 'shared-library'
+    | 'collaboration'
     | 'setup'
     | 'projects'
     | 'create'
