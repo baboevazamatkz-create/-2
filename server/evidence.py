@@ -108,6 +108,13 @@ class Record:
 
     def valid(self, *, explicit=False):
         # An ambiguous date, condition or withdrawal never implies permission.
+        if any(
+            f["key"] in {"Статус", "Действует с", "Действует до"}
+            and f["state"] != "confirmed"
+            and f.get("group", "") in ("", self.group)
+            for f in self.doc["facts"]
+        ):
+            return False
         if len(self.get("Статус")) > 1:
             return False
         state = norm(self.one("Статус"))
@@ -203,6 +210,20 @@ def records(d):
                 for k, values in row.facts.items()
             }
         yield row
+
+
+def current_document(pid, doc):
+    """A raw excerpt has no reliable row context. Suppress mixed-validity files."""
+    bounds = {"Действует с", "Действует до", "Статус"}
+    flags = [f for f in doc["facts"] if f["key"] in bounds]
+    if not flags:
+        return True
+    rows = indexed_records(pid, doc)
+    return (
+        bool(rows)
+        and all(f["state"] == "confirmed" for f in flags)
+        and all(r.valid() for r in rows)
+    )
 
 
 def unique(opts):
@@ -451,6 +472,9 @@ class Evidence:
 
     def authority(self, kind, role="Генподрядчик"):
         allowed = []
+        if kind == "custom":
+            # No reviewed mandate vocabulary for an arbitrary uploaded document.
+            return []
         if self.blocked or len(self.contract_ids) > 1:
             return allowed
         for r in self.rows("authority"):
@@ -592,7 +616,14 @@ class Evidence:
             if any(
                 row.get(k)
                 and (not job or not row.one(k) or norm(row.one(k)) != norm(job.one(k)))
-                for k in ("Работы", "Участок", "Конструкция", "Материал")
+                for k in (
+                    "Работы",
+                    "Участок",
+                    "Конструкция",
+                    "Материал",
+                    "Партия",
+                    "Опора",
+                )
             ):
                 continue
             items.extend(row.get("Требуется"))
@@ -624,6 +655,10 @@ class Evidence:
                 v
                 for r in self.rows("certificate")
                 if r.valid()
+                and all(
+                    not r.get(k) or (r.one(k) and norm(r.one(k)) == norm(job.one(k)))
+                    for k in ("Работы", "Конструкция", "Участок", "Опора")
+                )
                 and r.one("Партия") == batch
                 and norm(r.one("Материал")) == norm(material)
                 for v in r.get("Сертификат")
@@ -641,8 +676,15 @@ class Evidence:
                 if not r.valid() or norm(r.one("Работы")) != norm(job.one("Работы")):
                     continue
                 if any(
-                    r.one(loc) and r.one(loc) != job.one(loc)
-                    for loc in ("Участок", "Конструкция", "Опора")
+                    r.get(loc)
+                    and (not r.one(loc) or norm(r.one(loc)) != norm(job.one(loc)))
+                    for loc in ("Участок", "Конструкция", "Опора", "Партия")
+                ):
+                    continue
+                if (
+                    source != "design"
+                    and r.get("Материал")
+                    and (not material or norm(material) != norm(r.one("Материал")))
                 ):
                     continue
                 related.setdefault(k, []).extend(r.get(k))

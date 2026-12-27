@@ -4,12 +4,12 @@ import { useApp } from './model'
 import { Modal } from './Panels'
 
 const bases = [
-  { key: 'knowledge', icon: BookOpen, name: 'База знаний', help: 'ГОСТы, СНиПы, регламенты и формы АОСР' },
+  { key: 'knowledge', icon: BookOpen, name: 'База знаний', help: 'ГОСТы, СНиПы, регламенты и формы документов' },
   {
     key: 'organization',
     icon: Building2,
     name: 'База организации',
-    help: 'Приказы, реквизиты, бланки писем и предложений',
+    help: 'Приказы, реквизиты и бланки организации',
   },
   {
     key: 'project',

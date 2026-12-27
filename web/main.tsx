@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import {
+  acceptance,
   AppContext,
   labMode,
   describe,
@@ -44,7 +45,7 @@ function Sidebar() {
     <aside>
       <div className="brand">
         <img src="/logo.svg" />
-        {labMode ? 'BIS · Стенд' : 'СтройСвод'}
+        {acceptance ? 'BIS · Приёмка' : labMode ? 'BIS · Стенд' : 'СтройСвод'}
       </div>
       <button className="switch" onClick={() => open({ type: 'projects' })}>
         <img alt="" src="/building.svg" />
@@ -89,10 +90,12 @@ function Sidebar() {
           </>
         )}
       </nav>
-      <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
-        <Plug />
-        ИИ и MCP {state.connected && <i aria-label="Есть подключения" />}
-      </button>
+      {!acceptance && (
+        <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
+          <Plug />
+          ИИ и MCP {state.connected && <i aria-label="Есть подключения" />}
+        </button>
+      )}
       <button className="help" onClick={() => open({ type: 'help' })}>
         <CircleHelp />
         Помощь

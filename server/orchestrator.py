@@ -11,9 +11,9 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import decisions
+from . import decisions, matching
 from .documents import confirmed
-from .evidence import Evidence, mentioned, norm, ref, unique
+from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
 from .forms import form_text
 from .projects import Model, find, now, require, uid
@@ -92,6 +92,7 @@ TEMPLATES = {
     "aosr": AOSR,
 }
 TITLES = {
+    "custom": "Документ по загруженной форме",
     "offer": "Коммерческое предложение",
     "letter": "Письмо заказчику",
     "delay": "Письмо о переносе сроков",
@@ -99,6 +100,7 @@ TITLES = {
     "aosr": "АОСР · скрытые работы",
 }
 FORM_KINDS = {
+    "custom": ["custom_form"],
     "offer": ["offer_form"],
     "letter": ["pause_form", "letter_form"],
     "delay": ["delay_form", "letter_form"],
@@ -114,7 +116,7 @@ PLAN = [
 
 
 class Order(Model):
-    type: Literal["offer", "letter", "delay", "act", "aosr"]
+    type: Literal["custom", "offer", "letter", "delay", "act", "aosr"]
     query: str = Field(max_length=600)
     block: str = Field(default="", max_length=64)
     organization: str = Field(default="", max_length=64)
@@ -130,7 +132,10 @@ def select_form(graph, order):
     choices = FORM_KINDS[kind]
     ranked = []
     for d in graph.docs:
-        if d["kind"] not in choices:
+        if d["kind"] not in choices or not current_document(graph.p["id"], d):
+            continue
+        score = matching.title_score(d, order["query"]) if kind == "custom" else 0
+        if kind == "custom" and not score:
             continue
         # Never use another participant's stationery for an outgoing letter.
         orgs = [
@@ -152,7 +157,7 @@ def select_form(graph, order):
                 else ("organization", "project", "knowledge")
             ).index(d["scope"]),
         )
-        ranked.append((priority, d))
+        ranked.append(((-score,) if kind == "custom" else priority, d))
     ranked.sort(key=lambda pair: pair[0])
     supplied = order["template"]
     selected = None
@@ -166,9 +171,16 @@ def select_form(graph, order):
             error = "Найдено несколько подходящих форм. Выберите одну."
         else:
             selected = ranked[0][1]
+    if kind == "custom" and not selected and not error:
+        error = "Нужен подтверждённый бланк с подходящим заголовком."
     if graph.blocked:
         error = "Уточните область поручения"
-    if not supplied and not ranked and any(d["kind"] in choices for d in graph.pending):
+    if (
+        kind != "custom"
+        and not supplied
+        and not ranked
+        and any(d["kind"] in choices for d in graph.pending)
+    ):
         error = "Подтвердите предложенный бланк или явно выберите встроенный образец."
     if selected:
         slots = selected.get("slots", [])
@@ -189,7 +201,7 @@ def select_form(graph, order):
         ):
             error = "Сопоставьте метки в карте полей бланка."
     else:
-        text = TEMPLATES[kind] if not error else ""
+        text = TEMPLATES.get(kind, "") if not error else ""
     return (
         selected,
         text,
@@ -209,7 +221,12 @@ def assemble(p, order):
     tags = list(dict.fromkeys(TAG.findall(text)))
     fields = {}
     values = {}
+    title = (
+        matching.heading(template) if kind == "custom" and template else TITLES[kind]
+    )
     jobs = graph.jobs(kind) if kind in ("aosr", "act") else []
+    if kind == "custom" and template and matching.JOB_FIELDS.intersection(tags):
+        jobs = matching.form_jobs(graph, title)
     ambiguous_support = (
         kind == "act"
         and not any(ch.isdigit() for ch in order["query"])
@@ -219,7 +236,20 @@ def assemble(p, order):
         jobs[0].id if len(jobs) == 1 and not ambiguous_support else ""
     )
     job = next((j for j in jobs if j.id == selected), None)
-    links = graph.job_links(job, kind)
+    links = (
+        matching.job_values(graph, job)
+        if kind == "custom"
+        else graph.job_links(job, kind)
+    )
+    if (
+        kind == "custom"
+        and template
+        and matching.JOB_FIELDS.intersection(tags)
+        and not jobs
+    ):
+        error = "Нет подходящей подтверждённой записи журнала. Уточните работу."
+    if kind == "custom" and (jobs or selected) and not job:
+        error = "Выберите действующую запись журнала."
     groups = [
         dict(
             id=r.id,
@@ -245,6 +275,26 @@ def assemble(p, order):
         graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
 
     def source(key):
+        if kind == "custom":
+            if key in matching.JOB_FIELDS:
+                return links.get(key, [])
+            # A generic label is not evidence that a contract total, party alias,
+            # signatory or date belongs in this document.
+            if key not in {
+                "Объект",
+                "Договор",
+                "Генподрядчик",
+                "Заказчик",
+                "Застройщик",
+                "Технический заказчик",
+                "Проектировщик",
+                "Подрядчик",
+                "Субподрядчик",
+                "Поставщик",
+            }:
+                return []
+            if key in {"Заказчик", "Застройщик"}:
+                return graph.participants(key)
         if kind == "offer":
             if key == "Генподрядчик" and own and own["kind"] != "Генподрядчик":
                 # The standard letterhead labels its sender as general contractor.
@@ -354,7 +404,7 @@ def assemble(p, order):
         return graph.participants(key)
 
     # Collect core evidence even when stationery only offers a body slot.
-    needed = dict.fromkeys(tags + TAG.findall(TEMPLATES[kind]))
+    needed = dict.fromkeys(tags + TAG.findall(TEMPLATES.get(kind, "")))
     positions = {d["id"]: idx for idx, d in enumerate(p["docs"])}
     for k in needed:
         if k in ("Текст письма", "Текст предложения"):
@@ -414,6 +464,8 @@ def assemble(p, order):
         }
         if kind == "offer":
             protected.update({"Работы", "Сумма", "Объём", "Дополнительные работы"})
+        if kind == "custom":
+            protected.update(KEYS)
         for fact in template["facts"]:
             raw, k = fact.get("raw"), fact["key"]
             if not raw or k not in protected:
@@ -444,9 +496,11 @@ def assemble(p, order):
         warning.append(
             "Работы не подтверждены записью журнала. Проектные сведения не подставлены как факт."
         )
-    if not authorities:
+    if not authorities and (kind != "custom" or "Подписант" in tags):
         warning.append("Нет однозначно подтверждённых полномочий подписанта.")
     candidates = list(dict.fromkeys(graph.conflicts))
+    if kind == "custom" and candidates and not error:
+        error = "Устраните противоречия в источниках."
     if error:
         warning.insert(0, error)
     requirements = graph.requirements(job) if kind in ("act", "aosr") else []
@@ -458,6 +512,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
+            *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             text,
             candidates,
             requirements,
@@ -482,12 +537,19 @@ def assemble(p, order):
         "basis": basis,
         "pending": pending,
         "body": body,
-        "title": TITLES[kind],
+        "title": title,
         "fields": fields,
         "requirements": requirements,
         "values": values,
         "records": groups,
         "activeRecord": job.id if job else "",
+        "linkEvidence": [
+            f
+            for k in ("Работы", "Участок", "Конструкция", "Материал", "Партия", "Опора")
+            for f in job.get(k)
+        ]
+        if kind == "custom" and job
+        else [],
         "activeTemplate": template_id,
         "activeBlock": graph.site,
         "activeCompany": graph.company,

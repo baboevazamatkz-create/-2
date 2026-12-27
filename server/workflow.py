@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import artifacts, decisions, knowledge, quantities, rag
+from . import artifacts, decisions, knowledge, matching, quantities, rag
 from .evidence import Evidence, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
@@ -452,6 +452,18 @@ def execute(con, p, cmd, intent, method):
     require(not cmd.task or active, "Неизвестное поручение", 404)
     if cmd.task:
         p["activeTask"] = cmd.task
+    if intent != "restricted" and matching.creation(q):
+        if any(
+            d["kind"] == "custom_form" and matching.title_score(d, q)
+            for d in Evidence(p, q).docs
+        ):
+            intent, method = "custom", "Заголовок подтверждённой формы и карта полей"
+        elif intent == "partial" and matching.work_terms(q):
+            return Result(
+                kind="clarify",
+                intent="search",
+                answer="Уточните название и подтвердите бланк. Прошлое поручение не изменено.",
+            )
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:
         if not active or active["type"] != intent or norm(active["query"]) != norm(q):
@@ -472,7 +484,13 @@ def execute(con, p, cmd, intent, method):
             artifacts.event(
                 active,
                 "План",
-                ("Договоры" if intent == "offer" else REGISTRY[intent].action)
+                (
+                    "Карта полей"
+                    if intent == "custom"
+                    else "Договоры"
+                    if intent == "offer"
+                    else REGISTRY[intent].action
+                )
                 + " · "
                 + TITLES[intent],
                 method=method,
@@ -578,7 +596,7 @@ def execute(con, p, cmd, intent, method):
             "partial"
             if view["stage"] == "review"
             and view["missing"]
-            and active["type"] == "aosr"
+            and active["type"] in ("aosr", "custom")
             else ""
         )
         if intent == "edit" and not active.get("paused"):

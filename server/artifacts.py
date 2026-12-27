@@ -186,7 +186,11 @@ def ensure(con, p, order, *, retry=False):
             event(order, "Проверка", "Хеш не совпал. Требуется восстановление файла.")
     order.pop("artifact", None)
     order.pop("failure", None)
-    if draft["type"] == "aosr" and draft["missing"] and not order.get("partial"):
+    if (
+        draft["type"] in ("aosr", "custom")
+        and draft["missing"]
+        and not order.get("partial")
+    ):
         event(
             order, "Проверка", "Не хватает сведений. Нужен выбор о неполном черновике."
         )

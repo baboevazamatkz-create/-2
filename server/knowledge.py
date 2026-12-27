@@ -193,7 +193,11 @@ def retrieve(p, q):
     }
     focus = {v for k, v in aliases.items() if k in q.casefold()}
     candidates = []
+    from .evidence import current_document
+
     for d in confirmed(p):
+        if not current_document(p["id"], d):
+            continue
         for loc, text, clean, tokens, size in indexed(
             p["id"], d, query, focus, len(q.strip()) < 3
         ):

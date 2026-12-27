@@ -5,9 +5,9 @@ from threading import Lock
 
 import numpy as np
 
-from . import knowledge
+from . import knowledge, matching
 from .documents import FORMS, confirmed
-from .evidence import norm, unique
+from .evidence import norm, unique, current_document
 from .quantities import member, row_name
 
 MODEL = "multilingual-e5-small-761b726d/v1"
@@ -103,6 +103,8 @@ def retrieve(con, p, query, docs, limit=8):
             q = knowledge.encode(["query: " + knowledge.mask(query)])[0]
     hits = []
     for d in docs:
+        if not current_document(p["id"], d):
+            continue
         if d["kind"] in FORMS:
             rows = [
                 (loc, text, clean, knowledge.terms(clean), None)
@@ -154,6 +156,7 @@ def retrieve(con, p, query, docs, limit=8):
                         doc=d["id"],
                         name=d["name"],
                         version=d["version"],
+                        revision=d["revision"],
                         ref=loc,
                         text=text,
                         scope=d["scope"],
@@ -167,6 +170,9 @@ def retrieve(con, p, query, docs, limit=8):
 def answer(con, graph):
     if graph.blocked:
         return " ".join(graph.issues + graph.conflicts), []
+    linked = matching.linked_answer(graph)
+    if linked is not None:
+        return linked
     docs = [d for d in graph.docs if d["kind"] not in FORMS | {"archive"}]
     hits = retrieve(con, graph.p, graph.query, docs)
     q = norm(graph.query)

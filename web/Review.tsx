@@ -473,7 +473,7 @@ export function DraftView({ id }: { id: string }) {
             Форма
             <select value={d.activeTemplate} onChange={(e) => update({ template: e.target.value })}>
               <option value="">Выберите бланк</option>
-              <option value="builtin">Встроенный образец</option>
+              {d.type !== 'custom' && <option value="builtin">Встроенный образец</option>}
               {d.templates.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
@@ -517,7 +517,8 @@ export function DraftView({ id }: { id: string }) {
               </select>
             </label>
           )}
-          {d.activeBlock &&
+          {d.type !== 'custom' &&
+            d.activeBlock &&
             d.activeCompany &&
             (d.artifact.sha256 || Object.keys(d.preferences).length > 0) && (
               <details className="map-panel">
@@ -644,12 +645,14 @@ export function DraftView({ id }: { id: string }) {
               className="btn primary"
               onClick={() =>
                 command(
-                  d.type === 'aosr' && missing && !d.partial ? 'Сделай из того, что есть' : 'Повтори сборку',
+                  (d.type === 'aosr' || d.type === 'custom') && missing && !d.partial
+                    ? 'Сделай из того, что есть'
+                    : 'Повтори сборку',
                   id,
                 )
               }
             >
-              {d.type === 'aosr' && missing && !d.partial
+              {(d.type === 'aosr' || d.type === 'custom') && missing && !d.partial
                 ? 'Создать с пропусками'
                 : d.failure
                   ? 'Повторить сборку'

@@ -135,6 +135,15 @@ def cost(graph, hits):
     if graph.blocked or len(graph.contract_ids) > 1:
         return " ".join(graph.conflicts + graph.issues), []
 
+    from .matching import terms
+
+    keywords = terms(q) - terms(
+        "какая какой сколько сумма выделено заложено стоит стоимость предусмотрено "
+        "отведено объем работы проект нашем оплата бюджет для цена смета по смете"
+    )
+    if graph.site:
+        keywords -= terms(graph.blocks[graph.site]["name"])
+
     def matches(row):
         name = row_name(row)
         if target and target != member(name):
@@ -145,29 +154,7 @@ def cost(graph, hits):
             r"\bна\s+(?:устройств|монтаж|разработ)", q, re.I
         ):
             return not name
-        keywords = {
-            w[:5]
-            for w in re.findall(r"[а-я]{5,}", norm(q))
-            if w[:5]
-            not in {
-                "какая",
-                "сколь",
-                "сумма",
-                "выдел",
-                "залож",
-                "стоит",
-                "стоим",
-                "преду",
-                "отвед",
-                "объем",
-                "работ",
-                "проек",
-                "нашем",
-                "оплат",
-                "бюдже",
-            }
-        }
-        return any(k in norm(name) for k in keywords)
+        return bool(keywords) and keywords <= terms(name)
 
     eligible = [
         r
@@ -252,6 +239,7 @@ def cost(graph, hits):
         and r.valid()
         and member(row_name(r)) == member(row_name(row))
         and activity(row_name(r)) == activity(row_name(row))
+        and (op or norm(row_name(r)) == norm(row_name(row)))
     ]
     for r in designs:
         include(r)

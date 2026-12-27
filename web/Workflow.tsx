@@ -5,6 +5,7 @@ import { Voice } from './Voice'
 import { Modal } from './Panels'
 
 export const tasks: Record<string, string> = {
+  custom: 'Документ по загруженной форме',
   cost: 'Сумма и объём',
   offer: 'Коммерческое предложение',
   advance: 'Условия аванса',
@@ -325,24 +326,26 @@ export function DraftStatus({ draft: d }: { draft: Draft }) {
           ))}
         </details>
       )}
-      <div className="quick-follow">
-        <button
-          disabled={busy}
-          onClick={() =>
-            command(
-              d.type === 'act' || d.type === 'aosr'
-                ? 'Кто должен подписать этот акт?'
-                : 'Кто подписывает письмо?',
-              d.id,
-            )
-          }
-        >
-          Кто подписывает?
-        </button>
-        <button disabled={busy} onClick={() => command('Проверь комплектность', d.id)}>
-          Комплектность
-        </button>
-      </div>
+      {d.type !== 'custom' && (
+        <div className="quick-follow">
+          <button
+            disabled={busy}
+            onClick={() =>
+              command(
+                d.type === 'act' || d.type === 'aosr'
+                  ? 'Кто должен подписать этот акт?'
+                  : 'Кто подписывает письмо?',
+                d.id,
+              )
+            }
+          >
+            Кто подписывает?
+          </button>
+          <button disabled={busy} onClick={() => command('Проверь комплектность', d.id)}>
+            Комплектность
+          </button>
+        </div>
+      )}
       <details className="map-panel">
         <summary>
           <History size={14} /> Ход поручения

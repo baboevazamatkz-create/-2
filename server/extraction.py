@@ -240,7 +240,7 @@ class Reader:
                 continue
             found = {}
             for i, label in enumerate(labels):
-                if re.match(
+                if ALIASES.get(label) == "Работы" or re.match(
                     "^(наименование|материал|позиция|работа|название|ресурс|товар|описание)",
                     label,
                 ):

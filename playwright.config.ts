@@ -15,7 +15,7 @@ export default defineConfig({
   },
   webServer: {
     command: 'python -m uvicorn server.main:app --host 127.0.0.1 --port 3100 --no-access-log',
-    env: { STROYSVOD_DB: '.data/e2e.sqlite3' },
+    env: { STROYSVOD_DB: process.env.BIS_E2E_DB || '.data/e2e.sqlite3' },
     url: 'http://127.0.0.1:3100',
   },
 })

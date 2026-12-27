@@ -27,6 +27,9 @@ def context(p, kind, site, company):
 
 
 def learn(p, draft, action):
+    require(
+        draft["type"] != "custom", "Решение нельзя переносить между разными формами."
+    )
     key = scope(draft["type"], draft["activeBlock"], draft["activeCompany"])
     require(key, "Сначала определите объект и организацию.")
     prefs = p.setdefault("preferences", {})

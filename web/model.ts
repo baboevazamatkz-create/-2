@@ -100,7 +100,7 @@ type Value = Source & {
   validTo?: string
 }
 export type Order = {
-  type: 'offer' | 'letter' | 'act' | 'aosr' | 'delay'
+  type: 'custom' | 'offer' | 'letter' | 'act' | 'aosr' | 'delay'
   partial?: boolean
   authority?: string
   organization?: string
@@ -256,7 +256,8 @@ export function layout(blocks: Block[]): Point[] {
 }
 
 export const labMode = Boolean(document.querySelector('meta[name=bis-lab]'))
-const auth = labMode ? 'stroysvod.bis2.lab' : 'stroysvod.session'
+export const acceptance = !!document.querySelector('meta[name="bis-acceptance"]')
+const auth = acceptance ? 'stroysvod.acceptance.v1' : labMode ? 'stroysvod.bis2.lab' : 'stroysvod.session'
 export async function request(path: string, method = 'GET', data?: unknown, binary = false) {
   const token = localStorage.getItem(auth)
   const headers: Record<string, string> = {}

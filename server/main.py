@@ -1,6 +1,7 @@
 """Small single-host workspace API. One isolated database namespace per browser."""
 
 import json
+import os
 import secrets
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
@@ -55,14 +56,18 @@ async def lifespan(application):
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-app.include_router(integrations)
-app.mount("/mcp", endpoint)
+ACCEPTANCE = os.environ.get("BIS_ACCEPTANCE") == "1"
+if not ACCEPTANCE:
+    app.include_router(integrations)
+    app.mount("/mcp", endpoint)
 workers = BoundedSemaphore(2)
 
 
 @app.middleware("http")
 async def headers(request: Request, call_next):
     if request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
+        if ACCEPTANCE:
+            return JSONResponse({"detail": "На стенде MCP отключён"}, 403)
         blocked = authorize_mcp(request)
         if blocked is not None:
             return blocked
@@ -203,7 +208,13 @@ def edit(owner, pid):
 def session():
     token = secrets.token_urlsafe(32)
     owner = sha256(token.encode()).hexdigest()
-    pair = field_lab() if LAB else demo()
+    if ACCEPTANCE:
+        pair = (
+            graph.new_project(graph.Import(project=graph.Project(name="Приёмка"))),
+            [],
+        )
+    else:
+        pair = field_lab() if LAB else demo()
     with database() as con:
         con.execute("INSERT INTO owners VALUES (?,?,?)", (owner, graph.ROLES[0], ""))
         create(con, owner, pair)
@@ -580,8 +591,6 @@ def spec(pid: str, owner: Owner):
 def search(pid: str, q: str, owner: Owner):
     with database() as con:
         p = project(con, owner, pid)
-        if not rag.indexed(con, p):
-            return knowledge.retrieve(p, q[:300])
         from .documents import confirmed
 
         return rag.retrieve(con, p, q[:300], list(confirmed(p)))
@@ -600,6 +609,10 @@ if (ROOT / "dist").exists():
     @app.api_route("/index.html", methods=["GET", "HEAD"])
     def home():
         html = (ROOT / "dist" / "index.html").read_text("utf-8")
+        if ACCEPTANCE:
+            html = html.replace(
+                "<head>", '<head><meta name="bis-acceptance" content="1">'
+            )
         if LAB:
             html = html.replace("<head>", '<head><meta name="bis-lab" content="1">')
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})

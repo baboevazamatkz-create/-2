@@ -21,6 +21,7 @@ KINDS = {
     "standard": "Регламент или требование",
     "estimate": "Ведомость или смета",
     "schedule": "График",
+    "custom_form": "Бланк по заголовку и карте полей",
     "offer_form": "Бланк коммерческого предложения",
     "subcontract": "Договор субподряда",
     "letter_form": "Бланк письма",
@@ -48,11 +49,17 @@ def classify(d):
     keys = {f["key"] for f in d["facts"]}
     if re.search(r"образец|входящ|архивн|пример заполн", source):
         return "archive"
-    if re.search("коммерческ.*предложени|\\bкп\\b", name) and name.endswith(".docx"):
+    if (
+        not d.get("slots")
+        and re.search("коммерческ.*предложени|\\bкп\\b", name)
+        and name.endswith(".docx")
+    ):
         return "offer_form"
     if d.get("slots") or "{{" in text or "[[" in text:
         if re.search(r"^\s*(?:приказ|доверенност)", head[:70]):
             return "archive"
+        if d.get("slots"):
+            source = head
         if re.search("коммерческ.{0,10}предложени", source):
             return "offer_form"
         if re.search("аоср|освидетельствовани.{0,10}скрыт", source):
@@ -63,8 +70,12 @@ def classify(d):
             return "pause_form"
         if "перенос" in source and "срок" in source:
             return "delay_form"
-        if re.search(r"письм|бланк|адресат|кому:|отправитель|уведомлени", source):
+        if re.search(r"письм|уведомлени|текст обращения", source) or re.match(
+            r"^бланк\s*(?:\n|$)", source
+        ):
             return "letter_form"
+        if d.get("slots") and name.endswith(".docx"):
+            return "custom_form"
         return "archive"
     if re.match(r"^договор\b", name) and not re.search("субподряд|соглашени", name):
         return "contract"
