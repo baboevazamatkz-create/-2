@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
-import { execFileSync } from 'node:child_process'
+import { wordFixture, uploadFixture } from './word-fixture'
 import { existsSync } from 'node:fs'
 
 async function lab(page: Page) {
@@ -52,12 +52,9 @@ test('Хандыга · условное согласие, тот же файл 
 test('Подсказка E5 для незнакомой метки требует решения инженера', async ({ page }) => {
   test.skip(!existsSync('.data/e5/model_quantized.onnx'), 'Требуется локальная E5')
   await lab(page)
-  const buffer = execFileSync('python', [
-    '-c',
-    'import sys,docx; d=docx.Document(); d.add_heading("Акт освидетельствования скрытых работ"); d.add_paragraph("{{Название строительного объекта}}"); d.add_paragraph("{{Работы}}"); d.save(sys.stdout.buffer)',
-  ])
+  const buffer = wordFixture('import sys,docx; d=docx.Document(); d.add_heading("Акт освидетельствования скрытых работ"); d.add_paragraph("{{Название строительного объекта}}"); d.add_paragraph("{{Работы}}"); d.save(sys.argv[-1])')
   await page.getByTitle('Загрузить', { exact: true }).click()
-  await page.locator('input[accept^=".pdf"]').setInputFiles({
+  await uploadFixture(page, {
     name: 'Другая форма.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer,

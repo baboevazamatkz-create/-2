@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 
@@ -30,7 +31,7 @@ class RegistrySchemaUpgrade(unittest.TestCase):
             )
             payload = "Синтетический исходный документ\n".encode()
             digest = hashlib.sha256(payload).hexdigest()
-            with sqlite3.connect(path) as con:
+            with closing(sqlite3.connect(path)) as con, con:
                 con.executescript("""
                     CREATE TABLE owners(id TEXT PRIMARY KEY,role TEXT,active TEXT);
                     CREATE TABLE projects(id TEXT PRIMARY KEY,owner TEXT,name TEXT,state TEXT);
@@ -66,7 +67,7 @@ class RegistrySchemaUpgrade(unittest.TestCase):
                     capture_output=True,
                     timeout=30,
                 )
-                with sqlite3.connect(path) as con:
+                with closing(sqlite3.connect(path)) as con, con:
                     self.assertEqual(
                         con.execute("SELECT state FROM projects").fetchone()[0], state
                     )

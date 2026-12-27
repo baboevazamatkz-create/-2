@@ -78,7 +78,10 @@ def main():
     if windows:
         from server.windows_limits import limit_worker
 
-        limit_worker(7 * 1024**3, 80, 3)
+        # The Windows Job CPU limit is cumulative across every worker thread
+        # (unlike the 90-second parent wall clock). Shared CPU runners can
+        # need over 80 CPU-seconds to read a full constrained prompt.
+        limit_worker(7 * 1024**3, 240, 3)
     else:
         import resource
 
@@ -132,7 +135,7 @@ def main():
     if windows:
         # Job remains open in this Python worker and includes every child.
         # Native Windows code cannot inherit a Linux seccomp filter.
-        raise SystemExit(subprocess.run(args, timeout=85).returncode)
+        raise SystemExit(subprocess.run(args, timeout=145).returncode)
     env = {**os.environ, "LD_LIBRARY_PATH": str(Path(binary).parent)}
     os.execve(binary, args, env)
 

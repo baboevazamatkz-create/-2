@@ -336,7 +336,7 @@ def complete(prompt_text, schema_value, mode="fields"):
                     close_fds=True,
                 )
                 try:
-                    returncode = process.wait(timeout=90)
+                    returncode = process.wait(timeout=150 if windows else 90)
                 except subprocess.TimeoutExpired:
                     try:
                         process.kill() if windows else os.killpg(process.pid, signal.SIGKILL)
