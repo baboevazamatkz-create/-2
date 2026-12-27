@@ -1,20 +1,21 @@
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
+import { wordFixture, uploadFixture } from './word-fixture'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 test('Произвольная корреспонденция: бланк организации, черновик и несохранённый текст', async ({ page }) => {
   const marker = randomBytes(4).toString('hex')
   const name = 'Бланк переписки ' + marker + '.docx'
-  const raw = execFileSync('python', ['-c', `
+  const raw = wordFixture(`
 import sys,docx
 d=docx.Document()
 d.sections[0].header.paragraphs[0].text="Фирменная шапка"
 d.add_paragraph("Исходящая корреспонденция")
 d.add_paragraph("{{Текст письма}}")
 d.add_paragraph("Подпись: {{Подписант}}")
-d.save(sys.stdout.buffer)
-`])
+d.save(sys.argv[-1])
+`)
   await page.goto('/')
   await page.locator('.base-launch').click()
   await page.getByText('Свой проект', { exact: true }).click()
@@ -24,7 +25,7 @@ d.save(sys.stdout.buffer)
   await page.getByText('Создать и подключить базы').click()
   const bases = page.getByRole('dialog', { name: 'Три базы помощника' })
   await page.getByTitle('Добавить · База организации').click()
-  await page.locator('input[accept^=".pdf"]').setInputFiles({name, mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer:raw})
+  await uploadFixture(page, {name, mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer:raw})
   const review = page.getByRole('dialog', { name })
   await expect(review).toBeVisible()
   // SourceSetup's native implicit label includes its option text for exact-label
@@ -82,7 +83,7 @@ print(d.sections[0].header.paragraphs[0].text)
 print("\\n".join(p.text for p in d.paragraphs))
 `],{input:bytes,encoding:'utf8'})
   expect(text).toContain('Фирменная шапка')
-  expect(text).toContain(userText)
+  expect(text.replace(/\r\n/g, '\n')).toContain(userText)
   expect(text).toContain('⟦Подписант⟧')
   expect(text).not.toContain('приостанов')
   await body.fill('Несохранённый черновик')

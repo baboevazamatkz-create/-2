@@ -10,6 +10,8 @@ from fastapi import HTTPException
 from test_correspondence import stationery
 from test_shared_library import grant, project, promote, session, snapshot, upload
 
+from synthetic_model_diagnostics import synthetic_model_diagnostics
+
 from server import correspondence_suggestion as cs
 from server import local_intent
 from server.storage import identity
@@ -182,6 +184,7 @@ class Wording(unittest.TestCase):
     @unittest.skipUnless(
         local_intent.available(), "Опциональная Qwen3-4B не установлена"
     )
+    @synthetic_model_diagnostics
     def test_actual_offline_model_unseen_topic_no_persist_until_save(self):
         self.toggle(True).raise_for_status()
         before = snapshot(self.c, self.target)["project"]

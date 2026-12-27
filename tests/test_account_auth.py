@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 ACCOUNT_CASE = """
@@ -113,7 +114,7 @@ class AccountAuth(unittest.TestCase):
                 '{"docs":[],"blocks":[],"drafts":[],"links":[],"version":1}',
             )
             data = ("legacy-fixture", "legacy-doc", b"unchanged synthetic original")
-            with sqlite3.connect(db) as con:
+            with closing(sqlite3.connect(db)) as con, con:
                 con.executescript(
                     "CREATE TABLE owners(id TEXT PRIMARY KEY,role TEXT,active TEXT); CREATE TABLE projects(id TEXT PRIMARY KEY,owner TEXT,name TEXT,state TEXT); CREATE TABLE files(project TEXT,doc TEXT,data BLOB, PRIMARY KEY(project,doc));"
                 )
@@ -125,7 +126,7 @@ class AccountAuth(unittest.TestCase):
                 con.execute("INSERT INTO files VALUES (?,?,?)", data)
             db.chmod(0o600)
             self.run_case(db, ACCOUNT_CASE, LEGACY_TEST_TOKEN=legacy_token)
-            with sqlite3.connect(db) as con:
+            with closing(sqlite3.connect(db)) as con, con:
                 self.assertEqual(
                     con.execute(
                         "SELECT * FROM projects WHERE id=?", (project[0],)

@@ -10,6 +10,8 @@ from unittest.mock import patch
 from docx import Document
 from test_shared_library import grant, project, promote, session, snapshot, upload
 
+from synthetic_model_diagnostics import synthetic_model_diagnostics
+
 from server import excerpt_intent, local_intent, rag, workflow
 from server.shared_library import project_view
 from server.storage import database
@@ -270,6 +272,7 @@ class ExcerptIntent(unittest.TestCase):
     @unittest.skipUnless(
         local_intent.available(), "Опциональная Qwen3-4B не установлена"
     )
+    @synthetic_model_diagnostics
     def test_actual_local_qwen_selects_relevant_excerpt_not_decoys(self):
         self.toggle(live=True)
         self.assert_quote(self.ask())

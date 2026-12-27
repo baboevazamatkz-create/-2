@@ -1,23 +1,21 @@
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
+import { wordFixture, uploadFixture } from './word-fixture'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 test('Подтверждение профиля плановой формы, устаревшая версия и редактируемый Word', async ({ page }) => {
   const marker = randomBytes(4).toString('hex')
   const name = 'Лист ' + marker + '.docx'
-  const raw = execFileSync('python', [
-    '-c',
-    `
+  const raw = wordFixture(`
 import sys, docx
 d = docx.Document()
 d.add_heading("Лист планирования", 1)
 for label in ("Работы","Объём","Единица","Номер зоны"):
     p = d.add_paragraph(label + ": ")
     p.add_run("{{" + label + "}}")
-d.save(sys.stdout.buffer)
-`,
-  ])
+d.save(sys.argv[-1])
+`)
   await page.goto('/')
   await page.locator('.base-launch').click()
   await page.getByText('Свой проект', { exact: true }).click()
@@ -28,7 +26,7 @@ d.save(sys.stdout.buffer)
   const bases = page.getByRole('dialog', { name: 'Три базы помощника' })
   const upload = async (base: string, name: string, buffer: Buffer, mimeType: string) => {
     await page.getByTitle('Добавить · ' + base).click()
-    await page.locator('input[accept^=".pdf"]').setInputFiles({ name, mimeType, buffer })
+    await uploadFixture(page, { name, mimeType, buffer })
     await page.getByText('Подтвердить данные', { exact: true }).click()
     await expect(bases.locator('.base-file').filter({ hasText: name })).toBeVisible()
   }

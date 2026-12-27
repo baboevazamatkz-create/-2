@@ -9,7 +9,9 @@ import sys
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = {".md", ".py", ".ts", ".tsx", ".css", ".svg", ".html", ".mjs", ".sh", ".ps1"}
+SOURCE = {
+    ".md", ".py", ".ts", ".tsx", ".css", ".svg", ".html", ".mjs", ".sh", ".ps1", ".cmd"
+}
 CI_WORKFLOW = ".github/workflows/acceptance.yml"
 OTHER = {
     CI_WORKFLOW,

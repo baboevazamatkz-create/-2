@@ -1,8 +1,8 @@
-"""Run the pinned model only under a local network deny filter. Linux only."""
+"""Run the pinned model only under a local network deny filter. Linux seccomp or Windows resource-limited synthetic pilot."""
 
 import contextlib
 import os
-import resource
+import subprocess
 import sys
 from pathlib import Path
 
@@ -66,7 +66,7 @@ CORRESPONDENCE_SYSTEM = (
 
 def main():
     if (
-        sys.platform != "linux"
+        sys.platform not in {"linux", "win32"}
         or len(sys.argv) != 6
         or sys.argv[5] not in {"fields", "forms", "excerpts", "correspondence"}
     ):
@@ -74,19 +74,44 @@ def main():
     binary, model, prompt, schema = (
         str(Path(x).resolve(strict=True)) for x in sys.argv[1:5]
     )
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_CPU, (75, 80))
-    resource.setrlimit(resource.RLIMIT_AS, (7 * 1024**3, 7 * 1024**3))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (131072, 131072))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
-    with contextlib.redirect_stdout(sys.stderr):
-        offline()
+    windows = sys.platform == "win32"
+    if windows:
+        from server.windows_limits import limit_worker
+
+        # The Windows Job CPU limit is cumulative across every worker thread
+        # (unlike the 90-second parent wall clock). Shared CPU runners can
+        # need over 80 CPU-seconds to read a full constrained prompt.
+        limit_worker(7 * 1024**3, 240, 3)
+    else:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CPU, (75, 80))
+        resource.setrlimit(resource.RLIMIT_AS, (7 * 1024**3, 7 * 1024**3))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (131072, 131072))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+        with contextlib.redirect_stdout(sys.stderr):
+            offline()
+    system_prompt = {
+        "fields": SYSTEM,
+        "forms": FORM_SYSTEM,
+        "excerpts": EXCERPT_SYSTEM,
+        "correspondence": CORRESPONDENCE_SYSTEM,
+    }[sys.argv[5]]
+    # Windows narrow char** argv may encode Russian using an ANSI codepage.
+    # The verified b13368 runner supports --system-prompt-file (-sysf).
+    if windows:
+        system_file = Path(prompt).parent / "system.txt"
+        system_file.write_bytes(system_prompt.encode("utf-8"))
+        system_args = ["-sysf", system_file.name]
+    else:
+        system_args = ["-sys", system_prompt]
     args = [
         binary,
         "-m",
         model,
         "-jf",
-        schema,
+        Path(schema).name if windows else schema,
         "--offline",
         "--conversation",
         "--single-turn",
@@ -109,18 +134,16 @@ def main():
         "0",
         "--seed",
         "42",
-        "-sys",
-        {
-            "fields": SYSTEM,
-            "forms": FORM_SYSTEM,
-            "excerpts": EXCERPT_SYSTEM,
-            "correspondence": CORRESPONDENCE_SYSTEM,
-        }[sys.argv[5]],
+        *system_args,
         "-f",
-        prompt,
+        Path(prompt).name if windows else prompt,
     ]
     os.chdir(str(Path(prompt).parent))
     os.umask(0o077)
+    if windows:
+        # Job remains open in this Python worker and includes every child.
+        # Native Windows code cannot inherit a Linux seccomp filter.
+        raise SystemExit(subprocess.run(args, timeout=145).returncode)
     env = {**os.environ, "LD_LIBRARY_PATH": str(Path(binary).parent)}
     os.execve(binary, args, env)
 

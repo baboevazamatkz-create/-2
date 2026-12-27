@@ -2,6 +2,7 @@
 
 import io
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -259,7 +260,7 @@ class TestWorkspace(unittest.TestCase):
     )
     def test_russian_scan(self):
         image = Image.new("RGB", (1300, 245), "white")
-        font = ImageFont.truetype("DejaVuSans.ttf", 54)
+        font = ImageFont.truetype("arial.ttf" if sys.platform == "win32" else "DejaVuSans.ttf", 54)
         ImageDraw.Draw(image).text(
             (65, 80), "Заказчик: Тестовая компания", fill="black", font=font
         )

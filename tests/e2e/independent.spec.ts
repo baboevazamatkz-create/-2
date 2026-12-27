@@ -1,23 +1,20 @@
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
+import { wordFixture, uploadFixture } from './word-fixture'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 test('Незнакомая форма из трёх баз и повторное скачивание после перезагрузки', async ({ page }) => {
   const marker = randomBytes(4).toString('hex')
-  const form = execFileSync('python', [
-    '-c',
-    `
+  const form = wordFixture(`
 import sys, docx
 d = docx.Document()
 d.add_heading("Лист наладки " + sys.argv[1], 1)
 d.add_paragraph("{{Работы}}")
 d.add_paragraph("{{Протокол}}")
 d.add_paragraph("{{Требуется}}")
-d.save(sys.stdout.buffer)
-`,
-    marker,
-  ])
+d.save(sys.argv[-1])
+`, [marker])
   await page.goto('/')
   await page.locator('.base-launch').click()
   await page.getByText('Свой проект', { exact: true }).click()
@@ -27,7 +24,7 @@ d.save(sys.stdout.buffer)
   await page.getByText('Создать и подключить базы').click()
   const upload = async (base: string, name: string, data: string | Buffer) => {
     await page.getByTitle('Добавить · ' + base).click()
-    await page.locator('input[accept^=".pdf"]').setInputFiles({
+    await uploadFixture(page, {
       name,
       mimeType:
         typeof data === 'string'

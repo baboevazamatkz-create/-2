@@ -34,7 +34,7 @@ def main():
             cwd=ROOT,
             check=True,
         )
-        npm = shutil.which("npm")
+        npm = shutil.which("npm.cmd" if sys.platform == "win32" else "npm")
         if not npm:
             raise RuntimeError("npm не найден")
         subprocess.run([npm, "run", "build"], env=env, cwd=ROOT, check=True)

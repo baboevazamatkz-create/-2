@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -22,6 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BINARY_SHA = "7119bef261611b26f326f7c4da4dc3fdeb7bb28e2faf1ec392bda7b21215ef52"
 BUNDLE_SHA = "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83"
 BUNDLE_NAME = "llama-b13368-bin-ubuntu-x64.tar.gz"
+WIN_BINARY_SHA = "3bea3a2ed9a75a57daeb5148886d4811fe62d45f4d12d851750e0a0fcfcc995d"
+WIN_BUNDLE_SHA = "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f"
+WIN_BUNDLE_NAME = "llama-b13368-bin-win-cpu-x64.zip"
 MODEL_SHA = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
 FIELDS = (
     "Требуется",
@@ -81,12 +85,15 @@ class Proposal(BaseModel):
 
 def paths():
     directory = os.environ.get("BIS_LOCAL_LLM_DIR")
-    if sys.platform != "linux" or not directory:
+    if sys.platform not in {"linux", "win32"} or not directory:
+        return None
+    windows = sys.platform == "win32"
+    if windows and os.environ.get("BIS_WINDOWS_PILOT") != "1":
         return None
     try:
         base = Path(directory).expanduser().resolve(strict=True)
-        runtime = base / "llama-b13368"
-        raw_binary = runtime / "llama-completion"
+        runtime = base / ("llama-b13368-win" if windows else "llama-b13368")
+        raw_binary = runtime / ("llama-completion.exe" if windows else "llama-completion")
         raw_model = base / "qwen3.gguf"
         if runtime.is_symlink() or raw_binary.is_symlink() or raw_model.is_symlink():
             return None
@@ -153,12 +160,34 @@ def runtime_manifest(bundle, identity):
     return expected
 
 
+@lru_cache(maxsize=3)
+def windows_runtime_manifest(bundle, identity):
+    if not verified(bundle, WIN_BUNDLE_SHA):
+        return None
+    expected = {}
+    with zipfile.ZipFile(bundle) as archive:
+        for member in archive.infolist():
+            name = member.filename
+            mode = member.external_attr >> 16
+            if (
+                not name or name in (".", "..") or "/" in name or "\\" in name
+                or ":" in name or member.is_dir()
+                or (mode & 0o170000) == 0o120000
+                or name.casefold() in {key.casefold() for key in expected}
+            ):
+                return None
+            with archive.open(member) as stream:
+                expected[name] = ("file", sha256_file(stream))
+    return expected
+
+
 def verify_runtime(binary, model):
-    bundle = binary.parent.parent / BUNDLE_NAME
+    windows = sys.platform == "win32"
+    bundle = binary.parent.parent / (WIN_BUNDLE_NAME if windows else BUNDLE_NAME)
     if bundle.is_symlink() or not bundle.is_file() or model.is_symlink():
         return False
     s = bundle.stat()
-    expected = runtime_manifest(
+    expected = (windows_runtime_manifest if windows else runtime_manifest)(
         bundle, (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
     )
     if not expected or {p.name for p in binary.parent.iterdir()} != set(expected):
@@ -174,7 +203,7 @@ def verify_runtime(binary, model):
                 return False
         elif path.is_symlink() or not path.is_file() or not verified(path, identity):
             return False
-    return verified(binary, BINARY_SHA) and verified(model, MODEL_SHA)
+    return verified(binary, WIN_BINARY_SHA if windows else BINARY_SHA) and verified(model, MODEL_SHA)
 
 
 def available():
@@ -188,7 +217,7 @@ def verify_installation():
         return False
     try:
         return verify_runtime(*config)
-    except (OSError, ValueError, tarfile.TarError):
+    except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile):
         return False
 
 
@@ -263,8 +292,8 @@ def complete(prompt_text, schema_value, mode="fields"):
                 path / "schema.json",
                 path / "result.txt",
             )
-            prompt.write_text(prompt_text, "utf-8")
-            schema.write_text(json.dumps(schema_value, ensure_ascii=False), "utf-8")
+            prompt.write_bytes(prompt_text.encode("utf-8"))
+            schema.write_bytes(json.dumps(schema_value, ensure_ascii=False).encode("utf-8"))
             # Only known variables reach the worker, no provider tokens or user data in argv.
             env = {
                 "PATH": "/usr/bin:/bin",
@@ -273,6 +302,19 @@ def complete(prompt_text, schema_value, mode="fields"):
                 "TMPDIR": str(path),
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
+            windows = sys.platform == "win32"
+            if windows:
+                system = os.environ.get("SystemRoot", r"C:\Windows")
+                env = {
+                    "SystemRoot": system,
+                    "WINDIR": system,
+                    "PATH": str(Path(system) / "System32"),
+                    "TEMP": str(path),
+                    "TMP": str(path),
+                    "USERPROFILE": str(path),
+                    "PYTHONUTF8": "1",
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                }
             with output.open("wb") as f:
                 process = subprocess.Popen(
                     [
@@ -290,14 +332,14 @@ def complete(prompt_text, schema_value, mode="fields"):
                     stdin=subprocess.DEVNULL,
                     stdout=f,
                     stderr=subprocess.DEVNULL,
-                    start_new_session=True,
+                    start_new_session=not windows,
                     close_fds=True,
                 )
                 try:
-                    returncode = process.wait(timeout=90)
+                    returncode = process.wait(timeout=150 if windows else 90)
                 except subprocess.TimeoutExpired:
                     try:
-                        os.killpg(process.pid, signal.SIGKILL)
+                        process.kill() if windows else os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     process.wait()
@@ -305,7 +347,7 @@ def complete(prompt_text, schema_value, mode="fields"):
             if returncode != 0 or output.stat().st_size > 16384:
                 return ""
             return output.read_text("utf-8")
-    except (OSError, ValueError, tarfile.TarError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, subprocess.TimeoutExpired):
         return ""
     finally:
         WORKERS.release()
