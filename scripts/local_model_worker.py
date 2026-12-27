@@ -1,8 +1,8 @@
-"""Run the pinned model only under a local network deny filter. Linux only."""
+"""Run the pinned model only under a local network deny filter. Linux seccomp or Windows resource-limited synthetic pilot."""
 
 import contextlib
 import os
-import resource
+import subprocess
 import sys
 from pathlib import Path
 
@@ -66,7 +66,7 @@ CORRESPONDENCE_SYSTEM = (
 
 def main():
     if (
-        sys.platform != "linux"
+        sys.platform not in {"linux", "win32"}
         or len(sys.argv) != 6
         or sys.argv[5] not in {"fields", "forms", "excerpts", "correspondence"}
     ):
@@ -74,13 +74,21 @@ def main():
     binary, model, prompt, schema = (
         str(Path(x).resolve(strict=True)) for x in sys.argv[1:5]
     )
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_CPU, (75, 80))
-    resource.setrlimit(resource.RLIMIT_AS, (7 * 1024**3, 7 * 1024**3))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (131072, 131072))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
-    with contextlib.redirect_stdout(sys.stderr):
-        offline()
+    windows = sys.platform == "win32"
+    if windows:
+        from server.windows_limits import limit_worker
+
+        limit_worker(7 * 1024**3, 80, 3)
+    else:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CPU, (75, 80))
+        resource.setrlimit(resource.RLIMIT_AS, (7 * 1024**3, 7 * 1024**3))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (131072, 131072))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+        with contextlib.redirect_stdout(sys.stderr):
+            offline()
     args = [
         binary,
         "-m",
@@ -121,6 +129,10 @@ def main():
     ]
     os.chdir(str(Path(prompt).parent))
     os.umask(0o077)
+    if windows:
+        # Job remains open in this Python worker and includes every child.
+        # Native Windows code cannot inherit a Linux seccomp filter.
+        raise SystemExit(subprocess.run(args, timeout=85).returncode)
     env = {**os.environ, "LD_LIBRARY_PATH": str(Path(binary).parent)}
     os.execve(binary, args, env)
 

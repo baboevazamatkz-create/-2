@@ -479,6 +479,18 @@ class Reader:
         )
 
 
+def parser_environment():
+    if sys.platform != "win32":
+        return None  # Linux inherits the OS sandbox and existing behavior.
+    # Do not expose arbitrary provider credentials or proxy variables to
+    # Windows parser/OCR children. This is not an OS network prohibition.
+    permitted = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PROGRAMFILES",
+                 "PROGRAMFILES(X86)", "PROGRAMDATA"}
+    env = {key: value for key, value in os.environ.items() if key.upper() in permitted}
+    env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    return env
+
+
 def extract(name, data):
     ext = name.rsplit(".", 1)[-1].lower()
     require(
@@ -493,6 +505,7 @@ def extract(name, data):
             capture_output=True,
             check=False,
             timeout=60,
+            env=parser_environment(),
         )
     except subprocess.TimeoutExpired:
         require(False, "Обработка заняла больше минуты. Разделите файл.")
@@ -517,6 +530,7 @@ def render_scan(data, ext, page):
             timeout=18,
             capture_output=True,
             check=False,
+            env=parser_environment(),
         )
     except subprocess.TimeoutExpired:
         require(False, "Превышено время обработки страницы")
@@ -549,6 +563,11 @@ if __name__ == "__main__":
 
         resource.setrlimit(resource.RLIMIT_AS, (1_500_000_000, 1_500_000_000))
         resource.setrlimit(resource.RLIMIT_CPU, (45, 48))
+    elif sys.platform == "win32":
+        from .windows_limits import limit_worker
+
+        limit_worker(1_500_000_000, 48, 4)
+        sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) == 3:
         raster(sys.stdin.buffer.read(), sys.argv[1], int(sys.argv[2]))
         sys.exit(0)

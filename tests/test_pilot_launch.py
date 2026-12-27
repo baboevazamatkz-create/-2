@@ -18,7 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@unittest.skipUnless(sys.platform == "linux", "Linux seccomp pilot")
+@unittest.skipUnless(sys.platform in {"linux", "win32"}, "Supported account pilot")
 class PilotLaunch(unittest.TestCase):
     def test_clean_account_pilot_ignores_inherited_mode_and_database(self):
         with tempfile.TemporaryDirectory(prefix="bis-pilot-test-") as tmp:
@@ -43,19 +43,27 @@ class PilotLaunch(unittest.TestCase):
             outside = parent / "untouched.sqlite3"
             marker = secrets.token_bytes(32)
             outside.write_bytes(marker)
-            db = root / ".data/account-pilot.sqlite3"
+            windows = sys.platform == "win32"
+            db = root / ".data" / ("account-pilot-win.sqlite3" if windows else "account-pilot.sqlite3")
             env = {
                 **os.environ,
                 "BIS_AUTH_MODE": "demo",
                 "BIS_LAB": "1",
                 "BIS_ACCEPTANCE": "0",
                 "STROYSVOD_DB": str(outside),
+                "PYTHONUTF8": "1",
             }
             launch = [sys.executable, "scripts/pilot.py", "serve", "--lexical"]
             with closing(socket.socket()) as trial:
                 trial.bind(("127.0.0.1", 0))
                 port = trial.getsockname()[1]
             launch += ["--port", str(port)]
+            if windows:
+                refused = subprocess.run(launch, cwd=root, env=env, capture_output=True, encoding="utf-8", timeout=15)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("--windows-pilot", refused.stderr)
+                self.assertFalse(db.exists())
+                launch.append("--windows-pilot")
             # No accounts means no listening application and no automatic registration.
             stopped = subprocess.run(
                 launch,
@@ -63,7 +71,7 @@ class PilotLaunch(unittest.TestCase):
                 cwd=root,
                 env=env,
                 timeout=30,
-                text=True,
+                encoding="utf-8",
                 capture_output=True,
             )
             self.assertNotEqual(stopped.returncode, 0)
@@ -87,7 +95,7 @@ class PilotLaunch(unittest.TestCase):
                     "BIS_LAB": "0",
                     "STROYSVOD_DB": str(db),
                 },
-                text=True,
+                encoding="utf-8",
                 input=password,
                 capture_output=True,
                 timeout=30,
@@ -111,7 +119,7 @@ class PilotLaunch(unittest.TestCase):
                 except HTTPError as exc:
                     return exc.code, exc.read()
 
-            with tempfile.TemporaryFile(mode="w+t") as log:
+            with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as log:
                 proc = subprocess.Popen(
                     launch,
                     cwd=root,
@@ -146,8 +154,11 @@ class PilotLaunch(unittest.TestCase):
                     workspace = json.loads(body)
                     token = workspace["token"]
                     self.assertFalse(workspace["project"]["docs"])
+                    if windows:
+                        self.assertFalse(workspace["canPreview"])
                     self.assertEqual(request("/api/workspace", token=token)[0], 200)
                     self.assertEqual(request("/mcp", token=token)[0], 403)
+                    self.assertEqual(request("/api/p/" + workspace["project"]["id"] + "/integrations", token=token)[0], 404)
                     self.assertEqual(outside.read_bytes(), marker)
                 finally:
                     proc.terminate()
@@ -158,6 +169,6 @@ class PilotLaunch(unittest.TestCase):
                         proc.wait(timeout=10)
                 log.seek(0)
                 result = log.read()
-                self.assertIn("seccomp", result)
+                self.assertIn("Windows: локальный учебный пилот" if windows else "seccomp", result)
                 self.assertNotIn(password, result)
                 self.assertNotIn(token, result)

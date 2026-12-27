@@ -5,6 +5,7 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from hashlib import sha256
@@ -24,7 +25,7 @@ OFFICE = shutil.which("soffice") or shutil.which("libreoffice")
 
 def document(*lines):
     d = Document()
-    d.styles["Normal"].font.name = "DejaVu Sans"
+    d.styles["Normal"].font.name = "Arial" if sys.platform == "win32" else "DejaVu Sans"
     d.styles["Normal"].font.size = Pt(12)
     for line in lines:
         d.add_paragraph(line)
@@ -49,7 +50,7 @@ def two_page_pdf(first, second):
         env = {
             k: v
             for k, v in os.environ.items()
-            if k in {"PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "FONTCONFIG_FILE"}
+            if k in {"PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "FONTCONFIG_FILE", "SystemRoot", "SYSTEMROOT", "WINDIR"}
         }
         env.update(
             HOME=folder, TMPDIR=folder, TMP=folder, TEMP=folder, XDG_CACHE_HOME=folder

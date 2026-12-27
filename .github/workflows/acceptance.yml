@@ -77,3 +77,76 @@ jobs:
         run: |
           python scripts/release.py "$RUNNER_TEMP/bis-ci-release"
           (cd "$RUNNER_TEMP/bis-ci-release" && sha256sum -c BIS-*.zip.sha256)
+
+  windows-pilot:
+    # Native Windows kernel, not WSL or Wine. Public standard runner.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      BIS_WINDOWS_PILOT: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      BIS_AUTH_MODE: local
+      BIS_ACCEPTANCE: '0'
+      BIS_LAB: '0'
+    steps:
+      - name: Checkout source only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install test-only document tools
+        shell: pwsh
+        run: |
+          if (-not (Get-Command pandoc.exe -ErrorAction SilentlyContinue)) {
+            choco install pandoc -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Pandoc installation failed' }
+          }
+          if (-not (Test-Path 'C:\Program Files\LibreOffice\program\soffice.com')) {
+            choco install libreoffice-fresh -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'LibreOffice installation failed' }
+          }
+          'C:\Program Files\LibreOffice\program' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          'C:\Program Files\Pandoc' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Native user setup (including the pinned local model)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows.ps1 -SetupOnly -WithModel -NoPrompt
+          if ($LASTEXITCODE -ne 0) { throw 'Native BIS setup failed' }
+          foreach ($relative in @('.venv-win\Scripts', '.data\windows-tools\node\node-v24.24.0-win-x64', '.data\windows-tools\tesseract', '.data\windows-tools\uv')) {
+            $path = Join-Path $PWD $relative
+            if (-not (Test-Path $path)) { throw "Missing setup directory: $path" }
+            $path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          "BIS_LOCAL_LLM_DIR=$(Join-Path $PWD '.data\local-intent')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify the native interpreter and install Chromium
+        id: prepare_windows
+        shell: pwsh
+        run: |
+          python -c "import sys; assert sys.platform=='win32' and sys.version_info[:2]==(3,12); print(sys.executable)"
+          if ($LASTEXITCODE -ne 0) { throw 'Wrong Python' }
+          python -c "from server import local_intent as l; from server import knowledge; assert l.available() and l.verify_installation(); assert knowledge.semantic_enabled()"
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned resources not verified' }
+          node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(2)'
+          if ($LASTEXITCODE -ne 0) { throw 'Wrong Node' }
+          npx.cmd --no-install playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed' }
+          $chrome = node --input-type=module -e 'import {chromium} from "@playwright/test"; console.log(chromium.executablePath())'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $chrome)) { throw 'Chromium not found' }
+          "CHROMIUM_PATH=$chrome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Independent API acceptance and complete native backend regression
+        if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' }}
+        shell: pwsh
+        run: python -m unittest discover -v -s tests
+      - name: Real Chromium browser acceptance on Windows
+        if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' }}
+        shell: pwsh
+        run: npm.cmd run test:e2e -- --reporter=line
+      - name: Separate account browser acceptance on Windows
+        if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' }}
+        shell: pwsh
+        run: python scripts/test_account_browser.py
+      - name: Standalone offline browser viewer on Windows
+        if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' }}
+        shell: pwsh
+        run: npm.cmd run test:web

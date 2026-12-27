@@ -22,11 +22,18 @@ if not office and os.name == "nt":
     )
     if location.is_file():
         office = str(location)
+if os.environ.get("BIS_WINDOWS_PILOT") == "1" and os.environ.get("BIS_AUTH_MODE") == "account":
+    office = None  # No LibreOffice process in the less-isolated Windows account pilot.
 _guard = Lock()
 _cache = OrderedDict()
 
 
 def convert(data):
+    require(
+        not (os.environ.get("BIS_WINDOWS_PILOT") == "1" and os.environ.get("BIS_AUTH_MODE") == "account"),
+        "В учебном Windows-пилоте откройте скачанный черновик в Word. Изолированный предпросмотр недоступен.",
+        503,
+    )
     require(office, "Для просмотра листов установите LibreOffice на сервере.", 503)
     with ZipFile(io.BytesIO(data)) as doc:
         verify_passive(doc)
