@@ -29,6 +29,7 @@ import {
 } from './model'
 import { DocRow, Empty } from './Pages'
 import { Integrations } from './Integrations'
+import { Bases, Setup } from './Bases'
 import { Answer } from './Workflow'
 import { Review, DraftView, PrintedDraft } from './Review'
 
@@ -344,7 +345,8 @@ function BlockView({ b }: { b: Block }) {
     </Modal>
   )
 }
-function UploadFiles({ id }: { id?: string }) {
+function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string }) {
+  const [scope, setScope] = useState(initialScope || '')
   const { p, save, open, go, close, tell } = useApp()
   const [block, setBlock] = useState(id || '')
   const [pending, setPending] = useState('')
@@ -362,7 +364,9 @@ function UploadFiles({ id }: { id?: string }) {
       const data = new FormData()
       data.set('file', f)
       const result =
-        f.size <= 12582912 ? await save('/upload?block=' + encodeURIComponent(block), data) : null
+        f.size <= 12582912
+          ? await save('/upload?block=' + encodeURIComponent(block) + '&scope=' + scope, data)
+          : null
       const status = result?.duplicate
         ? 'Уже загружен'
         : result
@@ -382,6 +386,15 @@ function UploadFiles({ id }: { id?: string }) {
   return (
     <Modal title="Загрузить документы">
       <div className="pad stack">
+        <label>
+          База документов
+          <select disabled={!!pending} value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="">Определить автоматически</option>
+            <option value="knowledge">База знаний</option>
+            <option value="organization">База организации</option>
+            <option value="project">База проекта</option>
+          </select>
+        </label>
         <label>
           Куда добавить
           <select disabled={!!pending} value={block} onChange={(e) => setBlock(e.target.value)}>
@@ -581,6 +594,10 @@ export function Panels({ layer: l }: { layer: Layer }) {
   const { state, p, open, close, save } = useApp()
   const b = p.blocks.find((b) => b.id === l.id)
   switch (l.type) {
+    case 'bases':
+      return <Bases />
+    case 'setup':
+      return <Setup />
     case 'integrations':
       return <Integrations initial={l.query || ''} />
     case 'projects':
@@ -594,9 +611,16 @@ export function Panels({ layer: l }: { layer: Layer }) {
               В учебном проекте роли используются для отметки проверяющего. Все роли работают с данными вашей
               сессии.
             </p>
+            {p.own && (
+              <p>
+                Роль текущего проекта определяется вашей организацией. Для другой роли откройте «Три базы» и
+                выберите «Свой проект».
+              </p>
+            )}
             <div className="options">
               {state.roles.map((k) => (
                 <button
+                  disabled={!!p.own}
                   className={state.role === k ? 'chosen' : ''}
                   key={k}
                   onClick={async () => {
@@ -653,7 +677,7 @@ export function Panels({ layer: l }: { layer: Layer }) {
     case 'link':
       return <LinkEdit index={Number(l.id)} />
     case 'upload':
-      return <UploadFiles id={l.id} />
+      return <UploadFiles id={l.id} initialScope={l.scope} />
     case 'search':
       return <SearchPanel query={l.query || ''} />
     case 'help':

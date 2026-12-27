@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 from decimal import Decimal
 from hashlib import sha256
 from typing import Literal
@@ -69,23 +70,36 @@ ENVELOPE = """{{Генподрядчик}}
 {{Реквизиты}}
 
 """
+OFFER = """Коммерческое предложение
+От {{Генподрядчик}}
+Заказчик: {{Заказчик}}
+{{Адресат}} · {{Контакты}}
+Реквизиты заказчика: {{Реквизиты}}
+Объект: {{Объект}} · Договор № {{Договор}}
+Предлагаем согласовать дополнительные работы: {{Работы}}.
+Объём: {{Объём}}. Цена предложения: {{Сумма}}.
+Представитель: {{Подписант}}"""
 LETTER_BODIES = {
+    "offer": OFFER,
     "letter": LETTER.split("\n\n", 1)[1].rsplit("\n\n", 1)[0],
     "delay": DELAY,
 }
 TEMPLATES = {
+    "offer": OFFER,
     "letter": LETTER,
     "delay": ENVELOPE + DELAY + "\n\n{{Подписант}}",
     "act": ACT,
     "aosr": AOSR,
 }
 TITLES = {
+    "offer": "Коммерческое предложение",
     "letter": "Письмо заказчику",
     "delay": "Письмо о переносе сроков",
     "act": "Акт монтажа опоры",
     "aosr": "АОСР · скрытые работы",
 }
 FORM_KINDS = {
+    "offer": ["offer_form"],
     "letter": ["pause_form", "letter_form"],
     "delay": ["delay_form", "letter_form"],
     "aosr": ["aosr_form"],
@@ -100,7 +114,7 @@ PLAN = [
 
 
 class Order(Model):
-    type: Literal["letter", "delay", "act", "aosr"]
+    type: Literal["offer", "letter", "delay", "act", "aosr"]
     query: str = Field(max_length=600)
     block: str = Field(default="", max_length=64)
     organization: str = Field(default="", max_length=64)
@@ -124,11 +138,19 @@ def select_form(graph, order):
             for b in graph.blocks.values()
             if b["id"] in d["blocks"] and b["type"] == "organization"
         ]
-        if orgs and (len(orgs) != 1 or graph.company not in orgs):
+        if orgs and (
+            len(orgs) != 1 or (graph.p.get("own") or graph.company) not in orgs
+        ):
+            continue
+        if kind == "offer" and d["scope"] != "organization":
             continue
         priority = (
             choices.index(d["kind"]),
-            ("organization", "project", "knowledge").index(d["scope"]),
+            (
+                ("knowledge", "organization", "project")
+                if kind == "aosr"
+                else ("organization", "project", "knowledge")
+            ).index(d["scope"]),
         )
         ranked.append((priority, d))
     ranked.sort(key=lambda pair: pair[0])
@@ -154,6 +176,8 @@ def select_form(graph, order):
             text = form_text(selected["layout"], slots)
         else:
             text = "\n".join(l["text"] for l in selected["lines"])
+        if kind == "offer" and not slots:
+            text += "\n" + OFFER
         if (
             not selected["name"].lower().endswith(".docx")
             or not TAG.findall(text)
@@ -207,7 +231,12 @@ def assemble(p, order):
     ]
     if jobs and not job:
         graph.conflicts.append("Уточните строку журнала работ.")
-    permits = graph.authority(kind)
+    own = graph.blocks.get(p.get("own"), {})
+    permits = (
+        graph.authority(kind, own.get("kind", "Генподрядчик"))
+        if kind == "offer"
+        else graph.authority(kind)
+    )
     choice = order.get("authority")
     authorities = [r for r in permits if not choice or decisions.mandate(r) == choice]
     if choice and not authorities:
@@ -216,6 +245,63 @@ def assemble(p, order):
         graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
 
     def source(key):
+        if kind == "offer":
+            if key == "Генподрядчик" and own and own["kind"] != "Генподрядчик":
+                # The standard letterhead labels its sender as general contractor.
+                # Never represent that company when submitting for a different role.
+                return []
+            if key in ("Работы", "Дополнительные работы"):
+                m = re.search(
+                    r"(?i)\b(?:кп|коммерческ\w*\s+предложени\w*)\s+(?:заказчику\s+)?(?:на|по)\s+(.+)",
+                    order["query"],
+                )
+                if not m:
+                    return []
+                work = re.split(
+                    r"(?i)\s+по объекту\b|[,;]\s*(?:объ[её]м|сумма|цена)", m[1]
+                )[0].strip(" .")
+                if not work:
+                    return []
+                return [
+                    dict(
+                        id="request",
+                        doc="request",
+                        ref="Тема предложения",
+                        kind="request",
+                        name="Поручение",
+                        version=1,
+                        key=key,
+                        value=work,
+                    )
+                ]
+            if key in (
+                "Сумма",
+                "Цена за единицу",
+                "Объём",
+                "Период",
+                "Дата работ",
+                "Единица",
+                "Материал",
+                "Основание",
+                "Новый срок",
+            ):
+                return []
+        if kind == "aosr" and not job and key in ("Чертёж", "Редакция", "Лист"):
+            from .evidence import work_match
+            from .quantities import row_name
+
+            matches = [
+                r
+                for r in graph.rows("design")
+                if r.valid()
+                and r.one("Работы")
+                and work_match(row_name(r), order["query"])
+                and re.search(r"(?i)\bна\s+", order["query"])
+            ]
+            if len(matches) == 1:
+                return matches[0].get(key)
+            return []
+
         if key in ("Подписант", "ФИО", "Должность", "Приказ", "Полномочия"):
             if len(authorities) != 1:
                 return []
@@ -271,10 +357,10 @@ def assemble(p, order):
     needed = dict.fromkeys(tags + TAG.findall(TEMPLATES[kind]))
     positions = {d["id"]: idx for idx, d in enumerate(p["docs"])}
     for k in needed:
-        if k == "Текст письма":
+        if k in ("Текст письма", "Текст предложения"):
             continue
         opts = source(k) if not graph.blocked else []
-        opts = sorted(opts, key=lambda x: positions[x["doc"]])
+        opts = sorted(opts, key=lambda x: positions.get(x["doc"], -1))
         values[k] = opts
         chosen = order["selections"].get(k)
         fields[k] = (
@@ -289,8 +375,13 @@ def assemble(p, order):
         # The original single-field sample is available as a trial, never as a complete letter.
         if not order["query"].strip():
             error = ""
+    if "Текст предложения" in tags:
+        if kind == "offer":
+            text = text.replace("{{Текст предложения}}", OFFER)
+        else:
+            error = "Проверьте назначение бланка"
     if "Текст письма" in tags:
-        if kind in ("delay", "letter"):
+        if kind in ("delay", "letter", "offer"):
             text = text.replace("{{Текст письма}}", LETTER_BODIES[kind])
         else:
             error = "В акте обнаружено поле текста письма. Проверьте назначение формы."
@@ -321,6 +412,8 @@ def assemble(p, order):
             "Приказ",
             "Дата работ",
         }
+        if kind == "offer":
+            protected.update({"Работы", "Сумма", "Объём", "Дополнительные работы"})
         for fact in template["facts"]:
             raw, k = fact.get("raw"), fact["key"]
             if not raw or k not in protected:
@@ -341,6 +434,10 @@ def assemble(p, order):
                     + ". Замените его полем в исходной форме."
                 )
                 break
+    if kind == "offer":
+        warning.append(
+            "Внеплановый характер работ, объём и цену подтвердите до отправки. Сумма основного договора не является ценой предложения."
+        )
     if template_id == "builtin":
         warning.append("Используется встроенный образец. Проверьте применимость формы.")
     if kind == "aosr" and not job:

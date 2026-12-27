@@ -17,6 +17,25 @@ DATA = Path(__file__).resolve().parents[1] / ".data" / "tessdata"
 EXTENSIONS = {"pdf", "doc", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "csv"}
 MAX_BYTES = 12 * 1024 * 1024
 KEYS = {
+    "Субподрядчик": ["организация субподрядчика", "исполнитель субподряда"],
+    "Сумма": [
+        "стоимость",
+        "сумма работ",
+        "сумма договора",
+        "цена договора",
+        "стоимость работ",
+        "итого",
+        "всего",
+        "бюджет",
+        "общая стоимость",
+        "сумма кп",
+    ],
+    "Объём": ["объем", "объем работ", "объём работ", "количество"],
+    "Фундамент": ["номер фундамента", "марка фундамента"],
+    "Единица": ["ед. изм", "единица измерения"],
+    "Цена за единицу": ["расценка", "цена за ед", "цена за единицу работ"],
+    "Текст предложения": ["содержание предложения", "текст кп", "предмет предложения"],
+    "Дополнительные работы": ["дополнительная работа", "допработы"],
     "Дата": ["дата документа"],
     "Технический заказчик": ["техзаказчик"],
     "Аванс": ["авансовый платеж", "авансовый платёж", "размер аванса", "предоплата"],
@@ -64,7 +83,12 @@ KEYS = {
         "почта",
         "адрес заказчика",
     ],
-    "Реквизиты": ["реквизиты заказчика", "бин", "инн"],
+    "Реквизиты": [
+        "банковские реквизиты заказчика",
+        "реквизиты заказчика",
+        "бин",
+        "инн",
+    ],
     "Подписант": ["директор", "руководитель", "представитель подрядчика"],
     "Основание": ["причина", "причина приостановки"],
     "Период": [
@@ -74,7 +98,13 @@ KEYS = {
         "срок выполнения работ",
     ],
     "Опора": ["номер опоры", "опора №", "№ опоры"],
-    "Работы": ["вид работ", "виды работ", "наименование работ"],
+    "Работы": [
+        "наименование работ и затрат",
+        "работа",
+        "вид работ",
+        "виды работ",
+        "наименование работ",
+    ],
     "Дата работ": ["дата монтажа", "дата выполнения работ", "даты работ"],
     "Чертёж": ["чертеж", "шифр", "схема", "проектная документация"],
 }
@@ -129,6 +159,10 @@ class Reader:
                 or len(text) > 600
             ):
                 continue
+            from .quantities import prose
+
+            for key, value in prose(text).items():
+                self.fact(key, value, loc, loc)
             m = re.fullmatch(r"(.{1,45}?)\s*[:=|]\s*(.+)", text)
             if m and text.count("|") < 2:
                 self.fact(m[1], m[2], loc)
@@ -163,6 +197,7 @@ class Reader:
             )
 
     def table(self, rows, prefix):
+        currency = {}
         header = {}
         columns = {}
         for n, row in enumerate(rows, 1):
@@ -172,6 +207,16 @@ class Reader:
             ref = f"{prefix} · строка {n}"
             labels = [v.lower().strip(" .:") for v in values]
             keys = {i: k for i, k in enumerate(labels) if k in ALIASES}
+            money = {
+                i: re.fullmatch(
+                    r"(?:сумма|стоимость(?: всего| работ)?|всего|итого)[ ,(]+(тг|тенге|руб|₽|₸|kzt|rub)[.)]*",
+                    k,
+                )
+                for i, k in enumerate(labels)
+            }
+            keys.update({i: "сумма" for i, m in money.items() if m})
+            if any(money.values()):
+                currency = {i: m[1] for i, m in money.items() if m}
             self.line(
                 ref,
                 " | ".join(values).strip(" |"),
@@ -206,14 +251,23 @@ class Reader:
                     found["unit"] = i
                 elif re.match(r"^(кол-?во|количество|объ[её]м|расход)", label):
                     found["qty"] = i
-            if len(found) == 3:
-                header = found
-                columns = {}
+            if "name" in found and (
+                "qty" in found or any(ALIASES[k] == "Сумма" for k in keys.values())
+            ):
+                columns = {**keys, found["name"]: "работы"}
+                if "qty" in found:
+                    columns[found["qty"]] = "объем"
+                if "unit" in found:
+                    columns[found["unit"]] = "единица"
+                header = found if len(found) == 3 else {}
                 continue
             if columns:
                 for i, k in columns.items():
                     if i < len(values):
-                        self.fact(k, values[i], ref, ref)
+                        value = values[i]
+                        if k == "сумма" and i in currency and value and quantity(value):
+                            value += " " + currency[i]
+                        self.fact(k, value, ref, ref)
             if header and len(values) > max(header.values()):
                 entry = {k: values[i] for k, i in header.items()}
                 qty = quantity(entry["qty"])

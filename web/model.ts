@@ -100,7 +100,7 @@ type Value = Source & {
   validTo?: string
 }
 export type Order = {
-  type: 'letter' | 'act' | 'aosr' | 'delay'
+  type: 'offer' | 'letter' | 'act' | 'aosr' | 'delay'
   partial?: boolean
   authority?: string
   organization?: string
@@ -146,6 +146,9 @@ export type Draft = Order & {
   values: Record<string, Value[]>
 }
 export type Project = {
+  sample?: string
+  own?: string
+  vectors?: Record<string, number>
   id: string
   version: number
   blocks: Block[]
@@ -182,6 +185,8 @@ export type State = {
 }
 export type Layer = {
   type:
+    | 'bases'
+    | 'setup'
     | 'projects'
     | 'create'
     | 'help'
@@ -198,6 +203,7 @@ export type Layer = {
     | 'link'
     | 'integrations'
   id?: string
+  scope?: string
   kind?: Kind
   query?: string
   outcome?: Outcome

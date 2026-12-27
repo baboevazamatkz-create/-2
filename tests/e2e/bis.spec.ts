@@ -22,7 +22,7 @@ async function ask(page: Page, text: string, follow = false) {
 
 test('Хандыга · условное согласие, тот же файл после обновления, вопросы и источники', async ({ page }) => {
   await lab(page)
-  await ask(page, 'Подготовь АОСР по загруженным документам на армирование плиты')
+  await ask(page, 'Сначала покажи АОСР по загруженным документам на армирование плиты')
   const paper = page.locator('.paper')
   await expect(paper).toContainText('У-С-89')
   await expect(paper).toContainText('⟦Дата работ⟧')
@@ -113,7 +113,6 @@ test('Комплектность, скачиваемая версия просм
 test('Хандыга · просмотр и внутренний комплект с проверенными оригиналами', async ({ page }) => {
   await lab(page)
   await page.getByText('АОСР', { exact: true }).click()
-  await page.getByText('Создать с пропусками').click()
   const proof = page.locator('.file-proof')
   await expect(proof).toBeVisible()
   const sheets = page.getByText('Посмотреть листы', { exact: true })

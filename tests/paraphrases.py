@@ -1,6 +1,7 @@
 """Russian intent calibration cases and a separate blind run. No model API calls."""
 
 import json
+import sys
 
 from server.workflow import interpret
 
@@ -35,6 +36,7 @@ CHECK = (
 )
 
 if __name__ == "__main__":
+    assert "server.storage" not in sys.modules, "Проверка фраз не должна открывать БД"
     data = {}
     for group, questions in (("calibration", CALIBRATION), ("check", CHECK)):
         results = []

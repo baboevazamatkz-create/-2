@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  Database,
   ChevronsUpDown,
   CircleHelp,
   CloudCheck,
@@ -126,6 +127,27 @@ function App({ initial }: { initial: State }) {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setToast(''), 4000)
   }
+  const manifest = p.docs
+    .filter((d) => d.status === 'confirmed')
+    .map((d) => d.revision)
+    .join(',')
+  useEffect(() => {
+    if (!state.semantic || !manifest) return
+    let current = true
+    request(base + '/index', 'POST')
+      .then((vectors) => {
+        if (current)
+          setState((prev) =>
+            prev.project.id !== p.id ? prev : { ...prev, project: { ...prev.project, vectors } },
+          )
+      })
+      .catch(() => {
+        if (current) tell('Векторный индекс недоступен. Работает поиск по тексту.')
+      })
+    return () => {
+      current = false
+    }
+  }, [base, manifest, state.semantic])
   const go = (v: Page) => {
     setPage(v)
     setLayers([])
@@ -163,7 +185,7 @@ function App({ initial }: { initial: State }) {
   }
   const command = async (query: string, task?: string, proposal?: string) => {
     if (busy || !query.trim()) return
-    const next = await save('/command', { query, task, proposal, version: p.version })
+    const next = await save('/command', { query, task, proposal, automatic: true, version: p.version })
     const result = next?.result
     if (!next || !result) return
     const draft = next.project.drafts.find((d) => d.id === result.draft)
@@ -219,6 +241,10 @@ function App({ initial }: { initial: State }) {
               {busy ? <LoaderCircle className="spin" /> : <CloudCheck />}
             </span>
             <div className="actions">
+              <button className="btn base-launch" title="Три базы" onClick={() => open({ type: 'bases' })}>
+                <Database size={17} />
+                <span>Три базы</span>
+              </button>
               <button className="search" onClick={() => open({ type: 'search' })} aria-label="Поиск">
                 <Search />
                 <span>Поиск</span>

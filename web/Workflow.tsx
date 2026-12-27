@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Archive, BookOpen, ArrowUp, FileSearch, Link2, History, ShieldCheck } from 'lucide-react'
 import { request, useApp, type Outcome, type Draft, type Detail, fmt } from './model'
+import { Voice } from './Voice'
 import { Modal } from './Panels'
 
 export const tasks: Record<string, string> = {
+  cost: 'Сумма и объём',
+  offer: 'Коммерческое предложение',
   advance: 'Условия аванса',
   signers: 'Полномочия на подпись',
   checklist: 'Комплектность ПТО',
@@ -11,7 +14,7 @@ export const tasks: Record<string, string> = {
   aosr: 'Акт скрытых работ',
   letter: 'Письмо о приостановлении',
   delay: 'Перенос сроков',
-  search: 'Поиск по проекту',
+  search: 'Ответ по документам',
   spec: 'Спецификация',
 }
 
@@ -36,6 +39,7 @@ export function FollowUp({ id }: { id?: string }) {
         aria-label="Продолжить поручение"
         placeholder="Уточните задачу или задайте вопрос…"
       />
+      <Voice write={set} />
       <button className="icon send" title="Продолжить" disabled={busy || !text.trim()}>
         <ArrowUp />
       </button>

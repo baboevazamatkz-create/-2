@@ -37,7 +37,7 @@ def delivery_index(p, draft):
     if draft["activeTemplate"] != "builtin":
         add(draft["activeTemplate"], "Бланк")
     for key, field in draft["fields"].items():
-        if field:
+        if field and field["doc"] != "request":
             add(field["doc"], key)
     for field in draft.get("requirements", []):
         add(field["doc"], "Регламент")
@@ -60,6 +60,11 @@ def html_report(info):
         if not field:
             table.append(
                 f"<tr><td>{esc(key)}</td><td colspan='2' class='gap'>Требуется подтверждение</td></tr>"
+            )
+            continue
+        if field["doc"] == "request":
+            table.append(
+                f"<tr><td>{esc(key)}</td><td>{esc(field['value'])}</td><td>Поручение</td></tr>"
             )
             continue
         doc = info["sources"][field["doc"]]

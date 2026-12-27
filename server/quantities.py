@@ -1,0 +1,272 @@
+"""Join approved work lines by operation and construction member, never by price similarity."""
+
+import re
+from decimal import Decimal
+
+from .evidence import norm, unique
+
+NUMBER = r"\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?"
+CURRENCY = r"(?:₸|тенге|тг\b|₽|\bруб(?:лей|ля|ль)?\b\.?|KZT\b|RUB\b|USD\b|\$)"
+UNITS = r"(?:м[³²23]?|куб\.?\s*м|кв\.?\s*м|шт|кг|тонн\w*|т)(?!\w)"
+WORDS = {
+    "один": "1",
+    "два": "2",
+    "три": "3",
+    "четыре": "4",
+    "пять": "5",
+    "шесть": "6",
+    "семь": "7",
+    "восемь": "8",
+    "девять": "9",
+    "десять": "10",
+}
+
+
+def member(text):
+    text = norm(text).replace("–", "-").replace("‑", "-")
+    m = re.search(
+        r"\bфундамент\w*\s*(?:номер|№|марки|тип[а]?)?\s*([а-яa-z]{0,3}\s*[-.]?\s*\d+[\w./-]*|"
+        + "|".join(WORDS)
+        + r")\b",
+        text,
+    )
+    if not m:
+        m = re.search(r"\b(ф[а-я]?-?\d+[\w./-]*)\b", text)
+    if not m:
+        return ""
+    code = WORDS.get(m[1], m[1])
+    code = re.sub(r"[\s-]", "", code).rstrip(".")
+    return "ф" + code if code.isdigit() else code
+
+
+def row_name(row):
+    base = row.one("Работы")
+    return " ".join(
+        filter(
+            None,
+            [
+                base,
+                row.one("Конструкция"),
+                "фундамент " + row.one("Фундамент") if row.one("Фундамент") else "",
+            ],
+        )
+    )
+
+
+def activity(text):
+    text = norm(text)
+    if "котлован" in text and re.search("засып|вывоз|креплен|водоотл", text):
+        return next(w for w in ("засып", "вывоз", "креплен", "водоотл") if w in text)
+    for word in (
+        "котлован",
+        "армирован",
+        "бетонир",
+        "гидроизол",
+        "опалуб",
+        "сваи",
+        "монтаж",
+        "транше",
+        "фундамент",
+    ):
+        if word in text:
+            return word
+    return ""
+
+
+def prose(text):
+    """Suggest monetary and quantitative fields from a single explicit work clause."""
+    if (
+        "|" in text
+        or not activity(text)
+        or re.search("не предусмотр|не включ|за единиц|аванс|штраф", text, re.I)
+    ):
+        return {}
+    price = list(
+        re.finditer(r"(?i)(?<![\d.,-])(" + NUMBER + r")\s*(" + CURRENCY + r")", text)
+    )
+    qty = list(
+        re.finditer(r"(?i)(?<![\d.,-])(" + NUMBER + r")\s*(" + UNITS + r")", text)
+    )
+    if len(price) > 1 or len(qty) > 1 or not (price or qty):
+        return {}
+    if re.match(r"(?i)^(?:работы|вид работ|объем|объём|фундамент)\s*:", text):
+        return {}
+    result = {"Работы": text}
+    if price:
+        result["Сумма"] = price[0][0]
+    if qty:
+        result.update({"Объём": qty[0][1], "Единица": qty[0][2]})
+    return result
+
+
+def volume(row):
+    raw = norm(row.one("Объём") + " " + row.one("Единица"))
+    m = re.fullmatch("(" + NUMBER + ")\\s*(" + UNITS + ")", raw)
+    if not m:
+        return None
+    unit = {"м3": "м³", "куб. м": "м³", "куб м": "м³", "м2": "м²", "кв. м": "м²"}.get(
+        m[2], m[2]
+    )
+    return Decimal(m[1].replace(" ", "").replace(",", ".")), unit
+
+
+def show(vol):
+    return f"{vol[0]:f}".replace(".", ",") + " " + vol[1]
+
+
+def cost(graph, hits):
+    q = graph.query
+    target = member(q)
+    op = activity(q)
+    sources = []
+
+    def include(row):
+        for k in (
+            "Сумма",
+            "Работы",
+            "Объём",
+            "Единица",
+            "Фундамент",
+            "Чертёж",
+            "Договор",
+        ):
+            sources.extend(row.get(k))
+
+    if graph.blocked or len(graph.contract_ids) > 1:
+        return " ".join(graph.conflicts + graph.issues), []
+
+    def matches(row):
+        name = row_name(row)
+        if target and target != member(name):
+            return False
+        if op:
+            return activity(name) == op
+        if re.search("договор|контракт", q, re.I) and not re.search(
+            r"\bна\s+(?:устройств|монтаж|разработ)", q, re.I
+        ):
+            return not name
+        keywords = {
+            w[:5]
+            for w in re.findall(r"[а-я]{5,}", norm(q))
+            if w[:5]
+            not in {
+                "какая",
+                "сколь",
+                "сумма",
+                "выдел",
+                "залож",
+                "стоит",
+                "стоим",
+                "преду",
+                "отвед",
+                "объем",
+                "работ",
+                "проек",
+                "нашем",
+                "оплат",
+                "бюдже",
+            }
+        }
+        return any(k in norm(name) for k in keywords)
+
+    eligible = [
+        r
+        for r in graph.rows("contract", "estimate", "design", "amendment")
+        if r.doc["scope"] == "project" and matches(r)
+    ]
+    order = {f["doc"]: i for i, f in enumerate(hits)}
+    eligible.sort(key=lambda r: order.get(r.doc["id"], 999))
+    if any(d["kind"] == "amendment" for d in graph.pending):
+        return "До проверки дополнительного соглашения сумму подтвердить нельзя.", []
+    changes = [
+        r
+        for r in eligible
+        if r.doc["kind"] == "amendment" and r.get("Сумма") and r in graph.amendments
+    ]
+    if any(not r.valid(explicit=True) for r in changes):
+        return "Проверьте применимость дополнительного соглашения.", []
+    choices = []
+    for kind in ("amendment", "contract", "estimate"):
+        choices = [
+            r
+            for r in eligible
+            if r.doc["kind"] == kind
+            and r.valid()
+            and r.get("Сумма")
+            and (kind != "amendment" or r in changes)
+            and (
+                not r.one("Договор")
+                or not graph.contract_ids
+                or r.one("Договор") in graph.contract_ids
+            )
+        ]
+        if choices:
+            break
+    if not choices:
+        return (
+            "Подтверждённой суммы по этому запросу в документах проекта не найдено.",
+            [],
+        )
+    for r in choices:
+        include(r)
+    price = unique([f for r in choices for f in r.get("Сумма")])
+    if (
+        not price
+        or len(
+            {(member(row_name(r)), norm(r.one("Работы")), volume(r)) for r in choices}
+        )
+        > 1
+    ):
+        return "Есть несколько разных позиций или сумм, проверьте основания.", sources
+    row = choices[0]
+    if not re.fullmatch(
+        r"(?i)" + NUMBER + r"(?:\s*" + CURRENCY + r")?", price["value"]
+    ):
+        return "Точную сумму нужно сверить по источнику.", sources
+    prefix = {
+        "estimate": "По смете",
+        "contract": "По договору",
+        "amendment": "По дополнительному соглашению",
+    }[kind]
+    label = row.one("Работы")
+    if label and re.search(CURRENCY, label, re.I):
+        label = ""
+    if row.one("Фундамент"):
+        label += " · фундамент " + row.one("Фундамент")
+    amount = re.sub(
+        r"^\d{4,}", lambda m: f"{int(m[0]):,}".replace(",", " "), price["value"]
+    )
+    answer = (
+        prefix
+        + (" № " + row.one("Договор") if row.one("Договор") else "")
+        + (" на «" + label + "»" if label else "")
+        + " предусмотрено "
+        + amount
+    )
+    if not op and not row_name(row):
+        return answer + ".", sources
+    designs = [
+        r
+        for r in eligible
+        if r.doc["kind"] == "design"
+        and r.valid()
+        and member(row_name(r)) == member(row_name(row))
+        and activity(row_name(r)) == activity(row_name(row))
+    ]
+    for r in designs:
+        include(r)
+    vol = volume(row)
+    vs = {volume(r) for r in designs}
+    if vol and len(vs) == 1 and None not in vs:
+        v = next(iter(vs))
+        if v == vol:
+            return answer + ", объём совпадает с рабочей документацией — " + show(
+                v
+            ) + ".", sources
+        return answer + ", объёмы расходятся — " + show(vol) + " против " + show(
+            v
+        ) + " в рабочей документации.", sources
+    return (
+        answer + ", однозначно сверить объём по рабочей документации не удалось.",
+        sources,
+    )

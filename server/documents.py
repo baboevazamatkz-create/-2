@@ -21,6 +21,8 @@ KINDS = {
     "standard": "Регламент или требование",
     "estimate": "Ведомость или смета",
     "schedule": "График",
+    "offer_form": "Бланк коммерческого предложения",
+    "subcontract": "Договор субподряда",
     "letter_form": "Бланк письма",
     "delay_form": "Бланк письма о переносе",
     "pause_form": "Бланк приостановления",
@@ -46,9 +48,13 @@ def classify(d):
     keys = {f["key"] for f in d["facts"]}
     if re.search(r"образец|входящ|архивн|пример заполн", source):
         return "archive"
+    if re.search("коммерческ.*предложени|\\bкп\\b", name) and name.endswith(".docx"):
+        return "offer_form"
     if d.get("slots") or "{{" in text or "[[" in text:
         if re.search(r"^\s*(?:приказ|доверенност)", head[:70]):
             return "archive"
+        if re.search("коммерческ.{0,10}предложени", source):
+            return "offer_form"
         if re.search("аоср|освидетельствовани.{0,10}скрыт", source):
             return "aosr_form"
         if "опор" in source and ("монтаж" in source or "{{опора" in text):
@@ -60,14 +66,18 @@ def classify(d):
         if re.search(r"письм|бланк|адресат|кому:|отправитель|уведомлени", source):
             return "letter_form"
         return "archive"
+    if re.match(r"^договор\b", name) and not re.search("субподряд|соглашени", name):
+        return "contract"
     for pattern, kind in [
         ("дополнительное соглашение|доп[. ]*соглаш", "amendment"),
+        ("договор субподряд|субподрядный договор", "subcontract"),
+        ("договор генподряд|договор генерального подряда", "contract"),
         ("приказ|доверенност", "authority"),
         (
             "рабочая документац|проектная документац|предусмотрен.*проект|спецификаци|черт[её]ж проекта",
             "design",
         ),
-        ("регламент|нормативн|требования к комплекту", "standard"),
+        ("регламент|нормативн|требования к комплекту|гост |снип ", "standard"),
         ("журнал", "journal"),
         ("сертификат|паспорт качества", "certificate"),
         ("исполнительная схема", "scheme"),
@@ -78,6 +88,8 @@ def classify(d):
     ]:
         if re.search(pattern, head[:160]) or re.search(pattern, name):
             return kind
+    if "договор" in name and "субподряд" not in name:
+        return "contract"
     if d["items"]:
         return "estimate"
     if "Договор" in keys or "договор" in name:
@@ -98,7 +110,8 @@ def describe_source(p, d):
         )
         d["scope"] = (
             "organization"
-            if company and d["kind"] in FORMS | {"authority", "card"}
+            if (company and d["kind"] in FORMS | {"authority", "card"})
+            or d["kind"] == "offer_form"
             else "knowledge"
             if any(b["type"] == "knowledge" for b in attached)
             and d["kind"] in FORMS | {"standard"}

@@ -14,7 +14,7 @@ from lxml.etree import XMLSyntaxError
 from . import forms
 from .evidence import acceptable, norm
 from .extraction import ALIASES
-from .orchestrator import LETTER_BODIES, assemble
+from .orchestrator import LETTER_BODIES, OFFER, assemble
 from .projects import find, now, require
 from .word import TAG, builtin, fill
 
@@ -72,8 +72,23 @@ def verify(data, draft, slots):
             )
         if kind == "letter" and draft["query"]:
             require("приостанов" in text, "Проверьте тему уведомления", 409)
+    if kind == "offer":
+        require(
+            "коммерческ" in text
+            and "предложени" in text
+            and "акт освидетельствования" not in text,
+            "Проверьте заголовок коммерческого предложения",
+            409,
+        )
+        if slots:
+            require(
+                {"Работы", "Дополнительные работы", "Текст предложения", "Текст письма"}
+                & {s["key"] for s in slots},
+                "На бланке нужно место для работ или текста предложения",
+                409,
+            )
     expected = {s["key"] for s in slots} if slots else set(draft["fields"])
-    if "Текст письма" in expected:
+    if expected & {"Текст письма", "Текст предложения"}:
         expected.update(TAG.findall(LETTER_BODIES[kind]))
     for k, v in draft["fields"].items():
         if v and k in expected:
@@ -104,7 +119,19 @@ def render(con, p, draft):
         if any(s["key"] == "Текст письма" for s in slots):
             paragraph = LETTER_BODIES[draft["type"]]
             values["Текст письма"] = {"value": fill(paragraph, values)}
-        data = forms.render(row[0], values, slots)
+        if draft["type"] == "offer":
+            values["Текст предложения"] = {"value": fill(OFFER, values)}
+        if draft["type"] == "offer" and not slots:
+            with zipfile.ZipFile(io.BytesIO(row[0])) as src:
+                forms.verify_passive(src)
+            doc = Document(io.BytesIO(row[0]))
+            for line in fill(OFFER, values).splitlines():
+                doc.add_paragraph(line)
+            result = io.BytesIO()
+            doc.save(result)
+            data = result.getvalue()
+        else:
+            data = forms.render(row[0], values, slots)
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             if not any(n.startswith("word/header") for n in z.namelist()):
                 copy = Document(io.BytesIO(data))

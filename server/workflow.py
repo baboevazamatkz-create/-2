@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import artifacts, decisions, knowledge
+from . import artifacts, decisions, knowledge, quantities, rag
 from .evidence import Evidence, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
@@ -17,6 +17,7 @@ from .projects import Key, Model, now, require
 
 class Command(Model):
     query: str = Field(min_length=1, max_length=600)
+    automatic: bool = False
     task: Key | None = None
     version: int | None = None
     proposal: str | None = Field(default=None, max_length=32)
@@ -145,6 +146,24 @@ def classify(query):
         text,
     ):
         return "restricted"
+    if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
+        return "advance"
+    if re.search("готовы ли.*к сдаче|полнот.*документ", text):
+        return "checklist"
+    if re.search("согласова.*нов.*(?:день|дат).*окончани", text):
+        return "delay"
+    if re.search(r"коммерческ\w* предложени|\bкп\b", text) and re.search(
+        "подготов|состав|оформ|выдай|сдела|созда|напиш|собер", text
+    ):
+        return "offer"
+    if re.search(r"заранее|вперед|до начала|перед началом", text) and re.search(
+        "выплат|оплач|плат|перечисл", text
+    ):
+        return "advance"
+    if re.search(
+        r"сумм|стоимост|сколько (?:стоит|денег|выдел|залож)|цен[ауые] |бюджет", text
+    ) and not re.search("аванс|предоплат|аоср|письм", text):
+        return "cost"
     if re.search(
         "не хват|не доста|недоста|комплектн|чего нет|готовност.*документ", text
     ):
@@ -175,6 +194,11 @@ def classify(query):
         return "confirm"
     if text in {"повтори", "повтори сборку", "повторить сборку", "попробуй снова"}:
         return "retry"
+    if re.match(
+        r"(?:когда|где|како[йеяю]|какие|кто|что|чем|кому|сколько|зачем|почему|через|за сколько|в какие)\b",
+        text,
+    ):
+        return "search"
     if re.search("спецификац|собер[иь].*ведомост|сведи объем", text):
         return "spec"
     if re.search("аоср|освидетельствован.*скрыт|скрыт.*работ", text) or re.search(
@@ -437,11 +461,20 @@ def execute(con, p, cmd, intent, method):
                     norm(q),
                 )
             )
+            partial = partial or (
+                cmd.automatic
+                and intent == "aosr"
+                and not re.search(
+                    "только полн|без пропуск|неполный не|сначала покажи", norm(q)
+                )
+            )
             active = save_order(p, Order(type=intent, query=q, partial=partial))
             artifacts.event(
                 active,
                 "План",
-                REGISTRY[intent].action + " · " + TITLES[intent],
+                ("Договоры" if intent == "offer" else REGISTRY[intent].action)
+                + " · "
+                + TITLES[intent],
                 method=method,
             )
     elif intent in FOLLOW:
@@ -483,7 +516,7 @@ def execute(con, p, cmd, intent, method):
             result.answer = "Сверьте значение с источником справа. Изменить дату или подписанта можно только по подтверждённому источнику."
         if intent in ("download", "package"):
             result.kind = intent
-    elif intent in ("advance", "signers", "checklist"):
+    elif intent in ("advance", "signers", "checklist", "cost", "search"):
         scope = referenced_scope(p["blocks"], q)
         linked = active if active and scope.matches(active) else None
         graph = Evidence(
@@ -492,12 +525,26 @@ def execute(con, p, cmd, intent, method):
             linked.get("block", "") if linked else "",
             linked.get("organization", "") if linked else "",
         )
-        result = question(graph, intent, linked)
-        result.method = method
+        if intent in ("cost", "search"):
+            if intent == "cost":
+                hits = rag.retrieve(
+                    con, p, q, [d for d in graph.docs if d["scope"] == "project"]
+                )
+                answer, sources = quantities.cost(graph, hits)
+            else:
+                answer, sources = rag.answer(con, graph)
+            result = Result(
+                kind="answer",
+                intent=intent,
+                answer=answer,
+                sources=sources,
+                method="Локально · три базы",
+            )
+        else:
+            result = question(graph, intent, linked)
+            result.method = method
     elif intent == "spec":
         return Result(kind="spec", intent=intent)
-    elif intent == "search":
-        return Result(kind="search", intent=intent, method=method)
     elif intent.startswith("suggest_"):
         return Result(
             kind="clarify",

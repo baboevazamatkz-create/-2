@@ -40,6 +40,12 @@ def database():
 with database() as db:
     db.executescript("""
         PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS local_index(
+            project TEXT, doc TEXT, revision TEXT NOT NULL, model TEXT NOT NULL,n INTEGER,
+            PRIMARY KEY(project,doc));
+        CREATE TABLE IF NOT EXISTS local_vectors(
+            project TEXT, doc TEXT, idx INTEGER, vector BLOB NOT NULL,
+            PRIMARY KEY(project,doc,idx));
         CREATE TABLE IF NOT EXISTS artifacts(
             project TEXT,task TEXT,basis TEXT,sha256 TEXT NOT NULL,data BLOB NOT NULL,
             PRIMARY KEY(project,task,basis));

@@ -177,9 +177,17 @@ def records(d):
         )
         rows.setdefault(group, {}).setdefault(k, []).append(fact)
     for group, fields in rows.items():
-        if not group and len(rows) > 1:
+        if not group and len(rows) > 1 and "Сумма" not in fields:
             continue
-        row = Record(d, group, {**rows.get("", {}), **fields})
+        common = rows.get("", {})
+        if group and "Работы" in fields:
+            # The contract total is not a work item's price.
+            common = {
+                k: v
+                for k, v in common.items()
+                if k not in {"Сумма", "Объём", "Единица", "Фундамент", "Конструкция"}
+            }
+        row = Record(d, group, {**common, **fields})
         bounds = {
             label: row.one(key)
             for label, key in (
@@ -210,6 +218,7 @@ def work_match(work, query):
             if not w.startswith(
                 (
                     "аоср",
+                    "номер",
                     "работ",
                     "оформ",
                     "подгот",
@@ -241,6 +250,10 @@ def work_match(work, query):
             )
         }
 
+    from .quantities import member
+
+    if member(query) and member(query) != member(work):
+        return False
     focus = re.split(
         r"\b(?:по объекту|на объекте|на участке|по имеющимся|по загруженным|из того)\b",
         norm(query),
@@ -452,9 +465,11 @@ class Evidence:
                 continue
             if re.search(r"\bне\b|запре|отмен|без прав|исключ|отозв", mandate):
                 continue
-            action = {"aosr": r"\bаоср\b|скрытых работ", "act": r"монтаж\w* опор"}.get(
-                kind, r"пис(?:ьм|ем)"
-            )
+            action = {
+                "offer": r"коммерческ\w* предложени|\bкп\b",
+                "aosr": r"\bаоср\b|скрытых работ",
+                "act": r"монтаж\w* опор",
+            }.get(kind, r"пис(?:ьм|ем)")
             if not re.search(action, mandate):
                 continue
             parties = {
@@ -515,6 +530,16 @@ class Evidence:
     def participants(self, key):
         if len(self.contract_ids) > 1:
             return []
+        if key == "Субподрядчик":
+            owners = {norm(f["value"]) for f in self.contractual("Генподрядчик")}
+            return self.contractual(key) or [
+                f
+                for row in self.rows("subcontract")
+                if row.valid()
+                and row.one("Договор")
+                and (not owners or norm(row.one("Генподрядчик")) in owners)
+                for f in row.get(key)
+            ]
         values = self.contractual(key)
         if (
             values
@@ -534,6 +559,8 @@ class Evidence:
         support = re.search(
             r"опор[аыуюе]?\s*(?:№|номер|#)?\s*(\d+[а-яa-z-]*)", norm(self.query)
         )
+        from .quantities import row_name
+
         jobs = []
         query = re.sub(r"(?i)^.*?(?:завершили|закончили)\s+", "", self.query)
         if self.site:
@@ -551,7 +578,7 @@ class Evidence:
                     continue
             elif area and norm(r.one("Участок")) != norm(area[1]):
                 continue
-            elif not work_match(r.one("Работы"), query):
+            elif not work_match(row_name(r), query):
                 continue
             jobs.append(r)
         return jobs
@@ -607,6 +634,10 @@ class Evidence:
             ("Протокол", "protocol"),
         ]:
             for r in self.rows(source):
+                from .quantities import member, row_name
+
+                if member(row_name(job)) != member(row_name(r)):
+                    continue
                 if not r.valid() or norm(r.one("Работы")) != norm(job.one("Работы")):
                     continue
                 if any(

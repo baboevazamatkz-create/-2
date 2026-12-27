@@ -145,6 +145,7 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
     </div>
   )
 }
+import { Voice } from './Voice'
 const nodeTypes = { card: CardNode }
 export function Composer() {
   const { open, command, busy, p } = useApp()
@@ -153,7 +154,30 @@ export function Composer() {
   return (
     <div className="composer">
       <div className="shortcuts">
-        {hasActs ? (
+        {p.sample === 'terminal' ? (
+          <>
+            <button
+              onClick={() => command('Какая сумма отведена на разработку котлована под фундамент Ф-2?')}
+            >
+              <Banknote />
+              Котлован Ф-2
+            </button>
+            <button onClick={() => command('Стоимость котлована под фундамент Ф-20')}>
+              <ClipboardCheck />
+              Сверить Ф-20
+            </button>
+            <button
+              onClick={() => command('Подготовь коммерческое предложение на устройство временной дороги')}
+            >
+              <Mail />
+              Составить КП
+            </button>
+            <button onClick={() => command('Подготовь АОСР на устройство фундамента Ф-2')}>
+              <FileText />
+              АОСР на Ф-2
+            </button>
+          </>
+        ) : hasActs ? (
           <>
             <button onClick={() => command('Подготовь АОСР')}>
               <FileText />
@@ -202,7 +226,7 @@ export function Composer() {
           } else open({ type: 'search' })
         }}
       >
-        <button type="button" title="ИИ и MCP" onClick={() => open({ type: 'integrations', query: text })}>
+        <button type="button" title="Три базы помощника" onClick={() => open({ type: 'bases' })}>
           <Sparkles className="magic" />
         </button>
         <input
@@ -220,6 +244,7 @@ export function Composer() {
         >
           <Paperclip size={19} />
         </button>
+        <Voice write={setText} />
         <button className="icon send" disabled={busy} title="Выполнить">
           <ArrowUp size={21} />
         </button>

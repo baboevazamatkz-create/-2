@@ -8,13 +8,23 @@ from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Annotated
 
-from fastapi import FastAPI, Request, Response, UploadFile
+from fastapi import BackgroundTasks, FastAPI, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
-from . import artifacts, decisions, dossier, knowledge, preview, projections, workflow
+from . import (
+    artifacts,
+    decisions,
+    dossier,
+    knowledge,
+    preview,
+    projections,
+    rag,
+    voice,
+    workflow,
+)
 from . import orchestrator as tasks
 from . import projects as graph
 from .bridge import authorize_mcp, endpoint, mcp
@@ -33,6 +43,7 @@ from .extraction import KEYS, MAX_BYTES, extract, render_scan
 from .integrations import router as integrations
 from .projects import find, require
 from .storage import LAB, Owner, database, project
+from .terminal import terminal
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,8 +72,14 @@ async def headers(request: Request, call_next):
         "/index.html",
         "/inspection",
         "/inspection/",
+        "/inspection/rag/",
+        "/inspection/rag",
     }:
-        target = "/inspection/" if request.url.path.startswith("/inspection") else "/"
+        target = (
+            request.url.path.rstrip("/") + "/"
+            if request.url.path.startswith("/inspection")
+            else "/"
+        )
         return RedirectResponse(
             target, status_code=303, headers={"Cache-Control": "no-store"}
         )
@@ -130,8 +147,10 @@ def snapshot(con, owner, p=None):
         )
     ]
     # Keep the original document text on the server except during review.
+    ready = rag.indexed(con, p)
     compact = {
         **p,
+        "vectors": ready,
         "docs": [
             {
                 k: v
@@ -156,7 +175,7 @@ def snapshot(con, owner, p=None):
     return dict(
         project=compact,
         projects=projects,
-        role=role,
+        role=next((b["kind"] for b in p["blocks"] if b["id"] == p.get("own")), role),
         roles=graph.ROLES,
         keys=list(KEYS),
         kinds=KINDS,
@@ -198,10 +217,30 @@ def workspace(owner: Owner):
 
 
 @app.post("/api/projects")
-def add_project(data: graph.Import, owner: Owner):
+def add_project(data: graph.Import, owner: Owner, own: str = ""):
+    p = graph.new_project(data)
+    if own:
+        block = find(p["blocks"], own)
+        require(
+            block["type"] == "organization" and block["kind"] in graph.ROLES,
+            "Укажите организацию",
+        )
+        p["own"] = own
     with database() as con:
-        create(con, owner, (graph.new_project(data), []))
+        if own:
+            con.execute("UPDATE owners SET role=? WHERE id=?", (block["kind"], owner))
+        create(con, owner, (p, []))
         return snapshot(con, owner)
+
+
+@app.post("/api/terminal")
+def example_project(owner: Owner, background: BackgroundTasks):
+    pair = terminal()
+    with database() as con:
+        create(con, owner, pair)
+        result = snapshot(con, owner)
+    background.add_task(rag.sync, owner, pair[0]["id"])
+    return result
 
 
 @app.post("/api/lab")
@@ -279,7 +318,8 @@ def connect(
 
 
 @app.post(BASE + "/upload")
-def upload(pid: str, file: UploadFile, owner: Owner, block: str = ""):
+def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str = ""):
+    require(not scope or scope in SCOPES, "Неизвестная база")
     with database() as con:
         project(con, owner, pid)
     name = Path((file.filename or "").replace("\\", "/")).name.strip()
@@ -300,6 +340,21 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = ""):
             if block
             else graph.suggest(p, name, "\n".join(l["text"] for l in parsed["lines"]))
         )
+        if scope:
+            parsed["scope"] = scope
+            # Role labels on a blank form are field names, not ownership links.
+            if not block and scope in ("organization", "knowledge"):
+                if scope == "knowledge":
+                    targets = [b["id"] for b in p["blocks"] if b["type"] == "knowledge"]
+                elif p.get("own"):
+                    targets = [p["own"]]
+                else:
+                    targets = [
+                        b["id"]
+                        for b in p["blocks"]
+                        if b["type"] == "organization" and b["kind"] == "Генподрядчик"
+                    ]
+                blocks = [p["blocks"][0]["id"]] + (targets if len(targets) == 1 else [])
         doc, created = add_document(p, name, data, parsed, blocks)
         if created:
             con.execute("INSERT INTO files VALUES (?,?,?)", (pid, doc["id"], data))
@@ -364,9 +419,11 @@ def place(pid: str, key: str, data: Placement, owner: Owner):
 
 
 @app.post(BASE + "/docs/{key}/review")
-def decide(pid: str, key: str, data: Review, owner: Owner):
+def decide(pid: str, key: str, data: Review, owner: Owner, background: BackgroundTasks):
     with edit(owner, pid) as (con, p):
         role = con.execute("SELECT role FROM owners WHERE id=?", (owner,)).fetchone()[0]
+        if p.get("own"):
+            role = find(p["blocks"], p["own"])["kind"]
         review(p, key, data, role)
         if data.build_graph and data.status == "confirmed":
             approved = find(p["docs"], key)
@@ -376,7 +433,27 @@ def decide(pid: str, key: str, data: Review, owner: Owner):
         active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
         if active:
             artifacts.ensure(con, p, active)
+    background.add_task(rag.sync, owner, pid)
     return snapshot_for(owner, p)
+
+
+@app.get(BASE + "/index")
+def index_status(pid: str, owner: Owner):
+    with database() as con:
+        return rag.indexed(con, project(con, owner, pid))
+
+
+@app.post(BASE + "/index")
+def build_index(pid: str, owner: Owner):
+    rag.sync(owner, pid)
+    return index_status(pid, owner)
+
+
+@app.post(BASE + "/voice")
+def dictate(pid: str, file: UploadFile, owner: Owner):
+    with database() as con:
+        project(con, owner, pid)
+    return dict(text=voice.transcribe(file.file.read(1440001)))
 
 
 @app.post(BASE + "/command")
@@ -502,7 +579,12 @@ def spec(pid: str, owner: Owner):
 @app.get(BASE + "/search")
 def search(pid: str, q: str, owner: Owner):
     with database() as con:
-        return knowledge.retrieve(project(con, owner, pid), q[:300])
+        p = project(con, owner, pid)
+        if not rag.indexed(con, p):
+            return knowledge.retrieve(p, q[:300])
+        from .documents import confirmed
+
+        return rag.retrieve(con, p, q[:300], list(confirmed(p)))
 
 
 @app.get("/bis-web.html")

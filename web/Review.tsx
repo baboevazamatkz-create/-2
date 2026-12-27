@@ -64,6 +64,7 @@ export function Review({ id, focus, field }: { id: string; focus?: string; field
         'Заказчик',
         'Генподрядчик',
         'Подрядчик',
+        'Субподрядчик',
         'Поставщик',
         'Проектировщик',
         'Застройщик',
@@ -600,7 +601,8 @@ export function DraftView({ id }: { id: string }) {
                   {v.validTo && ' до ' + v.validTo}
                 </small>
               )}
-              {v && (
+              {v?.doc === 'request' && <small>Из текста поручения</small>}
+              {v && v.doc !== 'request' && (
                 <button className="source" onClick={() => open({ type: 'document', id: v.doc, ref: v.ref })}>
                   {v.name} · {v.ref}
                 </button>

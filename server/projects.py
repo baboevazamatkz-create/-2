@@ -182,6 +182,7 @@ def save_block(p, b: Block):
 
 
 def remove_block(p, key):
+    require(key != p.get("own"), "Нельзя удалить свою организацию")
     require(
         find(p["blocks"], key)["type"] != "project", "Нельзя удалить проект с холста"
     )
@@ -236,6 +237,7 @@ def from_document(p, doc):
         "Проектировщик",
         "Застройщик",
         "Подрядчик",
+        "Субподрядчик",
     }
     new = []
     for f in doc["facts"]:
