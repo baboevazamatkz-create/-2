@@ -412,6 +412,8 @@ export function DraftView({ id }: { id: string }) {
   const { p, save, open, file, close, busy, command, state } = useApp()
   const d = p.drafts.find((item) => item.id === id)
   const [remove, setRemove] = useState(false)
+  const [correspondenceText, setCorrespondenceText] = useState(d?.correspondenceText || '')
+  useEffect(() => { setCorrespondenceText(d?.correspondenceText || '') }, [id, d?.correspondenceText])
   if (!d) return null
   if (sharedOutputBlocked(state))
     return (
@@ -438,6 +440,7 @@ export function DraftView({ id }: { id: string }) {
       organization,
       partial,
       authority,
+      ...(type === 'correspondence' ? { correspondenceText: d.correspondenceText || '', templateRevision: d.templateRevision || '' } : {}),
       ...patch,
     })
   const preference = (target: 'template' | 'authority', enabled: boolean) =>
@@ -446,6 +449,7 @@ export function DraftView({ id }: { id: string }) {
   const sites = p.blocks.filter((b) => ['object', 'part', 'section'].includes(b.type))
   const entries = Object.entries(d.fields)
   const missing = entries.filter(([, v]) => !v).length
+  const dirtyBody = type === 'correspondence' && correspondenceText !== (d.correspondenceText || '')
   return (
     <Modal title={d.title} wide>
       <div className="strip">
@@ -466,12 +470,21 @@ export function DraftView({ id }: { id: string }) {
           {d.body.split(/(⟦[^⟧]+⟧)/g).map((text, i) => (i % 2 ? <mark key={i}>{text}</mark> : text))}
         </div>
         <div className="review-fields stack">
-          <DraftStatus draft={d} />
+          <DraftStatus draft={d} unsaved={dirtyBody} />
           {d.stage === 'paused' && (
             <p className="notice">
               Сборка и скачивание приостановлены. После возобновления основания будут сверены заново.
             </p>
           )}
+          {type === 'correspondence' && <div className="stack map-panel">
+            <label>Текст письма (ввод пользователя, не подтверждённые факты)
+              <textarea rows={8} maxLength={6000} disabled={busy || d.stage === 'paused'} value={correspondenceText} onChange={e=>setCorrespondenceText(e.target.value)}/>
+            </label>
+            <small>Текст будет вставлен в подтверждённый бланк с отметкой черновика. Проверьте все утверждения самостоятельно; подпись и отправка не выполняются.</small>
+            {dirtyBody && <p role="status" className="notice">Есть несохранённый текст. Для сборки и скачивания сначала вставьте и проверьте его.</p>}
+            <button className="btn primary" disabled={busy || d.stage === 'paused' || !correspondenceText.trim() || correspondenceText === d.correspondenceText} onClick={()=>update({correspondenceText, template: d.activeTemplate || template, templateRevision: d.templateRevision || d.templates.find(t=>t.id===d.activeTemplate)?.revision})}>Вставить и проверить текст письма</button>
+            {!!d.correspondenceText && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>{setCorrespondenceText('');void update({correspondenceText:''})}}>Очистить сохранённый текст</button>}
+          </div>}
           <h3>Источники данных</h3>
           {missing > 0 && (
             <div className="notice">
@@ -532,9 +545,9 @@ export function DraftView({ id }: { id: string }) {
           )}
           <label>
             Форма
-            <select value={d.activeTemplate} onChange={(e) => update({ template: e.target.value })}>
+            <select value={d.activeTemplate} onChange={(e) => update({ template: e.target.value, ...(type === "correspondence" ? { templateRevision: d.templates.find(t=>t.id===e.target.value)?.revision || "" } : {}) })}>
               <option value="">Выберите бланк</option>
-              {d.type !== 'custom' && <option value="builtin">Встроенный образец</option>}
+              {d.type !== 'custom' && d.type !== 'correspondence' && <option value="builtin">Встроенный образец</option>}
               {d.templates.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
@@ -542,6 +555,9 @@ export function DraftView({ id }: { id: string }) {
               ))}
             </select>
           </label>
+          {type === 'correspondence' && d.activeTemplate && d.templates.some(t=>t.id===d.activeTemplate && t.revision!==d.templateRevision) && d.templateRevision && (
+            <button className="btn" disabled={busy} onClick={()=>update({template:d.activeTemplate, templateRevision:d.templates.find(t=>t.id===d.activeTemplate)?.revision})}>Явно выбрать текущую редакцию бланка</button>
+          )}
           {d.activeTemplate && d.activeTemplate !== 'builtin' && (
             <button className="source" onClick={() => open({ type: 'document', id: d.activeTemplate })}>
               Открыть бланк
@@ -578,7 +594,7 @@ export function DraftView({ id }: { id: string }) {
               </select>
             </label>
           )}
-          {d.type !== 'custom' &&
+          {d.type !== 'custom' && d.type !== 'correspondence' &&
             d.activeBlock &&
             d.activeCompany &&
             (d.artifact.sha256 || Object.keys(d.preferences).length > 0) && (
@@ -631,7 +647,7 @@ export function DraftView({ id }: { id: string }) {
           {entries.map(([k, v]) => (
             <div key={k} className="fact">
               <b>{k}</b>
-              {d.values[k].length > 1 || (!v && d.values[k].length) ? (
+              {type !== 'correspondence' && (d.values[k].length > 1 || (!v && d.values[k].length)) ? (
                 <select
                   value={v?.id || ''}
                   onChange={(e) => update({ selections: { ...selections, [k]: e.target.value } })}
@@ -663,7 +679,7 @@ export function DraftView({ id }: { id: string }) {
                   {v.validTo && ' до ' + v.validTo}
                 </small>
               )}
-              {v?.doc === 'request' && <small>Из текста поручения</small>}
+              {v?.doc === 'request' && <small>{type === 'correspondence' ? 'Текст пользователя · не источник фактов' : 'Из текста поручения'}</small>}
               {v && v.doc !== 'request' && (
                 <button className="source" onClick={() => open({ type: 'document', id: v.doc, ref: v.ref })}>
                   {v.name} · {v.ref}
@@ -677,7 +693,7 @@ export function DraftView({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      <FollowUp id={id} />
+      {!dirtyBody && <FollowUp id={id} />}
       <div className="footer draft-footer">
         <button
           className="btn danger"
@@ -691,7 +707,7 @@ export function DraftView({ id }: { id: string }) {
         </button>
         {d.artifact.sha256 ? (
           <button
-            disabled={busy}
+            disabled={busy || dirtyBody}
             className="btn primary"
             onClick={() => file('/orders/' + id + '/word', 'Черновик · ' + d.title + '.docx')}
           >
@@ -702,18 +718,18 @@ export function DraftView({ id }: { id: string }) {
           d.stage !== 'blocked' &&
           d.stage !== 'paused' && (
             <button
-              disabled={busy}
+              disabled={busy || dirtyBody}
               className="btn primary"
               onClick={() =>
                 command(
-                  (d.type === 'aosr' || d.type === 'custom') && missing && !d.partial
+                  (d.type === 'aosr' || d.type === 'custom' || d.type === 'correspondence') && missing && !d.partial
                     ? 'Сделай из того, что есть'
                     : 'Повтори сборку',
                   id,
                 )
               }
             >
-              {(d.type === 'aosr' || d.type === 'custom') && missing && !d.partial
+              {(d.type === 'aosr' || d.type === 'custom' || d.type === 'correspondence') && missing && !d.partial
                 ? 'Создать с пропусками'
                 : d.failure
                   ? 'Повторить сборку'

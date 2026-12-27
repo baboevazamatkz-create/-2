@@ -11,7 +11,7 @@ from docx import Document
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import forms, form_profiles, shared_library
+from . import correspondence, form_profiles, forms, shared_library
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -88,8 +88,29 @@ def verify(data, draft, slots):
                 409,
             )
     expected = {s["key"] for s in slots} if slots else set(draft["fields"])
-    if expected & {"Текст письма", "Текст предложения"}:
+    if expected & {"Текст письма", "Текст предложения"} and kind != "correspondence":
         expected.update(TAG.findall(LETTER_BODIES[kind]))
+    if kind == "correspondence":
+        bodies = [s for s in slots if s["key"] == correspondence.BODY]
+        require(
+            len(bodies) == 1 and bodies[0]["part"] == "word/document.xml",
+            "Бланк письма не имеет однозначного поля текста.",
+            409,
+        )
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            ps = list(forms.xml(z.read("word/document.xml")).iter(forms.W + "p"))
+            paragraph = ps[bodies[0]["paragraph"] - 1]
+            visible = "".join(
+                n.text or "" if n.tag == forms.W + "t" else "\n"
+                for n in paragraph.iter(forms.W + "t", forms.W + "br")
+            )
+        body = draft["fields"][correspondence.BODY]
+        require(
+            body and body["doc"] == "request" and body["value"] in visible,
+            "Не подтверждена точная вставка текста пользователя.",
+            409,
+        )
+        expected.discard(correspondence.BODY)
     for k, v in draft["fields"].items():
         if v and k in expected:
             require(
@@ -113,7 +134,9 @@ def render(con, p, draft):
         else:
             slots = source.get("slots") or forms.inspect_word(raw, ALIASES)[1]
         values = dict(draft["fields"])
-        if any(s["key"] == "Текст письма" for s in slots):
+        if draft["type"] != "correspondence" and any(
+            s["key"] == "Текст письма" for s in slots
+        ):
             paragraph = LETTER_BODIES[draft["type"]]
             values["Текст письма"] = {"value": fill(paragraph, values)}
         if draft["type"] == "offer":
@@ -192,7 +215,7 @@ def ensure(con, p, order, *, retry=False):
     order.pop("artifact", None)
     order.pop("failure", None)
     if (
-        draft["type"] in ("aosr", "custom")
+        draft["type"] in ("aosr", "custom", "correspondence")
         and draft["missing"]
         and not order.get("partial")
     ):
@@ -203,6 +226,8 @@ def ensure(con, p, order, *, retry=False):
     if draft["activeTemplate"] != "builtin":
         # Pin the approved version, including an automatically chosen one. Never silently fall back.
         order["template"] = draft["activeTemplate"]
+        if draft["type"] == "correspondence":
+            order["templateRevision"] = find(p["docs"], order["template"])["revision"]
     for attempt in range(2):
         con.execute("SAVEPOINT materialize")
         try:

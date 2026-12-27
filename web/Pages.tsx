@@ -162,7 +162,7 @@ export function Orders() {
               const missing = Object.values(d.fields).filter((v) => !v).length
               return (
                 <button key={d.id} className="docrow" onClick={() => open({ type: 'draft', id: d.id })}>
-                  <span className="badge blue">{d.type === 'letter' ? <Mail /> : <ScrollText />}</span>
+                  <span className="badge blue">{(d.type === 'letter' || d.type === 'correspondence') ? <Mail /> : <ScrollText />}</span>
                   <div className="grow">
                     <b>{d.title}</b>
                     <small>

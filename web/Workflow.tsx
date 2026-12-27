@@ -269,7 +269,7 @@ export function SourceSetup({
   )
 }
 
-export function DraftStatus({ draft: d }: { draft: Draft }) {
+export function DraftStatus({ draft: d, unsaved = false }: { draft: Draft; unsaved?: boolean }) {
   const { command, busy, file, open, state } = useApp()
   if (sharedOutputBlocked(state))
     return <div className="notice issue">Выдача черновика с общими источниками заблокирована.</div>
@@ -290,7 +290,7 @@ export function DraftStatus({ draft: d }: { draft: Draft }) {
           {w}
         </div>
       ))}
-      {d.artifact.sha256 && (
+      {d.artifact.sha256 && !unsaved && (
         <div className="file-proof">
           <ShieldCheck />
           <div>
@@ -301,7 +301,7 @@ export function DraftStatus({ draft: d }: { draft: Draft }) {
           </div>
         </div>
       )}
-      {d.artifact.sha256 && (
+      {d.artifact.sha256 && !unsaved && (
         <div className="document-tools">
           {state.canPreview && (
             <button className="btn" onClick={() => open({ type: 'sheets', id: d.id })}>
@@ -338,7 +338,7 @@ export function DraftStatus({ draft: d }: { draft: Draft }) {
           ))}
         </details>
       )}
-      {d.type !== 'custom' && (
+      {d.type !== 'custom' && d.type !== 'correspondence' && (
         <div className="quick-follow">
           <button
             disabled={busy}

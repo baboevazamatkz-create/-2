@@ -116,8 +116,10 @@ type Value = Source & {
   validTo?: string
 }
 export type Order = {
-  type: 'custom' | 'offer' | 'letter' | 'act' | 'aosr' | 'delay'
+  type: 'custom' | 'offer' | 'letter' | 'act' | 'aosr' | 'delay' | 'correspondence'
   partial?: boolean
+  correspondenceText?: string
+  templateRevision?: string
   authority?: string
   organization?: string
   query: string
@@ -153,7 +155,7 @@ export type Draft = Order & {
   body: string
   created: string
   title: string
-  templates: Named[]
+  templates: (Named & { revision?: string })[]
   activeRecord: string
   activeBlock: string
   activeTemplate: string

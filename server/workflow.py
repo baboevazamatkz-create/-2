@@ -11,6 +11,7 @@ from pydantic import Field
 
 from . import (
     artifacts,
+    correspondence,
     decisions,
     form_intent,
     knowledge,
@@ -19,7 +20,7 @@ from . import (
     rag,
     semantic_lookup,
 )
-from .evidence import Evidence, norm, referenced_scope, unique
+from .evidence import Evidence, current_document, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
 
@@ -165,6 +166,21 @@ def classify(query):
         text,
     ):
         return "restricted"
+    # Explicit drafting precedes questions about missing documents/costs.
+    # "Письмо заказчику о ..." is a document task, not a checklist.
+    explicit_letter = re.search(
+        r"^(?:пожалуйста[, ]+)?(?:подготов|состав|оформ|сдела|созда|напиш|сформир)\w*\b",
+        text,
+    ) and re.search(
+        r"\b(?:письм\w*|уведомлени\w*|запрос\w*)\b(?:\s+\w+){0,3}\s+(?:о|об|по|на|для|с)\s+\S+",
+        text,
+    )
+    if explicit_letter:
+        if re.search("перенос|продлен|продли|сдви|изменен.*срок", text):
+            return "delay"
+        if "приостанов" in text:
+            return "letter"
+        return "correspondence"
     if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
         return "advance"
     if re.search("готовы ли.*к сдаче|полнот.*документ", text):
@@ -233,6 +249,12 @@ def classify(query):
             return "delay"
         if "приостанов" in text:
             return "letter"
+        if re.search(
+            r"\b(?:подготов|состав|оформ|сдела|созда|напиш|сформир)\w*\b", text
+        ) and re.search(
+            r"\b(?:письм\w*|уведомлени\w*|запрос\w*)\s+(?:о|об|по|на|для|с)\s+\S+", text
+        ):
+            return "correspondence"
         return "purpose"
     if re.search(
         r"что есть|что имеется|неполны|остальное.*допиш|с пропусками|без дат|как есть|пустым",
@@ -477,7 +499,7 @@ def execute(
         p["activeTask"] = cmd.task
     if confirmed_form:
         intent, method = "custom", "Явно подтверждённая форма и карта полей"
-    elif intent != "restricted" and matching.creation(q):
+    elif intent not in ("restricted", "correspondence") and matching.creation(q):
         if any(
             d["kind"] == "custom_form" and matching.title_score(d, q)
             for d in Evidence(p, q).docs
@@ -488,6 +510,17 @@ def execute(
                 kind="clarify",
                 intent="search",
                 answer="Уточните название и подтвердите бланк. Прошлое поручение не изменено.",
+            )
+    if intent == "correspondence":
+        graph = Evidence(p, q)
+        if not any(
+            correspondence.eligible(graph, d) and current_document(p["id"], d)
+            for d in graph.docs
+        ):
+            return Result(
+                kind="clarify",
+                intent="purpose",
+                answer="Нет подходящего подтверждённого бланка письма собственной организации с полем текста письма.",
             )
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:
@@ -517,7 +550,9 @@ def execute(
                 active,
                 "План",
                 (
-                    "Карта полей"
+                    "Бланк организации и текст пользователя"
+                    if intent == "correspondence"
+                    else "Карта полей"
                     if intent == "custom"
                     else "Договоры"
                     if intent == "offer"
@@ -643,7 +678,7 @@ def execute(
             "partial"
             if view["stage"] == "review"
             and view["missing"]
-            and active["type"] in ("aosr", "custom")
+            and active["type"] in ("aosr", "custom", "correspondence")
             else ""
         )
         if intent == "edit" and not active.get("paused"):
