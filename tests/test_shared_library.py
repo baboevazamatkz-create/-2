@@ -15,7 +15,7 @@ from server.storage import database, identity
 
 
 def session():
-    c = TestClient(app)
+    c = TestClient(app, client=("127.0.0.1", 50000))
     c.headers["Authorization"] = (
         "Bearer " + c.post("/api/session").raise_for_status().json()["token"]
     )

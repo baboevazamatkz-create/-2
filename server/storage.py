@@ -10,6 +10,7 @@ from typing import Annotated
 
 from fastapi import Depends, Header
 
+from . import auth
 from .documents import describe_source
 from .projects import require
 
@@ -18,11 +19,37 @@ LAB = os.environ.get("BIS_LAB") == "1"
 DB = Path(
     os.environ.get(
         "STROYSVOD_DB",
-        ROOT / ".data" / ("bis2-lab.sqlite3" if LAB else "state.sqlite3"),
+        ROOT
+        / ".data"
+        / (
+            "bis2-lab.sqlite3"
+            if LAB
+            else "bis2-acceptance.sqlite3"
+            if auth.ACCEPTANCE
+            else "state.sqlite3"
+        ),
     )
 )
-if LAB and DB.resolve() == (ROOT / ".data" / "state.sqlite3").resolve():
+if (LAB or auth.ACCEPTANCE) and DB.resolve() == (
+    ROOT / ".data" / "state.sqlite3"
+).resolve():
     raise RuntimeError("Укажите отдельную базу для учебного стенда")
+if auth.MODE == "account":
+    forbidden = {
+        (ROOT / ".data" / name).resolve()
+        for name in (
+            "state.sqlite3",
+            "bis2-lab.sqlite3",
+            "bis2-acceptance.sqlite3",
+            "acceptance-v1.sqlite3",
+        )
+    }
+    if not os.environ.get("STROYSVOD_DB") or DB.resolve() in forbidden:
+        raise RuntimeError(
+            "Режиму аккаунтов нужна явно указанная отдельная база STROYSVOD_DB"
+        )
+    if os.name != "nt" and DB.exists() and DB.stat().st_mode & 0o077:
+        raise RuntimeError("Закройте права других пользователей на файл базы аккаунтов")
 
 
 @contextmanager
@@ -51,6 +78,19 @@ with database() as db:
             project TEXT,task TEXT,basis TEXT,sha256 TEXT NOT NULL,data BLOB NOT NULL,
             PRIMARY KEY(project,task,basis));
         CREATE TABLE IF NOT EXISTS owners(id TEXT PRIMARY KEY,role TEXT,active TEXT);
+        CREATE TABLE IF NOT EXISTS accounts(
+            id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt BLOB NOT NULL,
+            password_hash BLOB NOT NULL, kdf TEXT NOT NULL, created TEXT NOT NULL,
+            disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)),
+            FOREIGN KEY(id) REFERENCES owners(id));
+        CREATE TABLE IF NOT EXISTS account_sessions(
+            digest TEXT PRIMARY KEY, owner TEXT NOT NULL, created INTEGER NOT NULL,
+            expires INTEGER NOT NULL CHECK(expires>created), revoked INTEGER,
+            FOREIGN KEY(owner) REFERENCES accounts(id));
+        CREATE INDEX IF NOT EXISTS account_owner_sessions ON account_sessions(owner,expires);
+        CREATE TABLE IF NOT EXISTS login_limits(
+            window INTEGER NOT NULL,bucket TEXT NOT NULL,attempts INTEGER NOT NULL,
+            PRIMARY KEY(window,bucket));
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,owner TEXT,name TEXT,state TEXT);
         CREATE INDEX IF NOT EXISTS project_owners ON projects(owner);
         CREATE UNIQUE INDEX IF NOT EXISTS project_owner_identity ON projects(owner,id);
@@ -131,7 +171,13 @@ with database() as db:
 
 
 def identity(authorization: Annotated[str, Header()] = ""):
-    token = authorization.removeprefix("Bearer ")
+    require(
+        authorization.startswith("Bearer "), "Войдите или откройте учебную сессию", 401
+    )
+    token = authorization[7:]
+    if auth.MODE == "account":
+        return auth.session_identity(token)
+    require(not token.startswith(auth.SESSION_PREFIX), "Откройте учебную сессию", 401)
     owner = sha256(token.encode()).hexdigest()
     with database() as con:
         require(

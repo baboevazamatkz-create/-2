@@ -38,7 +38,7 @@ class PlannerContract(unittest.TestCase):
         for path in ("server.providers.ask", "server.providers.remote", "socket.getaddrinfo"):
             stub = self.enterContext(patch(path, side_effect=AssertionError(path)))
             self.addCleanup(stub.assert_not_called)
-        self.c = TestClient(app)
+        self.c = TestClient(app, client=("127.0.0.1", 50000))
         token = self.c.post("/api/session").raise_for_status().json()["token"]
         self.c.headers["Authorization"] = "Bearer " + token
         self.owner = sha256(token.encode()).hexdigest()

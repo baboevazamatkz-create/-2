@@ -9,7 +9,14 @@ from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Annotated
 
-from fastapi import BackgroundTasks, FastAPI, Request, Response, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,6 +24,7 @@ from pydantic import Field
 
 from . import (
     artifacts,
+    auth,
     decisions,
     dossier,
     knowledge,
@@ -53,13 +61,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @asynccontextmanager
 async def lifespan(application):
+    if auth.MODE == "account":
+        auth.require_ready()
+        yield
+        return
     async with mcp.session_manager.run():
         yield
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 ACCEPTANCE = os.environ.get("BIS_ACCEPTANCE") == "1"
-if not ACCEPTANCE:
+if not ACCEPTANCE and auth.MODE != "account":
     app.include_router(integrations)
     app.mount("/mcp", endpoint)
 workers = BoundedSemaphore(2)
@@ -67,8 +79,40 @@ workers = BoundedSemaphore(2)
 
 @app.middleware("http")
 async def headers(request: Request, call_next):
-    if request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
-        if ACCEPTANCE:
+    path = request.url.path
+    peer = request.client.host if request.client else ""
+    if auth.MODE in ("local", "account") and not auth.localhost(peer):
+        return JSONResponse(
+            {"detail": "Этот режим доступен только локально"},
+            403,
+            headers={"Cache-Control": "no-store"},
+        )
+    # Only the explicitly isolated demo profile can be exposed behind the Cloud gate.
+    # Account sessions are also checked at the edge, before any protected route.
+    account_token = None
+    if (
+        auth.MODE == "account"
+        and path.startswith("/api/")
+        and path not in {"/api/auth/login", "/api/session", "/api/auth/mode"}
+    ):
+        authorization = request.headers.get("authorization", "")
+        if not authorization.startswith("Bearer "):
+            return JSONResponse(
+                {"detail": "Войдите в аккаунт"},
+                401,
+                headers={"Cache-Control": "no-store"},
+            )
+        account_token = authorization[7:]
+        try:
+            auth.session_identity(account_token)
+        except HTTPException as exc:
+            return JSONResponse(
+                {"detail": exc.detail},
+                exc.status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+    if path == "/mcp" or path.startswith("/mcp/"):
+        if ACCEPTANCE or auth.MODE == "account":
             return JSONResponse({"detail": "На стенде MCP отключён"}, 403)
         blocked = authorize_mcp(request)
         if blocked is not None:
@@ -97,6 +141,21 @@ async def headers(request: Request, call_next):
         if not size.isdecimal() or int(size) > MAX_BYTES + 65536:
             return JSONResponse({"detail": "Слишком большой запрос"}, 413)
     response = await call_next(request)
+    # Do not return a protected read after a session was revoked during processing.
+    # In-flight writes already authorized can finish; this is not cancellation.
+    if (
+        account_token
+        and response.status_code < 400
+        and path not in {"/api/auth/logout", "/api/auth/logout-all"}
+    ):
+        try:
+            auth.session_identity(account_token)
+        except HTTPException as exc:
+            return JSONResponse(
+                {"detail": exc.detail},
+                exc.status_code,
+                headers={"Cache-Control": "no-store"},
+            )
     response.headers.update(
         {
             "X-Content-Type-Options": "nosniff",
@@ -225,6 +284,7 @@ def edit(owner, pid):
 
 @app.post("/api/session")
 def session():
+    require(auth.MODE != "account", "В режиме аккаунтов требуется вход", 403)
     token = secrets.token_urlsafe(32)
     owner = sha256(token.encode()).hexdigest()
     if ACCEPTANCE:
@@ -238,6 +298,56 @@ def session():
         con.execute("INSERT INTO owners VALUES (?,?,?)", (owner, graph.ROLES[0], ""))
         create(con, owner, pair)
         return dict(token=token, **snapshot(con, owner))
+
+
+@app.get("/api/auth/mode")
+def auth_mode():
+    return {"mode": auth.MODE}
+
+
+@app.post("/api/auth/login")
+def account_login(data: auth.Login, request: Request):
+    peer = request.client.host if request.client else ""
+    token, owner, expires = auth.login(
+        data.username, data.password.get_secret_value(), peer
+    )
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        require(auth.session_identity(token) == owner, "Войдите в аккаунт", 401)
+        row = con.execute("SELECT active FROM owners WHERE id=?", (owner,)).fetchone()
+        if not row["active"]:
+            prior = con.execute(
+                "SELECT id FROM projects WHERE owner=? ORDER BY rowid DESC LIMIT 1",
+                (owner,),
+            ).fetchone()
+            if prior:
+                con.execute(
+                    "UPDATE owners SET active=? WHERE id=?", (prior["id"], owner)
+                )
+            else:
+                create(
+                    con,
+                    owner,
+                    (
+                        graph.new_project(
+                            graph.Import(project=graph.Project(name="Новый проект"))
+                        ),
+                        [],
+                    ),
+                )
+        return dict(token=token, expires=expires, **snapshot(con, owner))
+
+
+@app.post("/api/auth/logout")
+def account_logout(request: Request, owner: Owner):
+    auth.revoke(request.headers["authorization"][7:], owner)
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout-all")
+def account_logout_all(request: Request, owner: Owner):
+    auth.revoke(request.headers["authorization"][7:], owner, all_sessions=True)
+    return {"ok": True}
 
 
 @app.get("/api/workspace")
@@ -637,7 +747,7 @@ def command(pid: str, data: workflow.Command, owner: Owner):
         if intent == "spec":
             shared_library.reject_output(con, owner, p)
         view = shared_library.project_view(con, owner, p)
-        result = workflow.execute(con, view, data, intent, method)
+        result = workflow.execute(con, view, data, intent, method, principal=owner)
         shared_library.annotate(
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )
@@ -798,6 +908,8 @@ if (ROOT / "dist").exists():
             )
         if LAB:
             html = html.replace("<head>", '<head><meta name="bis-lab" content="1">')
+        if auth.MODE == "account":
+            html = html.replace("<head>", '<head><meta name="bis-account" content="1">')
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="web")

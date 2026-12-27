@@ -25,7 +25,7 @@ def ingest(tmp):
 
     from server.main import app
 
-    with TestClient(app) as c:
+    with TestClient(app, client=("127.0.0.1", 50000)) as c:
         auth = "Bearer " + c.post("/api/session").json()["token"]
         c.headers["Authorization"] = auth
         url = (
@@ -65,7 +65,7 @@ def restart():
         raise RuntimeError("Во время локального ответа обнаружен сетевой запрос")
 
     with (
-        TestClient(app) as c,
+        TestClient(app, client=("127.0.0.1", 50000)) as c,
         patch.object(knowledge, "encode", side_effect=encode) as enc,
         patch("socket.socket.connect", offline),
     ):

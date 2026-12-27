@@ -27,7 +27,7 @@ def examples(folder):
     from server.main import app
 
     manifest = {}
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         state = client.post("/api/session").raise_for_status().json()
         client.headers["Authorization"] = "Bearer " + state["token"]
         url = "/api/p/" + state["project"]["id"]

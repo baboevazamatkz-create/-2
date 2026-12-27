@@ -17,7 +17,7 @@ from server.storage import database, project, identity
 
 class Provenance(unittest.TestCase):
     def setUp(self):
-        self.c = TestClient(app)
+        self.c = TestClient(app, client=("127.0.0.1", 50000))
         response = self.c.post("/api/session").raise_for_status().json()
         self.c.headers["Authorization"] = "Bearer " + response["token"]
         p = self.c.post("/api/projects", json={"project": {"name": "Приёмка происхождения"}}).raise_for_status().json()["project"]

@@ -315,9 +315,22 @@ export function layout(blocks: Block[]): Point[] {
 
 export const labMode = Boolean(document.querySelector('meta[name=bis-lab]'))
 export const acceptance = !!document.querySelector('meta[name="bis-acceptance"]')
-const auth = acceptance ? 'stroysvod.acceptance.v1' : labMode ? 'stroysvod.bis2.lab' : 'stroysvod.session'
+export const accountMode = Boolean(document.querySelector('meta[name=bis-account]'))
+const auth = accountMode ? 'stroysvod.account.v1' : acceptance ? 'stroysvod.acceptance.v1' : labMode ? 'stroysvod.bis2.lab' : 'stroysvod.session'
+const authStore = accountMode ? sessionStorage : localStorage
+export const accountSession = () => accountMode && Boolean(authStore.getItem(auth))
+export function clearAccountSession() {
+  if (accountMode) authStore.removeItem(auth)
+}
+export async function loginAccount(username: string, password: string): Promise<State> {
+  if (!accountMode) throw new Error('Режим аккаунтов не включён')
+  const { token, expires, ...state } = await request('/auth/login', 'POST', { username, password })
+  if (typeof token !== 'string' || !expires) throw new Error('Не удалось получить сессию')
+  authStore.setItem(auth, token)
+  return state
+}
 export async function request(path: string, method = 'GET', data?: unknown, binary = false) {
-  const token = localStorage.getItem(auth)
+  const token = authStore.getItem(auth)
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = 'Bearer ' + token
   if (data && !(data instanceof FormData)) headers['Content-Type'] = 'application/json'
@@ -327,16 +340,20 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
     body: data instanceof FormData ? data : JSON.stringify(data),
   })
   if (!res.ok) {
-    if (res.status === 401) localStorage.removeItem(auth)
+    if (res.status === 401 && authStore.getItem(auth) === token) {
+      authStore.removeItem(auth)
+      if (accountMode && path !== '/auth/login') window.dispatchEvent(new Event('bis-auth-expired'))
+    }
     const body = await res.json().catch(() => null)
     throw new Error(body?.detail || 'Не удалось выполнить запрос')
   }
   return binary ? res.blob() : res.json()
 }
 export async function start(): Promise<State> {
-  if (localStorage.getItem(auth)) return request('/workspace')
+  if (authStore.getItem(auth)) return request('/workspace')
+  if (accountMode) throw new Error('Войдите в аккаунт')
   const { token, ...state } = await request('/session', 'POST')
-  localStorage.setItem(auth, token)
+  authStore.setItem(auth, token)
   return state
 }
 export function download(blob: Blob, name: string) {

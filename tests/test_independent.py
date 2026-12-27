@@ -33,7 +33,7 @@ def save(page):
 
 
 def client():
-    c = TestClient(app)
+    c = TestClient(app, client=("127.0.0.1", 50000))
     c.headers["Authorization"] = "Bearer " + c.post("/api/session").json()["token"]
     return c
 
@@ -253,7 +253,7 @@ class Acceptance(unittest.TestCase):
                 set(proof["sources"]),
                 {f["id"] for f in (self.journal, self.rule, self.proof, form)},
             )
-        self.c = TestClient(app, headers=dict(self.c.headers))
+        self.c = TestClient(app, client=("127.0.0.1", 50000), headers=dict(self.c.headers))
         again = self.ask("Пришли файл")
         self.assertEqual(again["result"]["kind"], "download")
         self.assertEqual(again["project"]["drafts"][0]["artifact"], d["artifact"])
@@ -395,7 +395,7 @@ class Acceptance(unittest.TestCase):
             ("GET", order + "/package", None),
             ("GET", "/integrations", None),
         ]:
-            for c, code in [(outsider, 404), (TestClient(app), 401)]:
+            for c, code in [(outsider, 404), (TestClient(app, client=("127.0.0.1", 50000)), 401)]:
                 r = c.request(method, self.url + path, json=data)
                 self.assertEqual(r.status_code, code, path)
                 self.assertNotIn("ЯНТАРЬ-94", r.text)

@@ -16,7 +16,7 @@ from server.storage import database, identity
 
 
 def session():
-    c = TestClient(app)
+    c = TestClient(app, client=("127.0.0.1", 50000))
     response = c.post("/api/session").raise_for_status().json()
     c.headers["Authorization"] = "Bearer " + response["token"]
     return c
@@ -120,7 +120,7 @@ class OrganizationFoundation(unittest.TestCase):
             409,
         )
         # Fresh browser client with the same credential; data read back from SQLite.
-        again = TestClient(app)
+        again = TestClient(app, client=("127.0.0.1", 50000))
         again.headers["Authorization"] = self.c.headers["Authorization"]
         for path in (self.binding, second_base + "/organization-bindings"):
             linked = again.get(path).raise_for_status().json()

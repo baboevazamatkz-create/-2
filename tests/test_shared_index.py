@@ -114,7 +114,7 @@ original=knowledge.encode
 def check(texts):
     assert all(not x.startswith('passage: ') for x in texts),texts
     return original(texts)
-c=TestClient(app);c.headers['Authorization']=os.environ['BIS_TEST_AUTH']
+c=TestClient(app, client=("127.0.0.1", 50000));c.headers['Authorization']=os.environ['BIS_TEST_AUTH']
 with patch.object(knowledge,'encode',side_effect=check):
     hit=c.get(os.environ['BIS_TEST_PROJECT']+'/search',params={'q':'МАРКЕРСАПФИР'}).raise_for_status().json()[0]
     assert hit['ranking']=='hybrid' and hit['libraryRevision']==os.environ['BIS_TEST_REV'],hit

@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import artifacts, decisions, knowledge, matching, quantities, rag
+from . import artifacts, decisions, knowledge, matching, quantities, rag, semantic_lookup
 from .evidence import Evidence, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
@@ -447,7 +447,7 @@ def question(graph, intent, active):
     )
 
 
-def execute(con, p, cmd, intent, method):
+def execute(con, p, cmd, intent, method, *, principal=None):
     tic = monotonic()
     q = cmd.query.strip()
     require(q, "Введите поручение")
@@ -554,22 +554,29 @@ def execute(con, p, cmd, intent, method):
             linked.get("organization", "") if linked else "",
         )
         if intent in ("cost", "search"):
+            result_method = "Локально · три базы"
+            result_kind = "answer"
             if intent == "cost":
                 hits = rag.retrieve(
                     con, p, q, [d for d in graph.docs if d["scope"] == "project"]
                 )
                 answer, sources = quantities.cost(graph, hits)
             else:
-                quantity = quantities.requested_volume(graph)
-                answer, sources = (
-                    quantity if quantity is not None else rag.answer(con, graph)
-                )
+                planned = semantic_lookup.try_answer(graph, principal=principal)
+                if planned is not None:
+                    answer, sources = planned["answer"], planned["sources"]
+                    result_method, result_kind = planned["method"], planned.get("kind", "answer")
+                else:
+                    quantity = quantities.requested_volume(graph)
+                    answer, sources = (
+                        quantity if quantity is not None else rag.answer(con, graph)
+                    )
             result = Result(
-                kind="answer",
+                kind=result_kind,
                 intent=intent,
                 answer=answer,
                 sources=sources,
-                method="Локально · три базы",
+                method=result_method,
             )
         else:
             result = question(graph, intent, linked)

@@ -47,7 +47,7 @@ try {
     $env:BIS_LAB = '1'
     $env:STROYSVOD_DB = Join-Path $project '.data\desktop-test.sqlite3'
     Write-Host "BIS test workspace: http://127.0.0.1:$Port/"
-    Invoke-BisCommand $python @('-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', "$Port", '--no-access-log')
+    Invoke-BisCommand $python @('-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', "$Port", '--no-access-log', '--no-proxy-headers')
 } finally {
     $env:BIS_LAB = $previousLab
     $env:STROYSVOD_DB = $previousDb

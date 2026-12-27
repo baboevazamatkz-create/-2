@@ -16,6 +16,10 @@ import {
 } from 'lucide-react'
 import {
   acceptance,
+  accountMode,
+  accountSession,
+  clearAccountSession,
+  loginAccount,
   AppContext,
   labMode,
   hasSharedSources,
@@ -91,12 +95,19 @@ function Sidebar() {
           </>
         )}
       </nav>
-      {!acceptance && (
+      {!acceptance && !accountMode && (
         <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
           <Plug />
           ИИ и MCP {state.connected && <i aria-label="Есть подключения" />}
         </button>
       )}
+      {accountMode && <button className="help" onClick={async () => {
+        let message = 'Вы вышли из аккаунта.'
+        try { await request('/auth/logout', 'POST') }
+        catch { message = 'Локальная сессия удалена. Отзыв на сервере не подтверждён.' }
+        clearAccountSession()
+        showLogin(message)
+      }}>Выйти из аккаунта</button>}
       <button className="help" onClick={() => open({ type: 'help' })}>
         <CircleHelp />
         Помощь
@@ -108,7 +119,7 @@ function Sidebar() {
           </div>
           <span>
             <b>{state.role}</b>
-            <small>Тестовая роль</small>
+            <small>{accountMode ? 'Роль в проекте' : 'Тестовая роль'}</small>
           </span>
           <ChevronsUpDown size={16} />
         </button>
@@ -299,22 +310,43 @@ function App({ initial }: { initial: State }) {
     </AppContext.Provider>
   )
 }
+function LoginScreen({ notice = '' }: { notice?: string }) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  return <div className="loading">
+    <img src="/logo.svg" alt="BIS" />
+    <form className="account-login stack" onSubmit={async e => {
+      e.preventDefault()
+      if (pending) return
+      setPending(true); setError('')
+      try {
+        const state = await loginAccount(username, password)
+        setPassword('')
+        root.render(<App initial={state} />)
+      } catch (e) {
+        setError((e as Error).message); setPassword('')
+      } finally { setPending(false) }
+    }}>
+      <h2>Вход в BIS</h2>
+      <p>Войдите в аккаунт, который создал администратор. Этот режим работает локально.</p>
+      {notice && <p role="status" className="notice">{notice}</p>}
+      {error && <p role="alert" className="notice issue">{error}</p>}
+      <label>Имя пользователя<input required maxLength={64} value={username} autoComplete="username" onChange={e => setUsername(e.target.value)} /></label>
+      <label>Пароль<input required type="password" maxLength={128} value={password} autoComplete="current-password" onChange={e => setPassword(e.target.value)} /></label>
+      <button className="btn primary" disabled={pending || !username || !password}>{pending ? 'Входим…' : 'Войти'}</button>
+    </form>
+  </div>
+}
 const root = createRoot(document.getElementById('root')!)
-root.render(
-  <div className="loading">
-    <img src="/logo.svg" />
-    Открываем проект…
-  </div>,
-)
-start()
-  .then((s) => root.render(<App initial={s} />))
-  .catch((e: Error) =>
-    root.render(
-      <div className="loading">
-        {e.message}
-        <button className="btn" onClick={() => location.reload()}>
-          Повторить
-        </button>
-      </div>,
-    ),
-  )
+function showLogin(notice = '') { root.render(<LoginScreen key={notice} notice={notice} />) }
+window.addEventListener('bis-auth-expired', () => showLogin('Сессия истекла или отозвана. Войдите заново.'))
+if (accountMode && !accountSession()) showLogin()
+else {
+  root.render(<div className="loading"><img src="/logo.svg" />Открываем проект…</div>)
+  start().then(s => root.render(<App initial={s} />)).catch((e: Error) => {
+    if (accountMode && !accountSession()) showLogin('Войдите заново.')
+    else root.render(<div className="loading">{e.message}<button className="btn" onClick={() => location.reload()}>Повторить</button></div>)
+  })
+}

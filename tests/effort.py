@@ -21,7 +21,7 @@ def run():
         from server import artifacts, orchestrator, providers
         from server.main import app
 
-        c = TestClient(app)
+        c = TestClient(app, client=("127.0.0.1", 50000))
         user = c.post("/api/session").raise_for_status().json()
         c.headers["Authorization"] = "Bearer " + user["token"]
         base = "/api/p/" + user["project"]["id"]

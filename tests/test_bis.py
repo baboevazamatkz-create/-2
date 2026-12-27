@@ -45,7 +45,7 @@ def blank(tag="Объект", title="Акт освидетельствовани
 
 class Safety(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
+        self.client = TestClient(app, client=("127.0.0.1", 50000))
         self.client.headers["Authorization"] = (
             "Bearer " + self.client.post("/api/session").json()["token"]
         )
@@ -428,7 +428,7 @@ class Safety(unittest.TestCase):
         old = self.url
         self.new()
         self.assertEqual(self.ask("Пришли файл")["kind"], "clarify")
-        c = TestClient(app)
+        c = TestClient(app, client=("127.0.0.1", 50000))
         c.headers["Authorization"] = "Bearer " + c.post("/api/session").json()["token"]
         self.assertEqual(
             c.post(old + "/command", json={"query": "Пришли файл"}).status_code, 404
@@ -691,7 +691,7 @@ class Safety(unittest.TestCase):
                 self.assertEqual(
                     actual, self.client.get(self.url + "/docs/" + key + "/file").content
                 )
-        guest = TestClient(app)
+        guest = TestClient(app, client=("127.0.0.1", 50000))
         guest.headers["Authorization"] = (
             "Bearer " + guest.post("/api/session").json()["token"]
         )
@@ -725,7 +725,7 @@ class Safety(unittest.TestCase):
             self.assertEqual(self.client.get(url + "3?sha=" + digest).status_code, 422)
             self.assertEqual(self.client.get(url + "1?sha=bad").status_code, 409)
             self.assertEqual(
-                TestClient(app).get(url + "1?sha=" + digest).status_code, 401
+                TestClient(app, client=("127.0.0.1", 50000)).get(url + "1?sha=" + digest).status_code, 401
             )
             self.review(form, status="rejected")
             self.assertEqual(self.client.get(url + "1?sha=" + digest).status_code, 409)
