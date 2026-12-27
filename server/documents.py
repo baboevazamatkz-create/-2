@@ -244,7 +244,67 @@ def is_original_fact(doc, index, fact):
 
 def fact_reference(doc, index, fact):
     """Keep navigation location, but never label human assertions as quotations."""
-    return fact["ref"] if is_original_fact(doc, index, fact) else fact["ref"] + MANUAL_REFERENCE
+    return (
+        fact["ref"]
+        if is_original_fact(doc, index, fact)
+        else fact["ref"] + MANUAL_REFERENCE
+    )
+
+
+PDF_PAGE_GROUP = "pdf-page:"
+PDF_UNBOUND_GROUP = "pdf-unbound:"
+PDF_VALIDITY = {"Статус", "Действует с", "Действует до"}
+
+
+def pdf_page(location):
+    match = re.fullmatch(r"Стр\. ([1-9]\d*)(?: · [1-9]\d*)?", location)
+    return match[1] if match else ""
+
+
+def group_pdf_work(doc, facts):
+    """Keep explicit physical-page work records separate on confirmed review.
+
+    This is only for simple standards/design PDF: existing table/row groups and
+    general contract metadata retain their original grouping semantics.
+    """
+    # Recompute generated groups on every review, including a kind change.
+    for f in facts:
+        if f.get("group", "").startswith((PDF_PAGE_GROUP, PDF_UNBOUND_GROUP)):
+            f["group"] = ""
+    if (
+        doc["kind"] not in {"standard", "design"}
+        or not doc["name"].lower().endswith(".pdf")
+        or any(f.get("group") for f in facts)
+    ):
+        return
+    anchors = {}
+    for f in facts:
+        page = pdf_page(f["ref"])
+        if page and f.get("source_key") == "Работы" and f.get("raw"):
+            anchors.setdefault(page, []).append(f)
+    if not anchors:
+        return  # a general standard with no explicit work anchor
+    # Two anchors on one page cannot establish which requirement belongs to
+    # which activity, even if one is rejected or manually changed in review.
+    valid = {
+        page
+        for page, items in anchors.items()
+        if len(items) == 1
+        and items[0]["state"] == "confirmed"
+        and items[0]["key"] == "Работы"
+        and items[0]["value"] == items[0]["raw"]
+    }
+    for f in facts:
+        if f["key"] in PDF_VALIDITY:
+            # Preserve global conservative validity; an expiry on the first
+            # page cannot disappear merely because a later page has an anchor.
+            continue
+        page = pdf_page(f["ref"])
+        f["group"] = (
+            PDF_PAGE_GROUP + page
+            if page in valid
+            else PDF_UNBOUND_GROUP + (page or "unknown")
+        )
 
 
 def review(p, key, decision, role):
@@ -336,6 +396,7 @@ def review(p, key, decision, role):
                     group=group,
                 )
             )
+        group_pdf_work(doc, facts)
         doc["facts"] = facts
     doc.setdefault("history", []).append(previous)
     doc.update(status=decision.status, revision=uid(), checked=now(), reviewer=role)

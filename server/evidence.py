@@ -6,7 +6,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from threading import Lock
 
-from .documents import FORMS, SITES, confirmed, fact_reference, is_original_fact
+from .documents import (
+    FORMS,
+    PDF_UNBOUND_GROUP,
+    SITES,
+    confirmed,
+    fact_reference,
+    is_original_fact,
+)
 from .projects import require
 
 
@@ -178,6 +185,10 @@ def records(d):
             continue
         k, v = f["key"], f["value"].strip()
         group = f.get("group", "")
+        if group.startswith(PDF_UNBOUND_GROUP):
+            # A reviewed value remains visible in the document, but no unique
+            # physical-page anchor supports its use as a typed work record.
+            continue
         # Keep invalid bounds for the validity check, never substitute them.
         if not acceptable(v) and k not in ("Действует с", "Действует до"):
             continue
