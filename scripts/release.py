@@ -67,7 +67,11 @@ def release(folder):
             if name.endswith(".png"):
                 continue
             raw.decode("utf-8")
-            if SECRET.search(raw) or b"SQLite format 3" in raw or b"\x00" in raw:
+            if (
+                SECRET.search(raw)
+                or raw.startswith(b"SQLite format 3\x00")
+                or b"\x00" in raw
+            ):
                 raise ValueError("Проверьте содержимое " + name)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / ("BIS-" + commit[:12] + ".zip")
