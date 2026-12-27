@@ -113,6 +113,18 @@ with database() as db:
         CREATE UNIQUE INDEX IF NOT EXISTS collaboration_one_live
             ON project_collaboration(project,member) WHERE state IN ('pending','accepted');
         CREATE INDEX IF NOT EXISTS collaboration_member ON project_collaboration(member,state);
+        CREATE TABLE IF NOT EXISTS collaboration_sources(
+            id TEXT PRIMARY KEY, membership TEXT NOT NULL, owner TEXT NOT NULL,
+            project TEXT NOT NULL, doc TEXT NOT NULL, revision TEXT NOT NULL,
+            digest TEXT NOT NULL, selection TEXT NOT NULL, pin TEXT NOT NULL,
+            allow_original INTEGER NOT NULL DEFAULT 0 CHECK(allow_original IN (0,1)),
+            created INTEGER NOT NULL, revoked INTEGER,
+            FOREIGN KEY(membership) REFERENCES project_collaboration(id),
+            FOREIGN KEY(owner,project) REFERENCES projects(owner,id));
+        CREATE UNIQUE INDEX IF NOT EXISTS collaboration_source_live
+            ON collaboration_sources(membership,doc) WHERE revoked IS NULL;
+        CREATE INDEX IF NOT EXISTS collaboration_source_project
+            ON collaboration_sources(owner,project,doc);
         CREATE TABLE IF NOT EXISTS organizations(
             id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL,
             version INTEGER NOT NULL CHECK(version>=1), created TEXT NOT NULL,
