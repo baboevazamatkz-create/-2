@@ -120,9 +120,18 @@ def disable_account(username):
         ).fetchone()
         require(row, "Аккаунт не найден", 404)
         con.execute("UPDATE accounts SET disabled=1 WHERE id=?", (row["id"],))
+        stamp = int(time.time())
         con.execute(
             "UPDATE account_sessions SET revoked=? WHERE owner=? AND revoked IS NULL",
-            (int(time.time()), row["id"]),
+            (stamp, row["id"]),
+        )
+        con.execute(
+            "UPDATE project_collaboration SET state='revoked',closed=? WHERE (owner=? OR member=?) AND state IN ('pending','accepted')",
+            (stamp, row["id"], row["id"]),
+        )
+        con.execute(
+            "UPDATE collaboration_codes SET consumed=? WHERE owner=? AND consumed IS NULL",
+            (stamp, row["id"]),
         )
 
 

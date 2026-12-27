@@ -94,6 +94,25 @@ with database() as db:
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,owner TEXT,name TEXT,state TEXT);
         CREATE INDEX IF NOT EXISTS project_owners ON projects(owner);
         CREATE UNIQUE INDEX IF NOT EXISTS project_owner_identity ON projects(owner,id);
+        CREATE TABLE IF NOT EXISTS collaboration_codes(
+            digest TEXT PRIMARY KEY, owner TEXT NOT NULL,
+            created INTEGER NOT NULL, expires INTEGER NOT NULL CHECK(expires>created), consumed INTEGER,
+            FOREIGN KEY(owner) REFERENCES accounts(id));
+        CREATE INDEX IF NOT EXISTS collaboration_code_owner ON collaboration_codes(owner,created);
+        CREATE TABLE IF NOT EXISTS project_collaboration(
+            id TEXT PRIMARY KEY, project TEXT NOT NULL, owner TEXT NOT NULL,
+            member TEXT NOT NULL, organization TEXT NOT NULL, block TEXT NOT NULL,
+            construction_role TEXT NOT NULL,
+            capability TEXT NOT NULL CHECK(capability='viewer_summary'),
+            state TEXT NOT NULL CHECK(state IN ('pending','accepted','declined','revoked','expired')),
+            created INTEGER NOT NULL, expires INTEGER NOT NULL CHECK(expires>created),
+            accepted INTEGER, closed INTEGER, CHECK(owner != member),
+            FOREIGN KEY(owner) REFERENCES accounts(id), FOREIGN KEY(member) REFERENCES accounts(id),
+            FOREIGN KEY(owner,project) REFERENCES projects(owner,id),
+            FOREIGN KEY(owner,organization) REFERENCES organizations(owner,id));
+        CREATE UNIQUE INDEX IF NOT EXISTS collaboration_one_live
+            ON project_collaboration(project,member) WHERE state IN ('pending','accepted');
+        CREATE INDEX IF NOT EXISTS collaboration_member ON project_collaboration(member,state);
         CREATE TABLE IF NOT EXISTS organizations(
             id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL,
             version INTEGER NOT NULL CHECK(version>=1), created TEXT NOT NULL,

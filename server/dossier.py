@@ -54,7 +54,7 @@ def delivery_index(p, draft):
         if field and field["doc"] != "request":
             add(field["doc"], key)
     for field in draft.get("linkEvidence", []):
-        add(field["doc"], "Связь с журналом · " + field["key"])
+        add(field["doc"], ("Подтверждённое основание · " if draft.get("profilePurpose") else "Связь с журналом · ") + field["key"])
     for field in draft.get("requirements", []):
         add(field["doc"], "Регламент")
     # A number in an amendment is not the evidence for the primary agreement.
@@ -136,6 +136,7 @@ def assemble_zip(con, p, draft):
         fields=draft["fields"],
         missing=draft["missing"],
         linkEvidence=draft.get("linkEvidence", []),
+        profilePurpose=draft.get("profilePurpose"),
         requirements=draft.get("requirements", []),
         pending=[d["name"] for d in draft["pending"]],
         warnings=draft["warnings"],

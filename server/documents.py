@@ -267,6 +267,7 @@ def review(p, key, decision, role):
             "blocks",
             "facts",
             "slots",
+            "formProfile",
         )
         if k in doc
     }

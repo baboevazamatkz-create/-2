@@ -11,7 +11,7 @@ from docx import Document
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import forms, shared_library
+from . import forms, form_profiles, shared_library
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -107,7 +107,11 @@ def render(con, p, draft):
     else:
         source = find(p["docs"], selected)
         raw = shared_library.source_bytes(con, p, source)
-        slots = source.get("slots") or forms.inspect_word(raw, ALIASES)[1]
+        if draft["type"] == "custom" and source.get("formProfile"):
+            slots = form_profiles.effective_slots(source)
+            require(slots, "Профиль бланка устарел.", 409)
+        else:
+            slots = source.get("slots") or forms.inspect_word(raw, ALIASES)[1]
         values = dict(draft["fields"])
         if any(s["key"] == "Текст письма" for s in slots):
             paragraph = LETTER_BODIES[draft["type"]]

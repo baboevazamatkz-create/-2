@@ -25,8 +25,10 @@ from pydantic import Field
 from . import (
     artifacts,
     auth,
+    collaboration,
     decisions,
     dossier,
+    form_profiles,
     knowledge,
     organizations,
     preview,
@@ -71,6 +73,8 @@ async def lifespan(application):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 ACCEPTANCE = os.environ.get("BIS_ACCEPTANCE") == "1"
+if auth.MODE == "account":
+    app.include_router(collaboration.router)
 if not ACCEPTANCE and auth.MODE != "account":
     app.include_router(integrations)
     app.mount("/mcp", endpoint)
@@ -454,6 +458,7 @@ def organization_unbind(pid: str, key: str, version: int, owner: Owner):
     with edit(owner, pid) as (con, p):
         organizations.unbind(con, owner, p, key, version)
         shared_library.revoke_for_unbind(con, owner, pid, key)
+        collaboration.revoke_for_unbind(con, owner, pid, key)
     return snapshot_for(owner, p)
 
 
@@ -529,6 +534,7 @@ def remove(pid: str, key: str, owner: Owner):
         organizations.before_card_remove(con, owner, p, key)
         graph.remove_block(p, key)
         shared_library.revoke_for_unbind(con, owner, pid, key)
+        collaboration.revoke_for_unbind(con, owner, pid, key)
     return snapshot_for(owner, p)
 
 
@@ -680,6 +686,17 @@ def place(pid: str, key: str, data: Placement, owner: Owner):
         attach(p, d, data.blocks)
         if old != set(d["blocks"]):
             shared_library.revoke_source_doc(con, owner, pid, key)
+    return snapshot_for(owner, p)
+
+
+@app.post(BASE + "/docs/{key}/form-profile")
+def approve_form_profile(pid: str, key: str, data: form_profiles.Approval, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        doc = find(p["docs"], key)
+        raw = shared_library.source_bytes(con, p, doc)
+        form_profiles.approve(p, key, data, raw)
+        # A new semantic edition invalidates any earlier shared publication.
+        shared_library.revoke_source_doc(con, owner, pid, key)
     return snapshot_for(owner, p)
 
 
