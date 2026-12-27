@@ -15,6 +15,7 @@ from .projects import require
 from .quantities import member, row_name
 
 MODEL = "multilingual-e5-small-761b726d/v1"
+UNKNOWN = "В подтверждённых документах трёх баз ответа не нашёл."
 # Striped locks bound memory, and serialize writers for the same project.
 locks = [Lock() for _ in range(16)]
 shared_locks = [Lock() for _ in range(16)]
@@ -255,7 +256,7 @@ def clear(con, pid, key):
     con.execute("DELETE FROM local_index WHERE project=? AND doc=?", (pid, key))
 
 
-def retrieve(con, p, query, docs, limit=8):
+def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor=0.845):
     if not query.strip() or not docs:
         return []
     ready = indexed(con, p)
@@ -328,7 +329,7 @@ def retrieve(con, p, query, docs, limit=8):
                 if "подпис" in query.lower() and text.startswith("Подписант:")
                 else 0
             )
-            if lexical < 0.13 and semantic < 0.845 and not bonus:
+            if lexical < lexical_floor and semantic < semantic_floor and not bonus:
                 continue
             hits.append(
                 (
@@ -366,7 +367,7 @@ def answer(con, graph):
     docs = [d for d in graph.docs if d["kind"] not in FORMS | {"archive"}]
     hits = retrieve(con, graph.p, graph.query, docs)
     q = norm(graph.query)
-    unknown = "В подтверждённых документах трёх баз ответа не нашёл."
+    unknown = UNKNOWN
     target = member(q)
     if target:
         links = {

@@ -244,7 +244,10 @@ def validate(query, raw):
 
 def complete(prompt_text, schema_value, mode="fields"):
     """One verified, resource-limited worker; callers validate output separately."""
-    if mode not in {"fields", "forms"} or len(prompt_text) > 3000:
+    if (
+        mode not in {"fields", "forms", "excerpts", "correspondence"}
+        or len(prompt_text) > 3000
+    ):
         return ""
     config = paths()
     if not config or not WORKERS.acquire(blocking=False):

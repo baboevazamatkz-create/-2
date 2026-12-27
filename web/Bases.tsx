@@ -138,7 +138,17 @@ export function Bases() {
                 {state.localPlannerEnabled ? 'Отключить локальную модель' : 'Включить локальную модель'}
               </button>
             : <small>Опциональная модель не установлена. Доступны текстовые правила и E5.</small>}
-          <small>Модель работает без сети, получает текст поручения, не исходные документы; документы и действия проверяет сервер.</small>
+          <small>Модель работает без сети, получает текст поручения и заголовки утверждённых форм; документы и действия проверяет сервер.</small>
+        </section>
+        <section className="base-card stack">
+          <b>Локальный смысловой подбор выдержек</b>
+          <small>Отдельное разрешение для этого проекта: если обычный поиск не нашёл ответа, локальная Qwen получает до шести коротких буквальных цитат из доступных подтверждённых TXT. Никакой внешней передачи. Результат — только возможная цитата для вашей проверки, не установленный факт.</small>
+          {(state.localPlannerAvailable || state.localExcerptEnabled) && (
+            <button className="btn" disabled={busy} aria-pressed={Boolean(state.localExcerptEnabled)} onClick={() =>
+              save('/local-excerpts', { enabled: !state.localExcerptEnabled, version: p.version })}>
+              {state.localExcerptEnabled ? 'Отключить подбор выдержек' : 'Разрешить локальной модели читать выдержки'}
+            </button>
+          )}
         </section>
         <button className="btn" onClick={() => open({ type: 'organization-registry' })}>
           <Building2 size={17} /> Реестр организаций · {state.organizationBindings?.length || 0} привязок

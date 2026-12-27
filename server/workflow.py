@@ -480,6 +480,43 @@ def question(graph, intent, active):
     )
 
 
+def search_graph(p, q, task=None):
+    active = next(
+        (d for d in p["drafts"] if d["id"] == (task or p.get("activeTask"))), None
+    )
+    scope = referenced_scope(p["blocks"], q)
+    linked = active if active and scope.matches(active) else None
+    return Evidence(
+        p,
+        q,
+        linked.get("block", "") if linked else "",
+        linked.get("organization", "") if linked else "",
+    )
+
+
+def search_result(con, graph, principal, model_proposal=()):
+    planned = semantic_lookup.try_answer(
+        graph, principal=principal, model_proposal=model_proposal
+    )
+    if planned is not None:
+        return Result(
+            kind=planned.get("kind", "answer"),
+            intent="search",
+            answer=planned["answer"],
+            sources=planned["sources"],
+            method=planned["method"],
+        )
+    quantity = quantities.requested_volume(graph)
+    answer, sources = quantity if quantity is not None else rag.answer(con, graph)
+    return Result(
+        kind="answer",
+        intent="search",
+        answer=answer,
+        sources=sources,
+        method="Локально · три базы",
+    )
+
+
 def execute(
     con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form=""
 ):
@@ -618,28 +655,15 @@ def execute(
                     con, p, q, [d for d in graph.docs if d["scope"] == "project"]
                 )
                 answer, sources = quantities.cost(graph, hits)
-            else:
-                planned = semantic_lookup.try_answer(
-                    graph, principal=principal, model_proposal=model_proposal
+                result = Result(
+                    kind=result_kind,
+                    intent=intent,
+                    answer=answer,
+                    sources=sources,
+                    method=result_method,
                 )
-                if planned is not None:
-                    answer, sources = planned["answer"], planned["sources"]
-                    result_method, result_kind = (
-                        planned["method"],
-                        planned.get("kind", "answer"),
-                    )
-                else:
-                    quantity = quantities.requested_volume(graph)
-                    answer, sources = (
-                        quantity if quantity is not None else rag.answer(con, graph)
-                    )
-            result = Result(
-                kind=result_kind,
-                intent=intent,
-                answer=answer,
-                sources=sources,
-                method=result_method,
-            )
+            else:
+                result = search_result(con, graph, principal, model_proposal)
         else:
             result = question(graph, intent, linked)
             result.method = method

@@ -27,8 +27,10 @@ from . import (
     auth,
     collaboration,
     collaboration_sources,
+    correspondence_suggestion,
     decisions,
     dossier,
+    excerpt_intent,
     form_intent,
     form_profiles,
     knowledge,
@@ -77,6 +79,7 @@ async def lifespan(application):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 ACCEPTANCE = os.environ.get("BIS_ACCEPTANCE") == "1"
+app.include_router(correspondence_suggestion.router)
 if auth.MODE == "account":
     app.include_router(collaboration.router)
     app.include_router(collaboration_sources.router)
@@ -275,6 +278,7 @@ def snapshot(con, owner, p=None):
         semantic=knowledge.semantic_enabled(),
         localPlannerAvailable=local_intent.available(),
         localPlannerEnabled=bool(p.get("localPlanner", False)),
+        localExcerptEnabled=bool(p.get("localExcerpt", False)),
         canPreview=bool(preview.office),
         connected=bool(
             con.execute(
@@ -663,12 +667,9 @@ def original(pid: str, key: str, owner: Owner):
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
-        if any(d["id"] == key for d in p["docs"]):
-            return download(
-                con.execute(
-                    "SELECT data FROM files WHERE project=? AND doc=?", (pid, key)
-                ).fetchone()[0]
-            )
+        native = next((d for d in p["docs"] if d["id"] == key), None)
+        if native is not None:
+            return download(shared_library.source_bytes(con, p, native))
         _, revision = shared_library.resolve(con, owner, p, key)
         return download(shared_library.blob(con, owner, revision))
 
@@ -676,10 +677,9 @@ def original(pid: str, key: str, owner: Owner):
 @app.get(BASE + "/docs/{key}/scan/{page}")
 def scan(pid: str, key: str, page: int, owner: Owner):
     with database() as con:
-        doc = find(project(con, owner, pid)["docs"], key)
-        data = con.execute(
-            "SELECT data FROM files WHERE project=? AND doc=?", (pid, key)
-        ).fetchone()[0]
+        p = project(con, owner, pid)
+        doc = find(p["docs"], key)
+        data = shared_library.source_bytes(con, p, doc)
     with workers:
         return Response(
             render_scan(data, doc["name"].rsplit(".", 1)[-1].lower(), page),
@@ -773,6 +773,17 @@ class LocalPlannerSetting(graph.Model):
 def local_planner_setting(
     pid: str, data: LocalPlannerSetting, owner: Owner, request: Request
 ):
+    return set_local_setting(pid, data, owner, request, "localPlanner")
+
+
+@app.post(BASE + "/local-excerpts")
+def local_excerpt_setting(
+    pid: str, data: LocalPlannerSetting, owner: Owner, request: Request
+):
+    return set_local_setting(pid, data, owner, request, "localExcerpt")
+
+
+def set_local_setting(pid, data, owner, request, key):
     with database() as con:
         p = project(con, owner, pid)
         organizations.expect_version(p, data.version)
@@ -792,7 +803,7 @@ def local_planner_setting(
                 "Войдите в аккаунт",
                 401,
             )
-        p["localPlanner"] = data.enabled
+        p[key] = data.enabled
     return snapshot_for(owner, p)
 
 
@@ -816,7 +827,21 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             and not data.formChoice
             and local_intent.available()
         )
-        initial_view = shared_library.project_view(con, owner, p) if enabled else None
+        excerpt_enabled = bool(
+            p.get("localExcerpt", False)
+            and data.automatic
+            and not data.proposal
+            and not data.task
+            and not data.formChoice
+            and intent == "search"
+            and semantic_lookup.wants_model(query)
+            and local_intent.available()
+        )
+        initial_view = (
+            shared_library.project_view(con, owner, p)
+            if enabled or excerpt_enabled
+            else None
+        )
         form_candidates = (
             form_intent.wants(initial_view, query, intent) if enabled else []
         )
@@ -828,17 +853,58 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             )
         )
         basis_version = p["version"]
-        before_context = initial_view["sharedContext"] if use_model else []
+        before_context = (
+            initial_view["sharedContext"] if use_model or excerpt_enabled else []
+        )
     # The model receives only query and bounded form-title metadata; never facts,
     # storage records, document bodies, credentials or a database transaction.
     form_suggestion = (
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
     proposal = local_intent.propose(query) if use_model and not form_candidates else []
-    with edit(owner, pid) as (con, p):
-        if use_model:
+    excerpt_candidates = []
+    if excerpt_enabled and not form_candidates:
+        # Preserve all established typed, conflicting and legacy answers.
+        # This second read snapshot is closed before the excerpt model starts.
+        with database() as con:
+            con.execute("BEGIN")
+            current = project(con, owner, pid)
             require(
-                p["version"] == basis_version and p.get("localPlanner"),
+                current["version"] == basis_version
+                and current.get("localExcerpt")
+                and (not use_model or current.get("localPlanner")),
+                "Проект или настройка изменились. Повторите поручение.",
+                409,
+            )
+            if auth.MODE == "account":
+                token = request.headers.get("authorization", "")
+                require(
+                    token.startswith("Bearer ")
+                    and auth.session_identity(token[7:]) == owner,
+                    "Войдите в аккаунт",
+                    401,
+                )
+            current_view = shared_library.project_view(con, owner, current)
+            require(
+                current_view["sharedContext"] == before_context,
+                "Общие основания изменились. Повторите поручение.",
+                409,
+            )
+            search_graph = workflow.search_graph(current_view, query)
+            baseline = workflow.search_result(con, search_graph, owner, proposal)
+            if baseline.answer == rag.UNKNOWN and not baseline.sources:
+                excerpt_candidates = excerpt_intent.candidates(con, search_graph)
+    selected_excerpt = (
+        excerpt_intent.propose(query, excerpt_candidates)
+        if excerpt_candidates
+        else None
+    )
+    with edit(owner, pid) as (con, p):
+        if use_model or excerpt_enabled:
+            require(
+                p["version"] == basis_version
+                and (not use_model or p.get("localPlanner"))
+                and (not excerpt_enabled or p.get("localExcerpt")),
                 "Проект или настройка изменились. Повторите поручение.",
                 409,
             )
@@ -853,7 +919,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         if intent == "spec":
             shared_library.reject_output(con, owner, p)
         view = shared_library.project_view(con, owner, p)
-        if use_model:
+        if use_model or excerpt_enabled:
             require(
                 view["sharedContext"] == before_context,
                 "Общие основания изменились. Повторите поручение.",
@@ -899,6 +965,30 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 model_proposal=proposal,
                 confirmed_form=confirmed_form,
             )
+        if excerpt_candidates:
+            live_graph = workflow.search_graph(view, query)
+            require(
+                result.kind == "answer"
+                and result.answer == rag.UNKNOWN
+                and not result.sources
+                and excerpt_intent.candidates(con, live_graph) == excerpt_candidates,
+                "Основания для поиска изменились. Повторите поручение.",
+                409,
+            )
+            if selected_excerpt:
+                require(
+                    selected_excerpt in excerpt_candidates, "Недопустимая выдержка", 409
+                )
+                answer, sources = excerpt_intent.render(live_graph, selected_excerpt)
+                result = workflow.Result(
+                    kind="clarify",
+                    intent="search",
+                    answer=answer,
+                    sources=sources,
+                    method=excerpt_intent.METHOD,
+                )
+                if view.get("journey"):
+                    view["journey"][-1]["method"] = excerpt_intent.METHOD
         shared_library.annotate(
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )
@@ -935,7 +1025,7 @@ def remember(pid: str, key: str, action: decisions.Preference, owner: Owner):
         saved = find(view["drafts"], key)
         draft = tasks.assemble(view, saved)
         if action.enabled:
-            artifacts.read(con, pid, draft)
+            artifacts.read(con, view, draft)
         decisions.learn(view, draft, action)
         label = "бланк" if action.target == "template" else "основание подписи"
         artifacts.event(
@@ -963,7 +1053,7 @@ def word(pid: str, key: str, owner: Owner):
         con.execute("BEGIN")
         p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
-        return download(artifacts.read(con, pid, draft))
+        return download(artifacts.read(con, p, draft))
 
 
 @app.get(BASE + "/orders/{key}/preview/{number}")
@@ -972,7 +1062,7 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
         con.execute("BEGIN")
         p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
-        data = artifacts.read(con, pid, draft)
+        data = artifacts.read(con, p, draft)
         require(
             draft["artifact"]["sha256"] == sha,
             "Черновик изменился. Откройте его повторно.",
@@ -990,7 +1080,7 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
             "Документ изменился во время проверки.",
             409,
         )
-        artifacts.read(con, pid, live)
+        artifacts.read(con, p, live)
     return result
 
 
@@ -1007,7 +1097,7 @@ def package(pid: str, key: str, owner: Owner):
         p = shared_library.project_view(con, owner, project(con, owner, pid))
         live = tasks.assemble(p, find(p["drafts"], key))
         require(live["basis"] == draft["basis"], "Основания комплекта изменились.", 409)
-        artifacts.read(con, pid, live)
+        artifacts.read(con, p, live)
     return Response(
         content,
         media_type="application/zip",

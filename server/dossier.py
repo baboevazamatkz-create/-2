@@ -54,7 +54,15 @@ def delivery_index(p, draft):
         if field and field["doc"] != "request":
             add(field["doc"], key)
     for field in draft.get("linkEvidence", []):
-        add(field["doc"], ("Подтверждённое основание · " if draft.get("profilePurpose") else "Связь с журналом · ") + field["key"])
+        add(
+            field["doc"],
+            (
+                "Подтверждённое основание · "
+                if draft.get("profilePurpose")
+                else "Связь с журналом · "
+            )
+            + field["key"],
+        )
     for field in draft.get("requirements", []):
         add(field["doc"], "Регламент")
     # A number in an amendment is not the evidence for the primary agreement.
@@ -122,7 +130,7 @@ def html_report(info):
 
 
 def assemble_zip(con, p, draft):
-    word = artifacts.read(con, p["id"], draft)
+    word = artifacts.read(con, p, draft)
     sources = delivery_index(p, draft)
     manifest = dict(
         schema=1,

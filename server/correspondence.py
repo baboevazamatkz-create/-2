@@ -4,7 +4,7 @@ from .evidence import acceptable
 from .projects import require
 
 BODY = "Текст письма"
-MARKER = "ЧЕРНОВИК · текст пользователя, факты не подтверждены, не подписано"
+MARKER = "ЧЕРНОВИК · текст принят пользователем, факты не подтверждены, не подписано"
 # Only contract/party context, never arbitrary quantities, dates or signers.
 CONTEXT = {
     "Объект",
@@ -52,13 +52,13 @@ def eligible(graph, doc):
 
 
 def assertion(value):
-    return dict(
-        id="request",
-        doc="request",
-        ref="Текст пользователя · не источник фактов",
-        kind="request",
-        name="Текст пользователя",
-        version=1,
-        key=BODY,
-        value=MARKER + "\n\n" + value,
-    )
+    return {
+        "id": "request",
+        "doc": "request",
+        "ref": "Текст принят пользователем · не источник фактов",
+        "kind": "request",
+        "name": "Текст принят пользователем",
+        "version": 1,
+        "key": BODY,
+        "value": MARKER + "\n\n" + value,
+    }

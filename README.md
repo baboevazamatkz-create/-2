@@ -9,13 +9,20 @@
 ## Локальный пилот с учётными записями
 
 Для изолированной проверки на Linux используйте отдельную копию программы.
-После установки зависимостей и `npm run build`:
+Понадобятся Python 3.12, uv, Node.js 24/npm, Tesseract 5, curl, sha256sum и libseccomp2.
+Один раз подготовьте стенд (установка требует интернет, дальнейшая работа — нет):
 
 ```bash
-sh scripts/semantic.sh
+sh scripts/setup_pilot.sh --with-model
+source .venv/bin/activate
+export BIS_LOCAL_LLM_DIR="$PWD/.data/local-intent"
 python scripts/pilot.py account create operator-test
 python scripts/pilot.py serve
 ```
+
+Без `--with-model` не скачивается Qwen (около 2,5 ГБ), но устанавливаются
+E5, OCR и Vosk. Тогда не требуется переменная `BIS_LOCAL_LLM_DIR`.
+LibreOffice нужен отдельно для просмотра листов Word.
 
 Откройте http://127.0.0.1:3115/. Пароль задаётся в терминале без эха.
 В этом режиме сервер не может создавать сетевые IPv4/IPv6-сокеты,

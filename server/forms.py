@@ -163,6 +163,88 @@ def replace(p, start, raw, value):
         pos = end
 
 
+HIDDEN = {W + name for name in ("vanish", "webHidden", "specVanish")}
+HIDDEN_MESSAGE = (
+    "Бланк содержит скрытый текст или скрытый используемый стиль. "
+    "Сделайте копию в Word, включите отображение скрытого текста, "
+    "отключите скрытие текста и повторно загрузите бланк."
+)
+
+
+def enabled(node):
+    """OOXML OnOff: absent or unknown value is conservatively enabled."""
+    return node.get(W + "val", "true").lower() not in ("0", "false", "off")
+
+
+def hidden(root):
+    return any(node.tag in HIDDEN and enabled(node) for node in root.iter())
+
+
+def visible_text_styles(z, roots):
+    """Reject explicit hiding and hidden properties in the effective style chain.
+
+    This deliberately does not try to reproduce Word's visual layout or style
+    toggle semantics: encountering enabled hiding in a used ancestor is enough
+    to require a visible copy. Unused style definitions do not invalidate forms.
+    """
+    for root in roots:
+        require(not hidden(root), HIDDEN_MESSAGE)
+    explicit = {
+        node.get(W + "val")
+        for root in roots
+        for node in root.iter(W + "pStyle", W + "rStyle", W + "tblStyle")
+        if node.get(W + "val")
+    }
+    defaults = {
+        kind
+        for root in roots
+        for kind, tag, path in (
+            ("paragraph", "p", "pPr/pStyle"),
+            ("character", "r", "rPr/rStyle"),
+            ("table", "tbl", "tblPr/tblStyle"),
+        )
+        if any(
+            node.find("/".join(W + part for part in path.split("/"))) is None
+            for node in root.iter(W + tag)
+        )
+    }
+    for part in ("word/styles.xml", "word/stylesWithEffects.xml"):
+        if part not in z.namelist():
+            continue
+        root = xml(z.read(part))
+        require(
+            all(not hidden(node) for node in root.iter(W + "docDefaults")),
+            HIDDEN_MESSAGE,
+        )
+        styles = {
+            node.get(W + "styleId"): node
+            for node in root.iter(W + "style")
+            if node.get(W + "styleId")
+        }
+        used = set(explicit)
+        used.update(
+            name
+            for name, style in styles.items()
+            if style.get(W + "type") in defaults
+            and style.get(W + "default", "false").lower() in ("1", "true", "on")
+        )
+        visited = set()
+        while used:
+            name = used.pop()
+            if name in visited:
+                continue
+            visited.add(name)
+            style = styles.get(name)
+            if style is None:
+                continue
+            require(not hidden(style), HIDDEN_MESSAGE)
+            used.update(
+                parent.get(W + "val")
+                for parent in style.findall(W + "basedOn")
+                if parent.get(W + "val")
+            )
+
+
 def verify_passive(z):
     require(len(z.namelist()) == len(set(z.namelist())), "В пакете Word есть дубликаты")
     for path in z.namelist():
@@ -188,6 +270,12 @@ def verify_passive(z):
                         W + "object",
                         W + "del",
                         W + "ins",
+                        W + "moveFrom",
+                        W + "moveTo",
+                        W + "moveFromRangeStart",
+                        W + "moveFromRangeEnd",
+                        W + "moveToRangeStart",
+                        W + "moveToRangeEnd",
                         W + "dataBinding",
                     )
                     for n in root.iter()
@@ -203,6 +291,9 @@ def verify_passive(z):
                     ),
                     "Бланк содержит непроверяемое поле Word",
                 )
+    visible_text_styles(
+        z, [xml(z.read(path)) for path in z.namelist() if PART.fullmatch(path)]
+    )
 
 
 def signature(root):

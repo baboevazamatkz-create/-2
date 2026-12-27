@@ -69,7 +69,7 @@ def views(con, p):
         if entry["artifact"]:
             # A cached result cannot turn a lost file into a successful delivery.
             try:
-                artifacts.read(con, p["id"], entry)
+                artifacts.read(con, p, entry)
             except HTTPException as err:
                 entry = dict(
                     entry,

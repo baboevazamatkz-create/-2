@@ -31,13 +31,33 @@ d.save(sys.stdout.buffer)
   await expect(bases.locator('.base-file').filter({hasText:name})).toBeVisible()
   await bases.getByText('К помощнику').click()
   const prompt = page.getByLabel('Поручение', {exact:true}).last()
-  await prompt.fill('Составь письмо заказчику о недостающих пропусках монтажной бригады')
+  const question = 'Составь письмо заказчику о недостающих пропусках монтажной бригады'
+  const proposed = 'Просим рассмотреть обращение по теме: «о недостающих пропусках монтажной бригады».'
+  // CI does not install Qwen. Keep the real command and real save, script only
+  // the optional model capability and returned preview for this UI interaction.
+  await page.route('**/api/p/*/command', async route => {
+    if (route.request().postDataJSON()?.query !== question) return route.continue()
+    const response = await route.fetch()
+    const state = await response.json()
+    await route.fulfill({response, json: {...state, localPlannerAvailable: true, localPlannerEnabled: true}})
+  })
+  await page.route('**/api/p/*/orders/*/correspondence-suggestion', async route => {
+    const data = route.request().postDataJSON()
+    await route.fulfill({json: {...data, suggestion: {text:proposed, method:'Подстановка для проверки UI', topic:'о недостающих пропусках монтажной бригады'}}})
+  })
+  await prompt.fill(question)
   await prompt.press('Enter')
   const draft = page.getByRole('dialog',{name:'Письмо по форме организации'})
   const body = draft.getByLabel('Текст письма (ввод пользователя, не подтверждённые факты)')
   const userText = 'Просим согласовать оформление пропусков для монтажной бригады.\nСписок передадим отдельно.'
   await expect(body).toBeVisible()
   await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
+  await draft.getByRole('button',{name:'Предложить формулировку локальной моделью'}).click()
+  await expect(draft.getByText(proposed,{exact:true})).toBeVisible()
+  await expect(body).toHaveValue('')
+  await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
+  await draft.getByRole('button',{name:'Перенести предложенный текст в редактор'}).click()
+  await expect(body).toHaveValue(proposed)
   await body.fill(userText)
   await draft.getByRole('button',{name:'Вставить и проверить текст письма'}).click()
   await expect(draft.locator('.paper')).toContainText('ЧЕРНОВИК')

@@ -246,6 +246,7 @@ export type State = {
   sharedIndex?: boolean
   localPlannerAvailable?: boolean
   localPlannerEnabled?: boolean
+  localExcerptEnabled?: boolean
   role: string
   canPreview: boolean
   semantic: boolean

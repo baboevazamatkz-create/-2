@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-react'
 import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
@@ -413,6 +413,16 @@ export function DraftView({ id }: { id: string }) {
   const d = p.drafts.find((item) => item.id === id)
   const [remove, setRemove] = useState(false)
   const [correspondenceText, setCorrespondenceText] = useState(d?.correspondenceText || '')
+  const [wording, setWording] = useState<{text:string;method:string;topic:string}>()
+  const [wordingError, setWordingError] = useState('')
+  const [suggesting, setSuggesting] = useState(false)
+  const wordingEpoch = useRef(0)
+  const formRevision = d?.templates.find(t=>t.id===d.activeTemplate)?.revision
+  useEffect(() => {
+    wordingEpoch.current++;setWording(undefined);setWordingError('');setSuggesting(false)
+    return () => { wordingEpoch.current++ }
+  },[id,p.id,p.version,d?.activeTemplate,formRevision,state.localPlannerEnabled])
+
   useEffect(() => { setCorrespondenceText(d?.correspondenceText || '') }, [id, d?.correspondenceText])
   if (!d) return null
   if (sharedOutputBlocked(state))
@@ -450,6 +460,24 @@ export function DraftView({ id }: { id: string }) {
   const entries = Object.entries(d.fields)
   const missing = entries.filter(([, v]) => !v).length
   const dirtyBody = type === 'correspondence' && correspondenceText !== (d.correspondenceText || '')
+  const canSuggest = type === 'correspondence' && state.localPlannerAvailable && state.localPlannerEnabled
+    && formRevision && d.activeTemplate && (!d.templateRevision || d.templateRevision===formRevision)
+    && d.stage!=='paused' && !dirtyBody && !busy && !suggesting
+  async function suggestWording(){
+    if(!d || !canSuggest || !formRevision)return
+    const now=++wordingEpoch.current
+    setSuggesting(true);setWording(undefined);setWordingError('')
+    try{
+      const result=await request('/p/'+encodeURIComponent(p.id)+'/orders/'+encodeURIComponent(id)+'/correspondence-suggestion','POST',{
+        version:p.version,template:d.activeTemplate,revision:formRevision,
+      })
+      if(now!==wordingEpoch.current)return
+      if(result.version!==p.version||result.template!==d.activeTemplate||result.revision!==formRevision)throw new Error('Редакция изменилась. Запросите формулировку заново.')
+      if(result.suggestion)setWording(result.suggestion)
+      else setWordingError('Нет однозначной безопасной формулировки. Введите текст самостоятельно.')
+    }catch(err){if(now===wordingEpoch.current)setWordingError((err as Error).message)}
+    finally{if(now===wordingEpoch.current)setSuggesting(false)}
+  }
   return (
     <Modal title={d.title} wide>
       <div className="strip">
@@ -477,8 +505,18 @@ export function DraftView({ id }: { id: string }) {
             </p>
           )}
           {type === 'correspondence' && <div className="stack map-panel">
+            <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить формулировку локальной моделью'}</button>
+            {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
+            {wordingError && <p role="alert" className="notice issue">{wordingError}</p>}
+            {wording && <div className="stack registry-form">
+              <b>Предложение · не сохранено и не проверено как факт</b>
+              <small>{wording.method} · только тема вашего поручения, без фактов из документов</small>
+              <p style={{whiteSpace:'pre-wrap'}}>{wording.text}</p>
+              <button className="btn" disabled={busy||suggesting||dirtyBody} onClick={()=>{setCorrespondenceText(wording.text);setWording(undefined)}}>Перенести предложенный текст в редактор</button>
+              <button className="btn" onClick={()=>setWording(undefined)}>Отклонить предложение</button>
+            </div>}
             <label>Текст письма (ввод пользователя, не подтверждённые факты)
-              <textarea rows={8} maxLength={6000} disabled={busy || d.stage === 'paused'} value={correspondenceText} onChange={e=>setCorrespondenceText(e.target.value)}/>
+              <textarea rows={8} maxLength={6000} disabled={busy || suggesting || d.stage === 'paused'} value={correspondenceText} onChange={e=>setCorrespondenceText(e.target.value)}/>
             </label>
             <small>Текст будет вставлен в подтверждённый бланк с отметкой черновика. Проверьте все утверждения самостоятельно; подпись и отправка не выполняются.</small>
             {dirtyBody && <p role="status" className="notice">Есть несохранённый текст. Для сборки и скачивания сначала вставьте и проверьте его.</p>}
@@ -679,7 +717,7 @@ export function DraftView({ id }: { id: string }) {
                   {v.validTo && ' до ' + v.validTo}
                 </small>
               )}
-              {v?.doc === 'request' && <small>{type === 'correspondence' ? 'Текст пользователя · не источник фактов' : 'Из текста поручения'}</small>}
+              {v?.doc === 'request' && <small>{type === 'correspondence' ? 'Текст принят пользователем · не источник фактов' : 'Из текста поручения'}</small>}
               {v && v.doc !== 'request' && (
                 <button className="source" onClick={() => open({ type: 'document', id: v.doc, ref: v.ref })}>
                   {v.name} · {v.ref}

@@ -170,7 +170,8 @@ def render(con, p, draft):
     return data
 
 
-def read(con, pid, draft):
+def read(con, p, draft):
+    pid = p["id"]
     item = draft["artifact"]
     require(
         item and item["basis"] == draft["basis"] and not draft["blocked"],
@@ -186,9 +187,27 @@ def read(con, pid, draft):
         "Файл недоступен или повреждён. Повторите сборку.",
         409,
     )
+    # Stored output may predate the current visibility/passivity policy.
+    # Do not grandfather an unsafe package merely because its old hash matches.
+    try:
+        with zipfile.ZipFile(io.BytesIO(row[1])) as stored:
+            forms.verify_passive(stored)
+    except HTTPException as exc:
+        raise HTTPException(409, exc.detail) from exc
+    except (ValueError, zipfile.BadZipFile, XMLSyntaxError) as exc:
+        raise HTTPException(409, "Сохранённый бланк не прошёл проверку.") from exc
     shared_library.validate_dependencies(
         con, pid, draft["id"], draft["basis"], draft.get("sharedDependencies", []), item
     )
+    # Same authoritative source list as the private ZIP, but without materialising
+    # a ZIP. This also checks native evidence bytes on Word and preview reissue.
+    from .dossier import delivery_index
+
+    docs = {d["id"]: d for d in p["docs"]}
+    for key in delivery_index(p, draft):
+        doc = docs[key]
+        if not doc.get("shared"):
+            shared_library.source_bytes(con, p, doc)
     return row[1]
 
 
@@ -208,7 +227,7 @@ def ensure(con, p, order, *, retry=False):
         draft = assemble(p, order)
     if draft["artifact"] and not retry:
         try:
-            read(con, p["id"], draft)
+            read(con, p, draft)
             return draft
         except HTTPException:
             event(order, "Проверка", "Хеш не совпал. Требуется восстановление файла.")
@@ -254,7 +273,7 @@ def ensure(con, p, order, *, retry=False):
                     ],
                 )
                 item["sharedDependencies"] = shared_library.dependency_digest(context)
-            read(con, p["id"], {**draft, "artifact": item})
+            read(con, p, {**draft, "artifact": item})
         except Exception as exc:
             con.execute("ROLLBACK TO materialize")
             con.execute("RELEASE materialize")
