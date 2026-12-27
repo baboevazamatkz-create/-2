@@ -10,7 +10,9 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = {".md", ".py", ".ts", ".tsx", ".css", ".svg", ".html", ".mjs", ".sh", ".ps1"}
+CI_WORKFLOW = ".github/workflows/acceptance.yml"
 OTHER = {
+    CI_WORKFLOW,
     ".gitignore",
     "package.json",
     "package-lock.json",
@@ -32,6 +34,15 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
 
 
+def allowed_path(name):
+    p = PurePosixPath(name)
+    if any(part in {"dist", "node_modules", "test-results"} for part in p.parts):
+        return False
+    if any(part.startswith(".") for part in p.parts):
+        return name in {".gitignore", CI_WORKFLOW}
+    return p.suffix in SOURCE or name in OTHER or p.match("docs/evaluation/*.json")
+
+
 def release(folder):
     commit = git("rev-parse", "HEAD").decode().strip()
     data = git("archive", "--format=zip", commit)
@@ -40,18 +51,8 @@ def release(folder):
     for record in tree:
         mode, path = record.split(b"\t", 1)
         name = path.decode()
-        p = PurePosixPath(name)
-        if not mode.startswith((b"100644 blob ", b"100755 blob ")) or any(
-            part.startswith(".")
-            and part != ".gitignore"
-            or part in {"dist", "node_modules", "test-results"}
-            for part in p.parts
-        ):
+        if not mode.startswith((b"100644 blob ", b"100755 blob ")) or not allowed_path(name):
             raise ValueError(name)
-        if not (
-            p.suffix in SOURCE or name in OTHER or p.match("docs/evaluation/*.json")
-        ):
-            raise ValueError("Проверьте тип файла " + name)
         files.add(name)
     with ZipFile(BytesIO(data)) as z:
         if (
