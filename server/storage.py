@@ -65,6 +65,33 @@ with database() as db:
             FOREIGN KEY(owner,project) REFERENCES projects(owner,id),
             FOREIGN KEY(owner,organization) REFERENCES organizations(owner,id));
         CREATE TABLE IF NOT EXISTS files(project TEXT,doc TEXT,data BLOB, PRIMARY KEY(project,doc));
+        CREATE TABLE IF NOT EXISTS shared_libraries(
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, scope TEXT NOT NULL,
+            organization TEXT, UNIQUE(owner,id),
+            CHECK((scope='knowledge' AND organization IS NULL)
+               OR (scope='organization' AND organization IS NOT NULL)),
+            FOREIGN KEY(owner) REFERENCES owners(id),
+            FOREIGN KEY(owner,organization) REFERENCES organizations(owner,id));
+        CREATE UNIQUE INDEX IF NOT EXISTS shared_knowledge_owner ON shared_libraries(owner) WHERE scope='knowledge';
+        CREATE UNIQUE INDEX IF NOT EXISTS shared_organization_owner ON shared_libraries(owner,organization) WHERE scope='organization';
+        CREATE TABLE IF NOT EXISTS shared_blobs(
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, digest TEXT NOT NULL, data BLOB NOT NULL,
+            UNIQUE(owner,id), UNIQUE(owner,digest), FOREIGN KEY(owner) REFERENCES owners(id));
+        CREATE TABLE IF NOT EXISTS shared_revisions(
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, library TEXT NOT NULL, blob TEXT NOT NULL,
+            source_project TEXT NOT NULL, source_doc TEXT NOT NULL, source_revision TEXT NOT NULL,
+            source_block TEXT NOT NULL, metadata TEXT NOT NULL, created TEXT NOT NULL, revoked TEXT,
+            UNIQUE(owner,id), UNIQUE(owner,library,source_project,source_doc,source_revision,source_block),
+            FOREIGN KEY(owner,library) REFERENCES shared_libraries(owner,id),
+            FOREIGN KEY(owner,blob) REFERENCES shared_blobs(owner,id),
+            FOREIGN KEY(owner,source_project) REFERENCES projects(owner,id),
+            FOREIGN KEY(source_project,source_doc) REFERENCES files(project,doc));
+        CREATE TABLE IF NOT EXISTS shared_grants(
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL, revision TEXT NOT NULL,
+            block TEXT NOT NULL, created TEXT NOT NULL, revoked TEXT,
+            FOREIGN KEY(owner,project) REFERENCES projects(owner,id),
+            FOREIGN KEY(owner,revision) REFERENCES shared_revisions(owner,id));
+        CREATE UNIQUE INDEX IF NOT EXISTS shared_active_grant ON shared_grants(project,revision) WHERE revoked IS NULL;
         CREATE TABLE IF NOT EXISTS connectors(
             project TEXT, id TEXT, label TEXT, protocol TEXT, url TEXT,
             model TEXT, sealed BLOB, PRIMARY KEY(project,id));

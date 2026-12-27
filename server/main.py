@@ -20,10 +20,12 @@ from . import (
     decisions,
     dossier,
     knowledge,
+    matching,
     organizations,
     preview,
     projections,
     rag,
+    shared_library,
     voice,
     workflow,
 )
@@ -182,6 +184,8 @@ def snapshot(con, owner, p=None):
         project=compact,
         projects=projects,
         organizationBindings=organizations.bindings(con, owner, p["id"]),
+        sharedSources=shared_library.listed_grants(con, owner, p),
+        sharedReadOnly=shared_library.has_grants(con, owner, p["id"]),
         role=next((b["kind"] for b in p["blocks"] if b["id"] == p.get("own")), role),
         roles=graph.ROLES,
         keys=list(KEYS),
@@ -326,6 +330,49 @@ def organization_bind(pid: str, key: str, data: organizations.Binding, owner: Ow
 def organization_unbind(pid: str, key: str, version: int, owner: Owner):
     with edit(owner, pid) as (con, p):
         organizations.unbind(con, owner, p, key, version)
+        shared_library.revoke_for_unbind(con, owner, pid, key)
+    return snapshot_for(owner, p)
+
+
+@app.get("/api/shared-library")
+def shared_library_list(owner: Owner):
+    with database() as con:
+        con.execute("BEGIN")
+        return shared_library.listed(con, owner)
+
+
+@app.delete("/api/shared-library/{key}")
+def shared_library_revoke(key: str, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return shared_library.revoke_revision(con, owner, key)
+
+
+@app.post(BASE + "/docs/{key}/promote")
+def shared_promote(pid: str, key: str, data: shared_library.Promotion, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return shared_library.promote(con, owner, project(con, owner, pid), key, data)
+
+
+@app.get(BASE + "/shared-sources")
+def shared_list(pid: str, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN")
+        return shared_library.listed_grants(con, owner, project(con, owner, pid))
+
+
+@app.post(BASE + "/shared-sources")
+def shared_grant(pid: str, data: shared_library.Grant, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        key = shared_library.grant(con, owner, p, data)
+    return dict(**snapshot_for(owner, p), granted=key)
+
+
+@app.delete(BASE + "/shared-sources/{key}")
+def shared_revoke(pid: str, key: str, version: int, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        shared_library.revoke_grant(con, owner, p, key, version)
     return snapshot_for(owner, p)
 
 
@@ -355,6 +402,7 @@ def remove(pid: str, key: str, owner: Owner):
     with edit(owner, pid) as (con, p):
         organizations.before_card_remove(con, owner, p, key)
         graph.remove_block(p, key)
+        shared_library.revoke_for_unbind(con, owner, pid, key)
     return snapshot_for(owner, p)
 
 
@@ -390,6 +438,13 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
     digest = sha256(data).hexdigest()
     with database() as con:
         p = project(con, owner, pid)
+        require(
+            not any(
+                d["digest"] == digest for d in shared_library.active(con, owner, p)
+            ),
+            "Этот оригинал уже подключён из библиотеки. Откройте источник вместо повторной загрузки.",
+            409,
+        )
         existing = next((d for d in p["docs"] if d["digest"] == digest), None)
     if existing:
         # Duplicate bytes do not automatically authorise an additional site.
@@ -397,6 +452,13 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
     with workers:
         parsed = extract(name, data)
     with edit(owner, pid) as (con, p):
+        require(
+            not any(
+                d["digest"] == digest for d in shared_library.active(con, owner, p)
+            ),
+            "Этот оригинал уже подключён из библиотеки",
+            409,
+        )
         blocks = (
             [block]
             if block
@@ -426,7 +488,14 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
 @app.get(BASE + "/docs/{key}")
 def document(pid: str, key: str, owner: Owner):
     with database() as con:
-        return find(project(con, owner, pid)["docs"], key)
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        native = next((d for d in p["docs"] if d["id"] == key), None)
+        return (
+            native
+            if native is not None
+            else shared_library.document(con, owner, p, key)
+        )
 
 
 @app.get(BASE + "/docs/{key}/hints")
@@ -451,12 +520,16 @@ def download(data):
 @app.get(BASE + "/docs/{key}/file")
 def original(pid: str, key: str, owner: Owner):
     with database() as con:
-        find(project(con, owner, pid)["docs"], key)
-        return download(
-            con.execute(
-                "SELECT data FROM files WHERE project=? AND doc=?", (pid, key)
-            ).fetchone()[0]
-        )
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        if any(d["id"] == key for d in p["docs"]):
+            return download(
+                con.execute(
+                    "SELECT data FROM files WHERE project=? AND doc=?", (pid, key)
+                ).fetchone()[0]
+            )
+        _, revision = shared_library.resolve(con, owner, p, key)
+        return download(shared_library.blob(con, owner, revision))
 
 
 @app.get(BASE + "/docs/{key}/scan/{page}")
@@ -475,8 +548,12 @@ def scan(pid: str, key: str, page: int, owner: Owner):
 
 @app.post(BASE + "/docs/{key}/blocks")
 def place(pid: str, key: str, data: Placement, owner: Owner):
-    with edit(owner, pid) as (_, p):
-        attach(p, find(p["docs"], key), data.blocks)
+    with edit(owner, pid) as (con, p):
+        d = find(p["docs"], key)
+        old = set(d["blocks"])
+        attach(p, d, data.blocks)
+        if old != set(d["blocks"]):
+            shared_library.revoke_source_doc(con, owner, pid, key)
     return snapshot_for(owner, p)
 
 
@@ -487,13 +564,16 @@ def decide(pid: str, key: str, data: Review, owner: Owner, background: Backgroun
         if p.get("own"):
             role = find(p["blocks"], p["own"])["kind"]
         review(p, key, data, role)
+        shared_library.revoke_source_doc(con, owner, pid, key)
+        if data.replaces:
+            shared_library.revoke_source_doc(con, owner, pid, data.replaces)
         if data.build_graph and data.status == "confirmed":
             approved = find(p["docs"], key)
             if approved["kind"] not in FORMS | {"archive"}:
                 graph.from_document(p, approved)
         # Refresh the active draft eagerly. Inactive drafts are rechecked when resumed.
         active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
-        if active:
+        if active and not shared_library.has_grants(con, owner, pid):
             artifacts.ensure(con, p, active)
     background.add_task(rag.sync, owner, pid)
     return snapshot_for(owner, p)
@@ -507,6 +587,8 @@ def index_status(pid: str, owner: Owner):
 
 @app.post(BASE + "/index")
 def build_index(pid: str, owner: Owner):
+    with database() as con:
+        shared_library.reject_output(con, owner, project(con, owner, pid))
     rag.sync(owner, pid)
     return index_status(pid, owner)
 
@@ -530,7 +612,21 @@ def command(pid: str, data: workflow.Command, owner: Owner):
         )
     intent, method = workflow.interpret(data.query, data.proposal)
     with edit(owner, pid) as (con, p):
-        result = workflow.execute(con, p, data, intent, method)
+        if shared_library.has_grants(con, owner, pid):
+            require(
+                intent == "search" and not matching.creation(data.query),
+                "Общие источники пока работают только в режиме поиска. Создание и выгрузка отключены.",
+                409,
+            )
+            docs = shared_library.readable(con, owner, p)
+            view = shared_library.read_view(p, docs)
+            result = workflow.execute(
+                con, view, data, intent, "Локально · общие базы (только чтение)"
+            )
+            require(result.kind in ("answer", "clarify"), "Доступен только поиск", 409)
+            shared_library.annotate(result.sources, docs)
+        else:
+            result = workflow.execute(con, p, data, intent, method)
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 
@@ -539,6 +635,7 @@ def order(
     pid: str, data: tasks.Order, owner: Owner, key: str = "", version: int | None = None
 ):
     with edit(owner, pid) as (con, p):
+        shared_library.reject_output(con, owner, p)
         require(
             version is None or version == p["version"],
             "Поручение изменилось. Откройте его заново.",
@@ -552,6 +649,7 @@ def order(
 @app.post(BASE + "/orders/{key}/preference")
 def remember(pid: str, key: str, action: decisions.Preference, owner: Owner):
     with edit(owner, pid) as (con, p):
+        shared_library.reject_output(con, owner, p)
         require(
             p["version"] == action.version,
             "Поручение изменилось. Откройте его заново.",
@@ -585,6 +683,7 @@ def delete_order(pid: str, key: str, owner: Owner):
 def word(pid: str, key: str, owner: Owner):
     with database() as con:
         p = project(con, owner, pid)
+        shared_library.reject_output(con, owner, p)
         draft = tasks.assemble(p, find(p["drafts"], key))
         return download(artifacts.read(con, pid, draft))
 
@@ -594,6 +693,7 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
+        shared_library.reject_output(con, owner, p)
         draft = tasks.assemble(p, find(p["drafts"], key))
         data = artifacts.read(con, pid, draft)
         require(
@@ -606,6 +706,7 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
     with database() as con:
         # A source could have been revoked during conversion.
         p = project(con, owner, pid)
+        shared_library.reject_output(con, owner, p)
         live = tasks.assemble(p, find(p["drafts"], key))
         require(
             live["artifact"].get("sha256") == sha,
@@ -620,6 +721,7 @@ def package(pid: str, key: str, owner: Owner):
     with workers, database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
+        shared_library.reject_output(con, owner, p)
         draft = tasks.assemble(p, find(p["drafts"], key))
         content = dossier.assemble_zip(con, p, draft)
     return Response(
@@ -635,16 +737,23 @@ def package(pid: str, key: str, owner: Owner):
 @app.get(BASE + "/specification")
 def spec(pid: str, owner: Owner):
     with database() as con:
-        return download(tasks.spreadsheet(project(con, owner, pid)))
+        p = project(con, owner, pid)
+        shared_library.reject_output(con, owner, p)
+        return download(tasks.spreadsheet(p))
 
 
 @app.get(BASE + "/search")
 def search(pid: str, q: str, owner: Owner):
     with database() as con:
+        con.execute("BEGIN")
         p = project(con, owner, pid)
         from .documents import confirmed
 
-        return rag.retrieve(con, p, q[:300], list(confirmed(p)))
+        docs = shared_library.readable(con, owner, p)
+        view = shared_library.read_view(p, docs)
+        return shared_library.annotate(
+            rag.retrieve(con, view, q[:300], list(confirmed(view))), docs
+        )
 
 
 @app.get("/bis-web.html")

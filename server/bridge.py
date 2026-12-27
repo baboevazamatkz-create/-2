@@ -174,6 +174,10 @@ def search_project(query: str, ctx: Context) -> list[dict]:
             "SELECT owner FROM projects WHERE id=?", (agent["project"],)
         ).fetchone()[0]
         p = project(con, owner, agent["project"])
+        from .shared_library import has_grants
+
+        if has_grants(con, owner, p["id"]):
+            raise ValueError("Поиск MCP с общими источниками пока отключён")
     return [
         {"text": i["text"], "source": knowledge.mask(i["ref"]), "version": i["version"]}
         for i in masked_fragments(p, check_text(query, 300))

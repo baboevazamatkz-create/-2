@@ -265,6 +265,13 @@ def preview(p, question):
 def context(pid: str, data: Question, owner: Owner):
     with database() as con:
         p = project(con, owner, pid)
+        from .shared_library import has_grants
+
+        require(
+            not has_grants(con, owner, pid),
+            "Передача выдержек с общими источниками пока отключена",
+            409,
+        )
     return {
         "version": p["version"],
         "sources": preview(p, data.question),
@@ -276,6 +283,14 @@ async def send(pid: str, data: Ask, owner: Owner, request: Request):
     require(data.question.strip(), "Введите вопрос или поручение")
     with database() as con:
         p = project(con, owner, pid)
+        if data.selected:
+            from .shared_library import has_grants
+
+            require(
+                not has_grants(con, owner, pid),
+                "Передача выдержек с общими источниками пока отключена",
+                409,
+            )
         agent = con.execute(
             "SELECT * FROM agents WHERE id=? AND project=?", (data.channel, pid)
         ).fetchone()
