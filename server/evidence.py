@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from threading import Lock
 
-from .documents import FORMS, SITES, confirmed
+from .documents import FORMS, SITES, confirmed, fact_reference, is_original_fact
 from .projects import require
 
 
@@ -168,7 +168,7 @@ def records(d):
         if not acceptable(v) and k not in ("Действует с", "Действует до"):
             continue
         fact = dict(
-            **ref(d, f["ref"]),
+            **ref(d, fact_reference(d, i, f)),
             key=k,
             blocks=d["blocks"],
             received=d.get("added"),
@@ -177,7 +177,7 @@ def records(d):
             value=v,
             confirmed=d.get("checked"),
             effective="confirmed",
-            original=f["raw"] == v,
+            original=is_original_fact(d, i, f),
             confidence="low"
             if f["ref"] in d["uncertain"]
             else ("ocr" if d["ocr"] else "text"),

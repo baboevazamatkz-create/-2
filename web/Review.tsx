@@ -41,7 +41,9 @@ function Scan({ doc, active }: { doc: Detail; active: string }) {
     </button>
   )
 }
-export function Review({ id, focus, field }: { id: string; focus?: string; field?: string }) {
+export function Review({ id, focus: citation, field }: { id: string; focus?: string; field?: string }) {
+  // Citation labels describe provenance; the document viewer uses the unmodified row location.
+  const focus = citation?.replace(/ · ручное уточнение \(не цитата\)$/, '')
   const { base, p, save, file, state, close, tell, busy } = useApp()
   const [doc, setDoc] = useState<Detail>()
   const [settings, change] = useState<{

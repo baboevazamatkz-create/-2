@@ -219,6 +219,34 @@ def add_document(p, name, data, content, blocks):
     return doc, True
 
 
+MANUAL_REFERENCE = " · ручное уточнение (не цитата)"
+
+
+def original_key(doc, index, fact):
+    """Recover the originally parsed key without rewriting old databases."""
+    if "source_key" in fact:
+        return fact["source_key"]
+    for entry in doc.get("history", []):
+        if "facts" in entry:
+            old = entry["facts"]
+            return old[index]["key"] if index < len(old) and fact.get("raw") else ""
+    return fact["key"] if fact.get("raw") else ""
+
+
+def is_original_fact(doc, index, fact):
+    return bool(
+        fact.get("raw")
+        and fact["raw"] == fact["value"]
+        and original_key(doc, index, fact) == fact["key"]
+        and fact["ref"] != "Вручную"
+    )
+
+
+def fact_reference(doc, index, fact):
+    """Keep navigation location, but never label human assertions as quotations."""
+    return fact["ref"] if is_original_fact(doc, index, fact) else fact["ref"] + MANUAL_REFERENCE
+
+
 def review(p, key, decision, role):
     doc = find(p["docs"], key)
     require(
@@ -303,6 +331,7 @@ def review(p, key, decision, role):
                 dict(
                     **f.model_dump(),
                     raw=before["raw"] if before else "",
+                    source_key=original_key(doc, i, before) if before else "",
                     group=group,
                 )
             )

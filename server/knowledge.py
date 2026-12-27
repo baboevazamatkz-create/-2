@@ -9,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 
-from .documents import confirmed
+from .documents import confirmed, fact_reference
 
 MODEL = Path(__file__).resolve().parents[1] / ".data/e5"
 LOCK = Lock()
@@ -35,12 +35,12 @@ def terms(text):
 
 def fragments(d):
     seen = set()
-    for f in d["facts"]:
+    for i, f in enumerate(d["facts"]):
         seen.add(f["ref"])
         if f["state"] == "confirmed":
             text = f["key"] + ": " + f["value"]
             clean = f["key"] if f["key"] in PRIVATE_FIELDS else mask(text)
-            yield d, f["ref"], text, clean
+            yield d, fact_reference(d, i, f), text, clean
     for line in d["lines"]:
         text = line["text"]
         if line["ref"] not in seen and "{{" not in text:

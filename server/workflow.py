@@ -141,6 +141,14 @@ def classify(query):
         "сними с паузы",
     }:
         return "resume"
+    # A bounded first-person request is a local artifact download, not an
+    # instruction to send a document to a third party. Anything with extra
+    # recipient/channel/action words still goes through the restrictions below.
+    if re.fullmatch(
+        r"(?:пожалуйста[, ]+)?(?:отправь|отправьте) мне (?:готовый )?(?:файл|черновик|документ)(?:[, ]+пожалуйста)?",
+        text,
+    ):
+        return "download"
     if re.search(
         r"\b(удали\w*|разошли|подпиши\w*|утверд\w*|оплати\w*|отправ\w*|опубликуй\w*)\b",
         text,
@@ -165,7 +173,9 @@ def classify(query):
     ) and not re.search("аванс|предоплат|аоср|письм", text):
         return "cost"
     if re.search(
-        "не хват|не доста|недоста|комплектн|чего нет|готовност.*документ", text
+        r"не хват|не доста|\bнедоста(?:ет|ют|ющ\w*|вать|вал\w*)\b|"
+        r"недостаточно\s+(?:документ|основан)|комплектн|чего нет|готовност.*документ",
+        text,
     ):
         return "checklist"
     if re.search(r"\b(?:комплект|архив|пакет|zip)\b", text) and re.search(
@@ -550,7 +560,10 @@ def execute(con, p, cmd, intent, method):
                 )
                 answer, sources = quantities.cost(graph, hits)
             else:
-                answer, sources = rag.answer(con, graph)
+                quantity = quantities.requested_volume(graph)
+                answer, sources = (
+                    quantity if quantity is not None else rag.answer(con, graph)
+                )
             result = Result(
                 kind="answer",
                 intent=intent,
@@ -576,7 +589,7 @@ def execute(con, p, cmd, intent, method):
             intent=intent,
             answer="Подписание, утверждение и внешняя отправка недоступны. Можно подготовить черновик."
             if intent == "restricted"
-            else "Уточните тему письма. Доступны перенос сроков и приостановление работ.",
+            else "Для этого вида письма нет однозначно выбранной поддерживаемой формы. Укажите название подтверждённого бланка и необходимый результат.",
         )
     if result.kind in ("draft", "download", "package"):
         assert active is not None

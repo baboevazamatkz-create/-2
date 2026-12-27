@@ -6,7 +6,7 @@ from threading import Lock
 import numpy as np
 
 from . import knowledge, matching
-from .documents import FORMS, confirmed
+from .documents import FORMS, MANUAL_REFERENCE, confirmed
 from .evidence import norm, unique, current_document
 from .quantities import member, row_name
 
@@ -269,4 +269,10 @@ def answer(con, graph):
         return unknown, []
     text = hits[0]["text"]
     quote = text[:550].rstrip(".") + ("…" if len(text) > 550 else "")
+    if hits[0]["ref"].endswith(MANUAL_REFERENCE):
+        return (
+            "Ручное уточнение к документу «" + hits[0]["name"]
+            + "» (не цитата из оригинала): " + quote + ".",
+            hits[:3],
+        )
     return "В документе «" + hits[0]["name"] + "» указано «" + quote + "».", hits[:3]
