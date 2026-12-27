@@ -33,7 +33,7 @@ def save(page):
 
 
 def client():
-    c = TestClient(app)
+    c = TestClient(app, client=("127.0.0.1", 50000))
     c.headers["Authorization"] = "Bearer " + c.post("/api/session").json()["token"]
     return c
 
@@ -253,7 +253,7 @@ class Acceptance(unittest.TestCase):
                 set(proof["sources"]),
                 {f["id"] for f in (self.journal, self.rule, self.proof, form)},
             )
-        self.c = TestClient(app, headers=dict(self.c.headers))
+        self.c = TestClient(app, client=("127.0.0.1", 50000), headers=dict(self.c.headers))
         again = self.ask("Пришли файл")
         self.assertEqual(again["result"]["kind"], "download")
         self.assertEqual(again["project"]["drafts"][0]["artifact"], d["artifact"])
@@ -395,7 +395,7 @@ class Acceptance(unittest.TestCase):
             ("GET", order + "/package", None),
             ("GET", "/integrations", None),
         ]:
-            for c, code in [(outsider, 404), (TestClient(app), 401)]:
+            for c, code in [(outsider, 404), (TestClient(app, client=("127.0.0.1", 50000)), 401)]:
                 r = c.request(method, self.url + path, json=data)
                 self.assertEqual(r.status_code, code, path)
                 self.assertNotIn("ЯНТАРЬ-94", r.text)
@@ -456,6 +456,75 @@ class Acceptance(unittest.TestCase):
         self.assertFalse(
             self.ask("Какой сертификат для промывки контура К-8?")["result"]["sources"]
         )
+
+    def test_unrecognized_letter_does_not_route_to_checklist(self):
+        self.new("Испытательный участок")
+        for query in (
+            "Составь письмо о недостатках поставки и потребуй замену кабеля",
+            "Подготовь письмо о недостатках выполненной отделки",
+        ):
+            result = self.ask(query)
+            self.assertEqual(result["result"]["kind"], "clarify")
+            self.assertEqual(result["result"]["intent"], "purpose")
+            self.assertIn("бланка", result["result"]["answer"])
+            self.assertFalse(result["project"]["drafts"])
+        self.assertEqual(
+            self.ask("Каких документов недостает для сдачи?")["result"]["intent"],
+            "checklist",
+        )
+
+    def test_local_file_delivery_is_not_external_send(self):
+        self.circuit()
+        self.upload(
+            "Бланк.docx",
+            word("Карта допуска", "{{Работы}}", "{{Сертификат}}"),
+            "knowledge",
+        )
+        d = self.draft("Сформируй карту допуска по промывке контура К-8")
+        baseline = self.download(d)
+        r = self.ask("Отправь мне файл")
+        self.assertEqual(r["result"]["kind"], "download")
+        self.assertEqual(r["result"]["draft"], d["id"])
+        self.assertEqual(self.download(d), baseline)
+        for query in (
+            "Отправь файл заказчику", "Отправь мне файл на почту",
+            "Отправь мне файл и подпиши"
+        ):
+            r = self.ask(query)
+            self.assertEqual(r["result"]["intent"], "restricted")
+            self.assertNotEqual(r["result"]["kind"], "download")
+
+    def test_requested_quantity_reads_reviewed_work_line(self):
+        self.new("Стенд Кремень")
+        estimate = self.upload(
+            "Смета.csv",
+            "Работы;Объём;Единица;Сумма\n"
+            "Монтаж кабеля ППГнг;317;м;91000 руб.\n"
+            "Окраска труб;86;м;12000 руб.\n",
+        )
+        for query in (
+            "Сколько нужно кабеля ППГнг по смете?",
+            "Сколько кабеля ППГнг?",
+            "Какой объём монтажа кабеля ППГнг?",
+        ):
+            result = self.ask(query)["result"]
+            self.assertIn("317 м", result["answer"])
+            self.assertNotIn("86 м", result["answer"])
+            self.assertEqual({f["doc"] for f in result["sources"]}, {estimate["id"]})
+            self.assertTrue(
+                any(f.get("key") == "Объём" and f["value"] == "317" and f["ref"]
+                    for f in result["sources"])
+            )
+            self.assertTrue(any(f.get("key") == "Единица" for f in result["sources"]))
+        self.upload(
+            "Рабочая документация.txt",
+            "Работы: Монтаж кабеля ППГнг\nОбъём: 330\nЕдиница: м",
+        )
+        result = self.ask("Сколько кабеля ППГнг?")["result"]
+        self.assertIn("разные объёмы", result["answer"])
+        self.assertEqual({f["scope"] for f in result["sources"]}, {"project"})
+        self.assertIn("317 м", self.ask("Сколько кабеля ППГнг по смете?")["result"]["answer"])
+        self.assertNotIn("317 м", self.ask("Сколько кабеля другого типа?")["result"]["answer"])
 
     def test_unknown_and_incomplete_form(self):
         self.rotor()

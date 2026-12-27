@@ -27,6 +27,8 @@ def fingerprint(p):
         p.get("preferences", {}),
         [(b["id"], b["name"], b["type"], b["kind"]) for b in p["blocks"]],
         p["links"],
+        p.get("sharedIncomplete", False),
+        p.get("sharedContext", []),
         [
             (
                 d["id"],
@@ -67,7 +69,7 @@ def views(con, p):
         if entry["artifact"]:
             # A cached result cannot turn a lost file into a successful delivery.
             try:
-                artifacts.read(con, p["id"], entry)
+                artifacts.read(con, p, entry)
             except HTTPException as err:
                 entry = dict(
                     entry,

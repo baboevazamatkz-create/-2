@@ -21,6 +21,7 @@ import {
   download,
   orgs,
   request,
+  sharedOutputBlocked,
   useApp,
   type Block,
   type Kind,
@@ -30,6 +31,10 @@ import {
 import { DocRow, Empty } from './Pages'
 import { Integrations } from './Integrations'
 import { Bases, Setup } from './Bases'
+import { OrganizationRegistry } from './OrganizationRegistry'
+import { FormProfileEditor } from './FormProfileEditor'
+import { SharedLibrary, SharedSourceView } from './SharedLibrary'
+import { Collaboration } from './Collaboration'
 import { Answer } from './Workflow'
 import { Review, DraftView, PrintedDraft } from './Review'
 
@@ -289,7 +294,8 @@ function Edit({ b, kind }: { b?: Block; kind?: Kind }) {
   )
 }
 function BlockView({ b }: { b: Block }) {
-  const { p, open, save } = useApp()
+  const { p, state, open, save } = useApp()
+  const binding = state.organizationBindings?.find((item) => item.block === b.id)
   const [title, Icon, color] = describe(b)
   const docs = b.type === 'project' ? p.docs : p.docs.filter((d) => d.blocks.includes(b.id))
   const related = p.links.filter((l) => [l.from, l.to].includes(b.id))
@@ -313,6 +319,14 @@ function BlockView({ b }: { b: Block }) {
             Изменить
           </button>
         </div>
+        {b.type === 'organization' && (
+          <button
+            className="btn registry-entry"
+            onClick={() => open({ type: 'organization-registry', id: b.id })}
+          >
+            <Link2 /> {binding ? 'Посмотреть привязку к реестру' : 'Привязать к реестру организаций'}
+          </button>
+        )}
         {related.length > 0 && (
           <div className="tags">
             {related.map((l) => (
@@ -596,6 +610,14 @@ export function Panels({ layer: l }: { layer: Layer }) {
   switch (l.type) {
     case 'bases':
       return <Bases />
+    case 'organization-registry':
+      return <OrganizationRegistry key={p.id} initialBlock={l.id} />
+    case 'form-profile':
+      return <FormProfileEditor key={p.id + ':' + l.id} id={l.id!} />
+    case 'collaboration':
+      return <Collaboration key={p.id} />
+    case 'shared-library':
+      return <SharedLibrary key={p.id} />
     case 'setup':
       return <Setup />
     case 'integrations':
@@ -667,11 +689,21 @@ export function Panels({ layer: l }: { layer: Layer }) {
     case 'edit':
       return <Edit b={b} kind={l.kind} />
     case 'document':
-      return <Review id={l.id!} focus={l.ref} field={l.field} />
+      return p.docs.some((doc) => doc.id === l.id) ? (
+        <Review id={l.id!} focus={l.ref} field={l.field} />
+      ) : (
+        <SharedSourceView key={p.id + ':' + l.id} id={l.id!} focus={l.ref} />
+      )
     case 'answer':
       return <Answer query={l.query || ''} result={l.outcome!} />
     case 'sheets':
-      return <PrintedDraft id={l.id!} />
+      return sharedOutputBlocked(state) ? (
+        <Modal title="Предпросмотр">
+          <div className="pad notice issue">Выдача черновика заблокирована.</div>
+        </Modal>
+      ) : (
+        <PrintedDraft id={l.id!} />
+      )
     case 'draft':
       return <DraftView id={l.id!} />
     case 'link':

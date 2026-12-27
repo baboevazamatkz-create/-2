@@ -1,0 +1,92 @@
+import { test, expect } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+
+test('Произвольная корреспонденция: бланк организации, черновик и несохранённый текст', async ({ page }) => {
+  const marker = randomBytes(4).toString('hex')
+  const name = 'Бланк переписки ' + marker + '.docx'
+  const raw = execFileSync('python', ['-c', `
+import sys,docx
+d=docx.Document()
+d.sections[0].header.paragraphs[0].text="Фирменная шапка"
+d.add_paragraph("Исходящая корреспонденция")
+d.add_paragraph("{{Текст письма}}")
+d.add_paragraph("Подпись: {{Подписант}}")
+d.save(sys.stdout.buffer)
+`])
+  await page.goto('/')
+  await page.locator('.base-launch').click()
+  await page.getByText('Свой проект', { exact: true }).click()
+  await page.getByLabel('Моя организация').fill('Учебная организация ' + marker)
+  await page.getByLabel('Название проекта').fill('Стенд переписки ' + marker)
+  await page.getByLabel('Заказчик', { exact: true }).fill('Учебный заказчик')
+  await page.getByText('Создать и подключить базы').click()
+  const bases = page.getByRole('dialog', { name: 'Три базы помощника' })
+  await page.getByTitle('Добавить · База организации').click()
+  await page.locator('input[accept^=".pdf"]').setInputFiles({name, mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer:raw})
+  const review = page.getByRole('dialog', { name })
+  await expect(review).toBeVisible()
+  // SourceSetup's native implicit label includes its option text for exact-label
+  // matching. Target the unique visible purpose selector by its actual option.
+  const purpose = review.locator('.source-setup select:has(option[value="letter_form"])')
+  await expect(purpose).toHaveCount(1)
+  await expect(purpose).toBeVisible()
+  await purpose.selectOption('letter_form')
+  await expect(purpose).toHaveValue('letter_form')
+  await review.getByText('Подтвердить данные', { exact: true }).click()
+  await expect(bases.locator('.base-file').filter({hasText:name})).toBeVisible()
+  await bases.getByText('К помощнику').click()
+  const prompt = page.getByLabel('Поручение', {exact:true}).last()
+  const question = 'Составь письмо заказчику о недостающих пропусках монтажной бригады'
+  const proposed = 'Просим рассмотреть обращение по теме: «о недостающих пропусках монтажной бригады».'
+  // CI does not install Qwen. Keep the real command and real save, script only
+  // the optional model capability and returned preview for this UI interaction.
+  await page.route('**/api/p/*/command', async route => {
+    if (route.request().postDataJSON()?.query !== question) return route.continue()
+    const response = await route.fetch()
+    const state = await response.json()
+    await route.fulfill({response, json: {...state, localPlannerAvailable: true, localPlannerEnabled: true}})
+  })
+  await page.route('**/api/p/*/orders/*/correspondence-suggestion', async route => {
+    const data = route.request().postDataJSON()
+    await route.fulfill({json: {...data, suggestion: {text:proposed, method:'Подстановка для проверки UI', topic:'о недостающих пропусках монтажной бригады'}}})
+  })
+  await prompt.fill(question)
+  await prompt.press('Enter')
+  const draft = page.getByRole('dialog',{name:'Письмо по форме организации'})
+  const body = draft.getByLabel('Текст письма (ввод пользователя, не подтверждённые факты)')
+  const userText = 'Просим согласовать оформление пропусков для монтажной бригады.\nСписок передадим отдельно.'
+  await expect(body).toBeVisible()
+  await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
+  await draft.getByRole('button',{name:'Предложить формулировку локальной моделью'}).click()
+  await expect(draft.getByText(proposed,{exact:true})).toBeVisible()
+  await expect(body).toHaveValue('')
+  await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
+  await draft.getByRole('button',{name:'Перенести предложенный текст в редактор'}).click()
+  await expect(body).toHaveValue(proposed)
+  await body.fill(userText)
+  await draft.getByRole('button',{name:'Вставить и проверить текст письма'}).click()
+  await expect(draft.locator('.paper')).toContainText('ЧЕРНОВИК')
+  await expect(draft.locator('.paper')).toContainText('⟦Подписант⟧')
+  await draft.getByRole('button',{name:'Создать с пропусками'}).click()
+  const save = draft.getByRole('button',{name:'Скачать Word'})
+  await expect(save).toBeEnabled()
+  const download = page.waitForEvent('download')
+  await save.click()
+  const bytes = readFileSync((await (await download).path())!)
+  const text = execFileSync('python',['-c',`
+import sys,io,docx
+d=docx.Document(io.BytesIO(sys.stdin.buffer.read()))
+print(d.sections[0].header.paragraphs[0].text)
+print("\\n".join(p.text for p in d.paragraphs))
+`],{input:bytes,encoding:'utf8'})
+  expect(text).toContain('Фирменная шапка')
+  expect(text).toContain(userText)
+  expect(text).toContain('⟦Подписант⟧')
+  expect(text).not.toContain('приостанов')
+  await body.fill('Несохранённый черновик')
+  await expect(save).toBeDisabled()
+  await expect(draft.getByRole('button',{name:'Скачать комплект ПТО'})).toHaveCount(0)
+  await expect(draft.getByText(/Есть несохранённый текст/)).toBeVisible()
+})

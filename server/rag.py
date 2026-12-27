@@ -1,18 +1,25 @@
 """The local E5 store is a projection. Approved project data always controls visibility."""
 
+import json
 import re
+from hashlib import sha256
 from threading import Lock
 
 import numpy as np
+from fastapi import HTTPException
 
 from . import knowledge, matching
-from .documents import FORMS, confirmed
-from .evidence import norm, unique, current_document
+from .documents import FORMS, MANUAL_REFERENCE, confirmed
+from .evidence import current_document, norm, unique
+from .projects import require
 from .quantities import member, row_name
 
 MODEL = "multilingual-e5-small-761b726d/v1"
+UNKNOWN = "В подтверждённых документах трёх баз ответа не нашёл."
 # Striped locks bound memory, and serialize writers for the same project.
 locks = [Lock() for _ in range(16)]
+shared_locks = [Lock() for _ in range(16)]
+E5_DIM = 384
 
 
 def passages(d):
@@ -29,9 +36,71 @@ def passages(d):
             yield loc, text, clean
 
 
+def fragment_hash(rows):
+    # Bind the persisted vector sequence to exact immutable source text/locations.
+    return sha256(
+        json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def shared_source(con, p, d):
+    from . import shared_library
+
+    # Internal only: callers already checked browser ownership of p. Re-resolve
+    # the current grant, never accept a library revision from a search parameter.
+    actor = con.execute("SELECT owner FROM projects WHERE id=?", (p["id"],)).fetchone()
+    require(actor, "Проект недоступен", 409)
+    try:
+        live = shared_library.document(con, actor["owner"], p, d["id"])
+    except HTTPException as exc:
+        raise HTTPException(409, "Общий источник недоступен для поиска") from exc
+    require(
+        live["revision"] == d["revision"] and live["digest"] == d["digest"],
+        "Редакция общего источника изменилась",
+        409,
+    )
+    return actor["owner"], live
+
+
+def shared_ready(con, owner, d, rows):
+    key = (owner, d["libraryRevision"], MODEL)
+    item = con.execute(
+        "SELECT n,fragment_hash FROM shared_index WHERE owner=? AND revision=? AND model=?",
+        key,
+    ).fetchone()
+    if (
+        not item
+        or item["n"] != len(rows)
+        or item["fragment_hash"] != fragment_hash(rows)
+    ):
+        return False
+    n, lo, hi, bad = con.execute(
+        """SELECT count(*),min(idx),max(idx),coalesce(sum(CASE WHEN length(vector)!=? THEN 1 ELSE 0 END),0)
+        FROM shared_vectors WHERE owner=? AND revision=? AND model=?""",
+        (E5_DIM * 4, *key),
+    ).fetchone()
+    return n == len(rows) and not bad and (not n or (lo == 0 and hi == n - 1))
+
+
+def shared_vectors(con, owner, d, n):
+    rows = con.execute(
+        "SELECT idx,vector FROM shared_vectors WHERE owner=? AND revision=? AND model=? ORDER BY idx",
+        (owner, d["libraryRevision"], MODEL),
+    ).fetchall()
+    if len(rows) != n or any(
+        row["idx"] != i or len(row["vector"]) != E5_DIM * 4
+        for i, row in enumerate(rows)
+    ):
+        return None
+    a = np.frombuffer(b"".join(row["vector"] for row in rows), dtype="<f4").reshape(
+        n, E5_DIM
+    )
+    return a if np.isfinite(a).all() else None
+
+
 def indexed(con, p):
-    valid = {d["id"]: d["revision"] for d in confirmed(p)}
-    return {
+    valid = {d["id"]: d["revision"] for d in confirmed(p) if not d.get("shared")}
+    ready = {
         k: count
         for k, rev, count in con.execute(
             "SELECT doc,revision,n FROM local_index WHERE project=? AND model=?",
@@ -39,6 +108,102 @@ def indexed(con, p):
         )
         if valid.get(k) == rev
     }
+    for d in confirmed(p):
+        if d.get("shared"):
+            owner, live = shared_source(con, p, d)
+            rows = list(passages(live))
+            if (
+                shared_ready(con, owner, live, rows)
+                and shared_vectors(con, owner, live, len(rows)) is not None
+            ):
+                ready[d["id"]] = len(rows)
+    return ready
+
+
+def sync_shared(owner, pid):
+    from . import shared_library
+    from .storage import database, project
+
+    with database() as con:
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        docs = shared_library.active(con, owner, p)
+    if not knowledge.semantic_enabled():
+        return
+    for candidate in docs:
+        key = candidate["id"]
+        with shared_locks[
+            hash((owner, candidate["libraryRevision"])) % len(shared_locks)
+        ]:
+            with database() as con:
+                con.execute("BEGIN")
+                p = project(con, owner, pid)
+                try:
+                    d = shared_library.document(con, owner, p, key)
+                except HTTPException as exc:
+                    if exc.status_code == 404:
+                        continue
+                    raise
+                rows = list(passages(d))
+                if (
+                    shared_ready(con, owner, d, rows)
+                    and shared_vectors(con, owner, d, len(rows)) is not None
+                ):
+                    continue
+            encoded = []
+            try:
+                for offset in range(0, len(rows), 16):
+                    batch = rows[offset : offset + 16]
+                    with knowledge.LOCK:
+                        vectors = knowledge.encode(["passage: " + x[2] for x in batch])
+                    if (
+                        vectors.shape != (len(batch), E5_DIM)
+                        or not np.isfinite(vectors).all()
+                    ):
+                        raise ValueError("Неверное измерение вектора E5")
+                    encoded.extend(
+                        (
+                            owner,
+                            d["libraryRevision"],
+                            MODEL,
+                            offset + i,
+                            v.astype("<f4").tobytes(),
+                        )
+                        for i, v in enumerate(vectors)
+                    )
+            except (OSError, RuntimeError, ValueError):
+                # No partial index publication. Search can still use lexical ranking.
+                continue
+            with database() as con:
+                con.execute("BEGIN IMMEDIATE")
+                p = project(con, owner, pid)
+                try:
+                    live = shared_library.document(con, owner, p, key)
+                except HTTPException as exc:
+                    if exc.status_code == 404:
+                        continue
+                    raise
+                if live["revision"] != d["revision"] or fragment_hash(
+                    list(passages(live))
+                ) != fragment_hash(rows):
+                    continue
+                if (
+                    shared_ready(con, owner, live, rows)
+                    and shared_vectors(con, owner, live, len(rows)) is not None
+                ):
+                    continue
+                params = (owner, live["libraryRevision"], MODEL)
+                con.execute(
+                    "DELETE FROM shared_index WHERE owner=? AND revision=? AND model=?",
+                    params,
+                )
+                con.execute(
+                    "INSERT INTO shared_index(owner,revision,model,n,fragment_hash) VALUES (?,?,?,?,?)",
+                    (*params, len(rows), fragment_hash(rows)),
+                )
+                con.executemany(
+                    "INSERT INTO shared_vectors VALUES (?,?,?,?,?)", encoded
+                )
 
 
 def sync(owner, pid):
@@ -91,7 +256,7 @@ def clear(con, pid, key):
     con.execute("DELETE FROM local_index WHERE project=? AND doc=?", (pid, key))
 
 
-def retrieve(con, p, query, docs, limit=8):
+def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor=0.845):
     if not query.strip() or not docs:
         return []
     ready = indexed(con, p)
@@ -99,13 +264,22 @@ def retrieve(con, p, query, docs, limit=8):
     length = max(1, sum(v * v for v in terms.values()))
     q = None
     if ready and knowledge.semantic_enabled():
-        with knowledge.LOCK:
-            q = knowledge.encode(["query: " + knowledge.mask(query)])[0]
+        try:
+            with knowledge.LOCK:
+                q = knowledge.encode(["query: " + knowledge.mask(query)])[0]
+            if q.shape != (E5_DIM,) or not np.isfinite(q).all():
+                q = None
+        except (OSError, RuntimeError, ValueError):
+            q = None
     hits = []
     for d in docs:
+        owner = None
+        shared = d.get("shared")
+        if shared:
+            owner, d = shared_source(con, p, d)
         if not current_document(p["id"], d):
             continue
-        if d["kind"] in FORMS:
+        if shared or d["kind"] in FORMS:
             rows = [
                 (loc, text, clean, knowledge.terms(clean), None)
                 for loc, text, clean in passages(d)
@@ -118,18 +292,26 @@ def retrieve(con, p, query, docs, limit=8):
             ]
         scores = {}
         if q is not None and ready.get(d["id"]) == len(rows) and rows:
-            vectors = con.execute(
-                """SELECT v.idx,v.vector FROM local_vectors v JOIN local_index i
-            ON i.project=v.project AND i.doc=v.doc WHERE v.project=? AND v.doc=? AND i.revision=? AND i.model=? ORDER BY v.idx""",
-                (p["id"], d["id"], d["revision"], MODEL),
-            ).fetchall()
-            if len(vectors) == len(rows) and all(
-                len(v) == q.nbytes for _, v in vectors
-            ):
-                a = np.frombuffer(b"".join(v for _, v in vectors), dtype="<f4").reshape(
-                    len(rows), -1
-                )
-                scores = dict(enumerate(np.einsum("ij,j->i", a, q).tolist()))
+            if shared:
+                # Only the authorized revision is eligible before any vector bytes are read.
+                if shared_ready(con, owner, d, list(passages(d))):
+                    a = shared_vectors(con, owner, d, len(rows))
+                    if a is not None:
+                        scores = dict(enumerate(np.einsum("ij,j->i", a, q).tolist()))
+            else:
+                vectors = con.execute(
+                    """SELECT v.idx,v.vector FROM local_vectors v JOIN local_index i
+                    ON i.project=v.project AND i.doc=v.doc WHERE v.project=? AND v.doc=? AND i.revision=? AND i.model=? ORDER BY v.idx""",
+                    (p["id"], d["id"], d["revision"], MODEL),
+                ).fetchall()
+                if len(vectors) == len(rows) and all(
+                    len(v) == q.nbytes for _, v in vectors
+                ):
+                    a = np.frombuffer(
+                        b"".join(v for _, v in vectors), dtype="<f4"
+                    ).reshape(len(rows), -1)
+                    if np.isfinite(a).all():
+                        scores = dict(enumerate(np.einsum("ij,j->i", a, q).tolist()))
         for i, (loc, text, _, t, size) in enumerate(rows):
             lexical = (
                 sum(t[k] * terms[k] for k in terms.keys() & t.keys())
@@ -147,7 +329,7 @@ def retrieve(con, p, query, docs, limit=8):
                 if "подпис" in query.lower() and text.startswith("Подписант:")
                 else 0
             )
-            if lexical < 0.13 and semantic < 0.845 and not bonus:
+            if lexical < lexical_floor and semantic < semantic_floor and not bonus:
                 continue
             hits.append(
                 (
@@ -161,6 +343,15 @@ def retrieve(con, p, query, docs, limit=8):
                         text=text,
                         scope=d["scope"],
                         kind=d["kind"],
+                        **(
+                            {
+                                "ranking": "hybrid" if scores else "lexical",
+                                "shared": True,
+                                "libraryRevision": d["libraryRevision"],
+                            }
+                            if shared
+                            else {}
+                        ),
                     ),
                 )
             )
@@ -176,7 +367,7 @@ def answer(con, graph):
     docs = [d for d in graph.docs if d["kind"] not in FORMS | {"archive"}]
     hits = retrieve(con, graph.p, graph.query, docs)
     q = norm(graph.query)
-    unknown = "В подтверждённых документах трёх баз ответа не нашёл."
+    unknown = UNKNOWN
     target = member(q)
     if target:
         links = {
@@ -269,4 +460,13 @@ def answer(con, graph):
         return unknown, []
     text = hits[0]["text"]
     quote = text[:550].rstrip(".") + ("…" if len(text) > 550 else "")
+    if hits[0]["ref"].endswith(MANUAL_REFERENCE):
+        return (
+            "Ручное уточнение к документу «"
+            + hits[0]["name"]
+            + "» (не цитата из оригинала): "
+            + quote
+            + ".",
+            hits[:3],
+        )
     return "В документе «" + hits[0]["name"] + "» указано «" + quote + "».", hits[:3]

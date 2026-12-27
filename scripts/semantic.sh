@@ -9,7 +9,7 @@ install_file() {
   if [ -f "$path" ] && echo "$2  $path" | sha256sum -c - ; then
     return
   fi
-  curl -fsSL --max-time 180 "$model/$1" -o "$path.part"
+  curl -fsSL --retry 3 --retry-delay 2 --retry-max-time 240 --max-time 180 "$model/$1" -o "$path.part"
   echo "$2  $path.part" | sha256sum -c -
   mv "$path.part" "$path"
 }

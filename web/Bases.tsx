@@ -1,10 +1,15 @@
 import { useState } from 'react'
 import { BookOpen, Building2, Layers, Plus, ArrowRight, CheckCircle2, Clock3 } from 'lucide-react'
-import { useApp } from './model'
+import { hasSharedSources, sharedOutputBlocked, useApp } from './model'
 import { Modal } from './Panels'
 
 const bases = [
-  { key: 'knowledge', icon: BookOpen, name: 'База знаний', help: 'ГОСТы, СНиПы, регламенты и формы документов' },
+  {
+    key: 'knowledge',
+    icon: BookOpen,
+    name: 'База знаний',
+    help: 'ГОСТы, СНиПы, регламенты и формы документов',
+  },
   {
     key: 'organization',
     icon: Building2,
@@ -91,6 +96,7 @@ export function Bases() {
   const { p, state, open, close, busy, save, go } = useApp()
   const [selected, select] = useState('project')
   const files = p.docs.filter((d) => d.scope === selected)
+  const shared = (state.sharedSources || []).filter((d) => d.available)
   return (
     <Modal title="Три базы помощника">
       <div className="pad stack bases">
@@ -105,7 +111,7 @@ export function Bases() {
           </button>
         </div>
         <p>
-          Помощник использует только подтверждённые документы этого проекта.{' '}
+          Помощник использует подтверждённые локальные документы и явно подключённые общие редакции.{' '}
           {state.semantic
             ? 'Векторы E5 сохраняются на сервере проекта.'
             : 'Сейчас доступен только текстовый поиск.'}
@@ -120,6 +126,45 @@ export function Bases() {
           >
             Открыть учебный проект «Терминал»
           </button>
+        )}
+        <section className="base-card stack">
+          <b>Локальное понимание поручений</b>
+          <small>{state.localPlannerEnabled
+            ? state.localPlannerAvailable ? 'Qwen3 помогает распознавать незнакомые формулировки. Сведения проверяются по подтверждённым документам.' : 'Модель была включена, но файлы сейчас недоступны. Работают ограниченные правила.'
+            : 'Сейчас помощник использует проверяемые правила. Локальный языковой разбор можно включить отдельно.'}</small>
+          {(state.localPlannerAvailable || state.localPlannerEnabled)
+            ? <button className="btn" disabled={busy} aria-pressed={Boolean(state.localPlannerEnabled)} onClick={() =>
+                save('/local-planner', { enabled: !state.localPlannerEnabled, version: p.version })}>
+                {state.localPlannerEnabled ? 'Отключить локальную модель' : 'Включить локальную модель'}
+              </button>
+            : <small>Опциональная модель не установлена. Доступны текстовые правила и E5.</small>}
+          <small>Модель работает без сети, получает текст поручения и заголовки утверждённых форм; документы и действия проверяет сервер.</small>
+        </section>
+        <section className="base-card stack">
+          <b>Локальный смысловой подбор выдержек</b>
+          <small>Отдельное разрешение для этого проекта: если обычный поиск не нашёл ответа, локальная Qwen получает до шести коротких буквальных цитат из доступных подтверждённых TXT. Никакой внешней передачи. Результат — только возможная цитата для вашей проверки, не установленный факт.</small>
+          {(state.localPlannerAvailable || state.localExcerptEnabled) && (
+            <button className="btn" disabled={busy} aria-pressed={Boolean(state.localExcerptEnabled)} onClick={() =>
+              save('/local-excerpts', { enabled: !state.localExcerptEnabled, version: p.version })}>
+              {state.localExcerptEnabled ? 'Отключить подбор выдержек' : 'Разрешить локальной модели читать выдержки'}
+            </button>
+          )}
+        </section>
+        <button className="btn" onClick={() => open({ type: 'organization-registry' })}>
+          <Building2 size={17} /> Реестр организаций · {state.organizationBindings?.length || 0} привязок
+        </button>
+        <button className="btn" onClick={() => open({ type: 'shared-library' })}>
+          <BookOpen size={17} /> Общая библиотека · {state.sharedSources?.length || 0} связей
+        </button>
+        {hasSharedSources(state) && (
+          <p className="notice">
+            {sharedOutputBlocked(state)
+              ? 'С общими источниками создание и выдача черновиков пока заблокированы; чтение и поиск доступны только по действующим связям.'
+              : 'Сервер разрешает подготовку черновиков с общими источниками. При каждом обращении основания перепроверяются.'}{' '}
+            {state.sharedIndex === true
+              ? 'Общий индекс хранится один раз для редакции. При отсутствии модели работает текстовый поиск.'
+              : 'Общие редакции пока не входят в постоянный векторный индекс.'}
+          </p>
         )}
         {bases.map(({ key, icon: Icon, name, help }) => {
           const docs = p.docs.filter((d) => d.scope === key)
@@ -140,7 +185,8 @@ export function Bases() {
                   <b>{name}</b>
                   <small>{help}</small>
                   <small>
-                    {docs.length} файлов · {docs.reduce((n, d) => n + (p.vectors?.[d.id] || 0), 0)} векторов
+                    {docs.length} локальных файлов · {shared.filter((d) => d.scope === key).length} общих ·{' '}
+                    {docs.reduce((n, d) => n + (p.vectors?.[d.id] || 0), 0) + shared.filter((d) => d.scope === key).reduce((n, d) => n + (d.vectors || 0), 0)} векторов
                     {review ? ' · проверить ' + review : ''}
                   </small>
                 </div>
@@ -159,7 +205,9 @@ export function Bases() {
           )
         })}
         <h3>{bases.find((b) => b.key === selected)?.name}</h3>
-        {!files.length && <p>Нажмите плюс у нужной базы, чтобы добавить файлы или папку.</p>}
+        {!files.length && !shared.some((d) => d.scope === selected) && (
+          <p>Нажмите плюс у нужной базы, чтобы добавить файлы или папку.</p>
+        )}
         {files.map((d) => (
           <button key={d.id} className="base-file" onClick={() => open({ type: 'document', id: d.id })}>
             {d.status === 'confirmed' ? <CheckCircle2 size={16} /> : <Clock3 size={16} />}
@@ -178,6 +226,23 @@ export function Bases() {
             </div>
           </button>
         ))}
+        {shared
+          .filter((d) => d.scope === selected)
+          .map((d) => (
+            <button key={d.id} className="base-file" onClick={() => open({ type: 'document', id: d.id })}>
+              <BookOpen size={16} />
+              <div>
+                {d.name}
+                <small>Общий источник · только чтение · {d.indexMode === 'hybrid' ? 'E5 · ' + (d.vectors || 0) + ' векторов' : 'текстовый поиск'} · редакция {d.libraryRevision}</small>
+              </div>
+            </button>
+          ))}
+        {state.sharedSources?.some((d) => !d.available) && (
+          <p className="notice issue">
+            Поиск и выдача заблокированы из-за недоступных связей. Откройте общую библиотеку, чтобы проверить
+            или отключить их.
+          </p>
+        )}
         <small>
           Голос распознаётся на этом же сервере. Аудиозаписи не сохраняются. Для проверки используйте
           обезличенные документы.

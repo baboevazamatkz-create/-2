@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from mcp.server.fastmcp import Context, FastMCP
 
 from . import knowledge
+from .documents import MANUAL_REFERENCE
 from .projects import now, uid
 from .storage import database, project
 
@@ -100,6 +101,8 @@ def masked_fragments(p, query):
             if k in knowledge.PRIVATE_FIELDS
             else knowledge.mask(item["text"])
         )
+        if item["ref"].endswith(MANUAL_REFERENCE):
+            text = "Ручное уточнение (не цитата из оригинала): " + text
         fragments.append({**item, "text": text})
     return fragments
 
@@ -171,6 +174,10 @@ def search_project(query: str, ctx: Context) -> list[dict]:
             "SELECT owner FROM projects WHERE id=?", (agent["project"],)
         ).fetchone()[0]
         p = project(con, owner, agent["project"])
+        from .shared_library import has_grants
+
+        if has_grants(con, owner, p["id"]):
+            raise ValueError("Поиск MCP с общими источниками пока отключён")
     return [
         {"text": i["text"], "source": knowledge.mask(i["ref"]), "version": i["version"]}
         for i in masked_fragments(p, check_text(query, 300))

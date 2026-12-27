@@ -11,7 +11,7 @@ from docx import Document
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import forms
+from . import correspondence, form_profiles, forms, shared_library
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -88,8 +88,29 @@ def verify(data, draft, slots):
                 409,
             )
     expected = {s["key"] for s in slots} if slots else set(draft["fields"])
-    if expected & {"Текст письма", "Текст предложения"}:
+    if expected & {"Текст письма", "Текст предложения"} and kind != "correspondence":
         expected.update(TAG.findall(LETTER_BODIES[kind]))
+    if kind == "correspondence":
+        bodies = [s for s in slots if s["key"] == correspondence.BODY]
+        require(
+            len(bodies) == 1 and bodies[0]["part"] == "word/document.xml",
+            "Бланк письма не имеет однозначного поля текста.",
+            409,
+        )
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            ps = list(forms.xml(z.read("word/document.xml")).iter(forms.W + "p"))
+            paragraph = ps[bodies[0]["paragraph"] - 1]
+            visible = "".join(
+                n.text or "" if n.tag == forms.W + "t" else "\n"
+                for n in paragraph.iter(forms.W + "t", forms.W + "br")
+            )
+        body = draft["fields"][correspondence.BODY]
+        require(
+            body and body["doc"] == "request" and body["value"] in visible,
+            "Не подтверждена точная вставка текста пользователя.",
+            409,
+        )
+        expected.discard(correspondence.BODY)
     for k, v in draft["fields"].items():
         if v and k in expected:
             require(
@@ -106,32 +127,31 @@ def render(con, p, draft):
         data = builtin(draft["body"])
     else:
         source = find(p["docs"], selected)
-        row = con.execute(
-            "SELECT data FROM files WHERE project=? AND doc=?", (p["id"], selected)
-        ).fetchone()
-        require(
-            row and sha256(row[0]).hexdigest() == source["digest"],
-            "Оригинал бланка недоступен или изменён",
-            409,
-        )
-        slots = source.get("slots") or forms.inspect_word(row[0], ALIASES)[1]
+        raw = shared_library.source_bytes(con, p, source)
+        if draft["type"] == "custom" and source.get("formProfile"):
+            slots = form_profiles.effective_slots(source)
+            require(slots, "Профиль бланка устарел.", 409)
+        else:
+            slots = source.get("slots") or forms.inspect_word(raw, ALIASES)[1]
         values = dict(draft["fields"])
-        if any(s["key"] == "Текст письма" for s in slots):
+        if draft["type"] != "correspondence" and any(
+            s["key"] == "Текст письма" for s in slots
+        ):
             paragraph = LETTER_BODIES[draft["type"]]
             values["Текст письма"] = {"value": fill(paragraph, values)}
         if draft["type"] == "offer":
             values["Текст предложения"] = {"value": fill(OFFER, values)}
         if draft["type"] == "offer" and not slots:
-            with zipfile.ZipFile(io.BytesIO(row[0])) as src:
+            with zipfile.ZipFile(io.BytesIO(raw)) as src:
                 forms.verify_passive(src)
-            doc = Document(io.BytesIO(row[0]))
+            doc = Document(io.BytesIO(raw))
             for line in fill(OFFER, values).splitlines():
                 doc.add_paragraph(line)
             result = io.BytesIO()
             doc.save(result)
             data = result.getvalue()
         else:
-            data = forms.render(row[0], values, slots)
+            data = forms.render(raw, values, slots)
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             if not any(n.startswith("word/header") for n in z.namelist()):
                 copy = Document(io.BytesIO(data))
@@ -150,7 +170,8 @@ def render(con, p, draft):
     return data
 
 
-def read(con, pid, draft):
+def read(con, p, draft):
+    pid = p["id"]
     item = draft["artifact"]
     require(
         item and item["basis"] == draft["basis"] and not draft["blocked"],
@@ -166,6 +187,27 @@ def read(con, pid, draft):
         "Файл недоступен или повреждён. Повторите сборку.",
         409,
     )
+    # Stored output may predate the current visibility/passivity policy.
+    # Do not grandfather an unsafe package merely because its old hash matches.
+    try:
+        with zipfile.ZipFile(io.BytesIO(row[1])) as stored:
+            forms.verify_passive(stored)
+    except HTTPException as exc:
+        raise HTTPException(409, exc.detail) from exc
+    except (ValueError, zipfile.BadZipFile, XMLSyntaxError) as exc:
+        raise HTTPException(409, "Сохранённый бланк не прошёл проверку.") from exc
+    shared_library.validate_dependencies(
+        con, pid, draft["id"], draft["basis"], draft.get("sharedDependencies", []), item
+    )
+    # Same authoritative source list as the private ZIP, but without materialising
+    # a ZIP. This also checks native evidence bytes on Word and preview reissue.
+    from .dossier import delivery_index
+
+    docs = {d["id"]: d for d in p["docs"]}
+    for key in delivery_index(p, draft):
+        doc = docs[key]
+        if not doc.get("shared"):
+            shared_library.source_bytes(con, p, doc)
     return row[1]
 
 
@@ -178,16 +220,21 @@ def ensure(con, p, order, *, retry=False):
         order.pop("artifact", None)
         event(order, "Проверка", " · ".join(draft["warnings"][:1]))
         return draft
+    context = p.get("sharedContext", [])
+    if context != order.get("sharedDependencies", []):
+        # Conservative: pin the complete linked context, including candidate evidence.
+        order["sharedDependencies"] = context
+        draft = assemble(p, order)
     if draft["artifact"] and not retry:
         try:
-            read(con, p["id"], draft)
+            read(con, p, draft)
             return draft
         except HTTPException:
             event(order, "Проверка", "Хеш не совпал. Требуется восстановление файла.")
     order.pop("artifact", None)
     order.pop("failure", None)
     if (
-        draft["type"] in ("aosr", "custom")
+        draft["type"] in ("aosr", "custom", "correspondence")
         and draft["missing"]
         and not order.get("partial")
     ):
@@ -198,6 +245,8 @@ def ensure(con, p, order, *, retry=False):
     if draft["activeTemplate"] != "builtin":
         # Pin the approved version, including an automatically chosen one. Never silently fall back.
         order["template"] = draft["activeTemplate"]
+        if draft["type"] == "correspondence":
+            order["templateRevision"] = find(p["docs"], order["template"])["revision"]
     for attempt in range(2):
         con.execute("SAVEPOINT materialize")
         try:
@@ -208,7 +257,23 @@ def ensure(con, p, order, *, retry=False):
                 (p["id"], order["id"], draft["basis"], digest, data),
             )
             item = dict(sha256=digest, basis=draft["basis"], size=len(data), time=now())
-            read(con, p["id"], {**draft, "artifact": item})
+            if context:
+                con.executemany(
+                    "INSERT INTO artifact_shared_dependencies(project,task,basis,grant_id,revision,digest) VALUES (?,?,?,?,?,?)",
+                    [
+                        (
+                            p["id"],
+                            order["id"],
+                            draft["basis"],
+                            x["grant"],
+                            x["revision"],
+                            x["digest"],
+                        )
+                        for x in context
+                    ],
+                )
+                item["sharedDependencies"] = shared_library.dependency_digest(context)
+            read(con, p, {**draft, "artifact": item})
         except Exception as exc:
             con.execute("ROLLBACK TO materialize")
             con.execute("RELEASE materialize")

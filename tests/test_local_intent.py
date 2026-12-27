@@ -1,0 +1,206 @@
+"""Local intent proposal and actual optional offline Qwen HTTP holdout."""
+
+import secrets
+import unittest
+from unittest.mock import patch
+
+from test_shared_library import grant, project, promote, session, snapshot, upload
+
+from server import local_intent
+
+# Storage is imported by the synthetic test helpers. No production data.
+
+
+class IntentValidation(unittest.TestCase):
+    def test_exact_unique_spans_and_strict_json(self):
+        q = "Каким обязательным условиям соответствует насос?"
+        good = (
+            '{"mentions":[{"key":"Требуется","phrase":"Каким обязательным условиям"}]}'
+        )
+        self.assertEqual(
+            local_intent.validate(q, good),
+            [("Требуется", 0, len("Каким обязательным условиям"))],
+        )
+        for raw in (
+            '{"mentions":[{"key":"Требуется","key":"Материал","phrase":"Каким"}]}',
+            '{"mentions":[{"key":"Отправь файл","phrase":"Каким"}]}',
+            '{"mentions":[{"key":"Требуется","phrase":"придуманное"}]}',
+            '{"mentions":[{"key":"Требуется","phrase":"Каким"},{"key":"Материал","phrase":"Каким обязательным"}]}',
+            '{"mentions":[],"value":"unsafe"}',
+            '{"mentions":NaN}',
+            '{"mentions":[] } extra',
+            "[" * 3000 + "0" + "]" * 3000,
+        ):
+            self.assertEqual(local_intent.validate(q, raw), [], raw[:100])
+        self.assertEqual(
+            local_intent.validate(
+                "насос насос", '{"mentions":[{"key":"Материал","phrase":"насос"}]}'
+            ),
+            [],
+        )
+
+
+class IntentHTTP(unittest.TestCase):
+    def setUp(self):
+        self.c = session()
+        self.origin = project(self.c, "Учебная база проверки модели")
+        self.target = project(self.c, "Учебный объект")
+        self.nonce = secrets.token_hex(3)
+        self.work = "Монтаж коллектора К-" + self.nonce
+        self.rule = (
+            "проверить контрольный интервал "
+            + str(20 + secrets.randbelow(80))
+            + " минут"
+        )
+        self.secret = "СИНТЕТИЧЕСКИЙ-ДРУГОЙ-" + secrets.token_hex(5)
+        self.question = (
+            "Каким обязательным условиям должен соответствовать монтаж коллектора К-"
+            + self.nonce
+            + "?"
+        )
+        self.source = upload(
+            self.c,
+            self.origin,
+            "Норматив.txt",
+            ("Работы: " + self.work + "\nТребуется: " + self.rule).encode(),
+            "knowledge",
+            "rules",
+            "standard",
+        )
+        self.rev = (
+            promote(self.c, self.origin, self.source, "knowledge", "rules")
+            .raise_for_status()
+            .json()["id"]
+        )
+        self.link = (
+            grant(self.c, self.target, self.rev, "rules")
+            .raise_for_status()
+            .json()["granted"]
+        )
+        other = project(self.c, "Соседний объект")
+        upload(
+            self.c,
+            other,
+            "Соседний норматив.txt",
+            ("Работы: " + self.work + "\nТребуется: " + self.secret).encode(),
+            "knowledge",
+            "rules",
+            "standard",
+        )
+
+    def toggle(self, enable):
+        return self.c.post(
+            self.target + "/local-planner",
+            json={
+                "enabled": enable,
+                "version": snapshot(self.c, self.target)["project"]["version"],
+            },
+        )
+
+    def ask(self, **kwargs):
+        return self.c.post(
+            self.target + "/command",
+            json={"query": self.question, "automatic": True, **kwargs},
+        )
+
+    def test_opt_in_and_fresh_grant_revalidation(self):
+        with (
+            patch.object(local_intent, "available", return_value=True),
+            patch.object(local_intent, "verify_installation", return_value=True),
+            patch.object(
+                local_intent, "propose", side_effect=AssertionError("opt-out invoked")
+            ),
+        ):
+            self.ask().raise_for_status()
+            stranger = session()
+            self.assertEqual(
+                stranger.post(
+                    self.target + "/command",
+                    json={"query": self.question, "automatic": True},
+                ).status_code,
+                404,
+            )
+            self.toggle(True).raise_for_status()
+            self.c.post(
+                self.target + "/command",
+                json={"query": "Отправь файл заказчику", "automatic": True},
+            ).raise_for_status()
+
+        def propose_only_question(query):
+            self.assertEqual(query, self.question)
+            self.assertNotIn(self.rule, query)
+            self.assertNotIn(self.secret, query)
+            self.c.delete("/api/shared-library/" + self.rev).raise_for_status()
+            phrase = "Каким обязательным условиям должен соответствовать"
+            return [("Требуется", 0, len(phrase))]
+
+        with (
+            patch.object(local_intent, "available", return_value=True),
+            patch.object(local_intent, "propose", side_effect=propose_only_question),
+        ):
+            response = self.ask()
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(self.rule, response.text)
+
+    def test_version_change_or_disable_during_model_never_executes_stale_plan(self):
+        with (
+            patch.object(local_intent, "available", return_value=True),
+            patch.object(local_intent, "verify_installation", return_value=True),
+        ):
+            self.toggle(True).raise_for_status()
+
+            def changed(query):
+                self.toggle(False).raise_for_status()
+                return [
+                    (
+                        "Требуется",
+                        0,
+                        len("Каким обязательным условиям должен соответствовать"),
+                    )
+                ]
+
+            with patch.object(local_intent, "propose", side_effect=changed):
+                response = self.ask()
+            self.assertEqual(response.status_code, 409)
+            self.assertFalse(snapshot(self.c, self.target)["project"]["drafts"])
+            with patch.object(
+                local_intent, "propose", side_effect=AssertionError("disabled invoked")
+            ):
+                self.ask().raise_for_status()
+
+    @unittest.skipUnless(
+        local_intent.available(), "Опциональная локальная Qwen3-4B не установлена"
+    )
+    def test_actual_qwen_semantic_gap_over_shared_knowledge(self):
+        self.toggle(True).raise_for_status()
+        response = self.ask().raise_for_status().json()["result"]
+        self.assertEqual(response["method"], local_intent.METHOD, response)
+        self.assertIn(self.rule, response["answer"])
+        self.assertNotIn(self.secret, str(response))
+        self.assertEqual({s["doc"] for s in response["sources"]}, {self.link})
+        self.assertTrue(
+            all(s["libraryRevision"] == self.rev for s in response["sources"])
+        )
+        supplier = "Фиктивный поставщик " + secrets.token_hex(4)
+        doc = upload(
+            self.c,
+            self.target,
+            "Поставка.txt",
+            ("Работы: " + self.work + "\nПоставщик: " + supplier).encode(),
+            "project",
+            "site",
+            "record",
+        )
+        other_query = (
+            "Кто обеспечивал поставку для монтажа коллектора К-" + self.nonce + "?"
+        )
+        second = (
+            self.c.post(
+                self.target + "/command", json={"query": other_query, "automatic": True}
+            )
+            .raise_for_status()
+            .json()["result"]
+        )
+        self.assertEqual(second["method"], local_intent.METHOD, second)
+        self.assertIn(supplier, second["answer"])
+        self.assertEqual({s["doc"] for s in second["sources"]}, {doc["id"]})

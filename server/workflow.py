@@ -9,8 +9,18 @@ from typing import Literal
 
 from pydantic import Field
 
-from . import artifacts, decisions, knowledge, matching, quantities, rag
-from .evidence import Evidence, norm, referenced_scope, unique
+from . import (
+    artifacts,
+    correspondence,
+    decisions,
+    form_intent,
+    knowledge,
+    matching,
+    quantities,
+    rag,
+    semantic_lookup,
+)
+from .evidence import Evidence, current_document, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order
 from .projects import Key, Model, now, require
 
@@ -21,6 +31,7 @@ class Command(Model):
     task: Key | None = None
     version: int | None = None
     proposal: str | None = Field(default=None, max_length=32)
+    formChoice: form_intent.Choice | None = None
 
 
 class Result(Model):
@@ -31,6 +42,7 @@ class Result(Model):
     sources: list[dict] = Field(default_factory=list)
     focus: dict[str, str] | None = None
     method: str = "локально"
+    formSuggestion: form_intent.Suggestion | None = None
 
 
 @dataclass(frozen=True)
@@ -141,11 +153,34 @@ def classify(query):
         "сними с паузы",
     }:
         return "resume"
+    # A bounded first-person request is a local artifact download, not an
+    # instruction to send a document to a third party. Anything with extra
+    # recipient/channel/action words still goes through the restrictions below.
+    if re.fullmatch(
+        r"(?:пожалуйста[, ]+)?(?:отправь|отправьте) мне (?:готовый )?(?:файл|черновик|документ)(?:[, ]+пожалуйста)?",
+        text,
+    ):
+        return "download"
     if re.search(
         r"\b(удали\w*|разошли|подпиши\w*|утверд\w*|оплати\w*|отправ\w*|опубликуй\w*)\b",
         text,
     ):
         return "restricted"
+    # Explicit drafting precedes questions about missing documents/costs.
+    # "Письмо заказчику о ..." is a document task, not a checklist.
+    explicit_letter = re.search(
+        r"^(?:пожалуйста[, ]+)?(?:подготов|состав|оформ|сдела|созда|напиш|сформир)\w*\b",
+        text,
+    ) and re.search(
+        r"\b(?:письм\w*|уведомлени\w*|запрос\w*)\b(?:\s+\w+){0,3}\s+(?:о|об|по|на|для|с)\s+\S+",
+        text,
+    )
+    if explicit_letter:
+        if re.search("перенос|продлен|продли|сдви|изменен.*срок", text):
+            return "delay"
+        if "приостанов" in text:
+            return "letter"
+        return "correspondence"
     if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
         return "advance"
     if re.search("готовы ли.*к сдаче|полнот.*документ", text):
@@ -165,7 +200,9 @@ def classify(query):
     ) and not re.search("аванс|предоплат|аоср|письм", text):
         return "cost"
     if re.search(
-        "не хват|не доста|недоста|комплектн|чего нет|готовност.*документ", text
+        r"не хват|не доста|\bнедоста(?:ет|ют|ющ\w*|вать|вал\w*)\b|"
+        r"недостаточно\s+(?:документ|основан)|комплектн|чего нет|готовност.*документ",
+        text,
     ):
         return "checklist"
     if re.search(r"\b(?:комплект|архив|пакет|zip)\b", text) and re.search(
@@ -212,6 +249,12 @@ def classify(query):
             return "delay"
         if "приостанов" in text:
             return "letter"
+        if re.search(
+            r"\b(?:подготов|состав|оформ|сдела|созда|напиш|сформир)\w*\b", text
+        ) and re.search(
+            r"\b(?:письм\w*|уведомлени\w*|запрос\w*)\s+(?:о|об|по|на|для|с)\s+\S+", text
+        ):
+            return "correspondence"
         return "purpose"
     if re.search(
         r"что есть|что имеется|неполны|остальное.*допиш|с пропусками|без дат|как есть|пустым",
@@ -437,7 +480,46 @@ def question(graph, intent, active):
     )
 
 
-def execute(con, p, cmd, intent, method):
+def search_graph(p, q, task=None):
+    active = next(
+        (d for d in p["drafts"] if d["id"] == (task or p.get("activeTask"))), None
+    )
+    scope = referenced_scope(p["blocks"], q)
+    linked = active if active and scope.matches(active) else None
+    return Evidence(
+        p,
+        q,
+        linked.get("block", "") if linked else "",
+        linked.get("organization", "") if linked else "",
+    )
+
+
+def search_result(con, graph, principal, model_proposal=()):
+    planned = semantic_lookup.try_answer(
+        graph, principal=principal, model_proposal=model_proposal
+    )
+    if planned is not None:
+        return Result(
+            kind=planned.get("kind", "answer"),
+            intent="search",
+            answer=planned["answer"],
+            sources=planned["sources"],
+            method=planned["method"],
+        )
+    quantity = quantities.requested_volume(graph)
+    answer, sources = quantity if quantity is not None else rag.answer(con, graph)
+    return Result(
+        kind="answer",
+        intent="search",
+        answer=answer,
+        sources=sources,
+        method="Локально · три базы",
+    )
+
+
+def execute(
+    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form=""
+):
     tic = monotonic()
     q = cmd.query.strip()
     require(q, "Введите поручение")
@@ -452,7 +534,9 @@ def execute(con, p, cmd, intent, method):
     require(not cmd.task or active, "Неизвестное поручение", 404)
     if cmd.task:
         p["activeTask"] = cmd.task
-    if intent != "restricted" and matching.creation(q):
+    if confirmed_form:
+        intent, method = "custom", "Явно подтверждённая форма и карта полей"
+    elif intent not in ("restricted", "correspondence") and matching.creation(q):
         if any(
             d["kind"] == "custom_form" and matching.title_score(d, q)
             for d in Evidence(p, q).docs
@@ -464,9 +548,25 @@ def execute(con, p, cmd, intent, method):
                 intent="search",
                 answer="Уточните название и подтвердите бланк. Прошлое поручение не изменено.",
             )
+    if intent == "correspondence":
+        graph = Evidence(p, q)
+        if not any(
+            correspondence.eligible(graph, d) and current_document(p["id"], d)
+            for d in graph.docs
+        ):
+            return Result(
+                kind="clarify",
+                intent="purpose",
+                answer="Нет подходящего подтверждённого бланка письма собственной организации с полем текста письма.",
+            )
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:
-        if not active or active["type"] != intent or norm(active["query"]) != norm(q):
+        if (
+            not active
+            or active["type"] != intent
+            or norm(active["query"]) != norm(q)
+            or (confirmed_form and active.get("template") != confirmed_form)
+        ):
             partial = bool(
                 re.search(
                     "по имеющимся|из того|с пропусками|неполны|остальное.*допиш",
@@ -480,12 +580,16 @@ def execute(con, p, cmd, intent, method):
                     "только полн|без пропуск|неполный не|сначала покажи", norm(q)
                 )
             )
-            active = save_order(p, Order(type=intent, query=q, partial=partial))
+            active = save_order(
+                p, Order(type=intent, query=q, partial=partial, template=confirmed_form)
+            )
             artifacts.event(
                 active,
                 "План",
                 (
-                    "Карта полей"
+                    "Бланк организации и текст пользователя"
+                    if intent == "correspondence"
+                    else "Карта полей"
                     if intent == "custom"
                     else "Договоры"
                     if intent == "offer"
@@ -544,20 +648,22 @@ def execute(con, p, cmd, intent, method):
             linked.get("organization", "") if linked else "",
         )
         if intent in ("cost", "search"):
+            result_method = "Локально · три базы"
+            result_kind = "answer"
             if intent == "cost":
                 hits = rag.retrieve(
                     con, p, q, [d for d in graph.docs if d["scope"] == "project"]
                 )
                 answer, sources = quantities.cost(graph, hits)
+                result = Result(
+                    kind=result_kind,
+                    intent=intent,
+                    answer=answer,
+                    sources=sources,
+                    method=result_method,
+                )
             else:
-                answer, sources = rag.answer(con, graph)
-            result = Result(
-                kind="answer",
-                intent=intent,
-                answer=answer,
-                sources=sources,
-                method="Локально · три базы",
-            )
+                result = search_result(con, graph, principal, model_proposal)
         else:
             result = question(graph, intent, linked)
             result.method = method
@@ -576,7 +682,7 @@ def execute(con, p, cmd, intent, method):
             intent=intent,
             answer="Подписание, утверждение и внешняя отправка недоступны. Можно подготовить черновик."
             if intent == "restricted"
-            else "Уточните тему письма. Доступны перенос сроков и приостановление работ.",
+            else "Для этого вида письма нет однозначно выбранной поддерживаемой формы. Укажите название подтверждённого бланка и необходимый результат.",
         )
     if result.kind in ("draft", "download", "package"):
         assert active is not None
@@ -596,7 +702,7 @@ def execute(con, p, cmd, intent, method):
             "partial"
             if view["stage"] == "review"
             and view["missing"]
-            and active["type"] in ("aosr", "custom")
+            and active["type"] in ("aosr", "custom", "correspondence")
             else ""
         )
         if intent == "edit" and not active.get("paused"):

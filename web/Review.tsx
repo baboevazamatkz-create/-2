@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-react'
 import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
-import { request, useApp, type Detail, type Fact, type Order } from './model'
+import { request, useApp, type Detail, type Fact, type Order, sharedOutputBlocked } from './model'
 
 function Scan({ doc, active }: { doc: Detail; active: string }) {
   const { base } = useApp()
@@ -41,8 +41,10 @@ function Scan({ doc, active }: { doc: Detail; active: string }) {
     </button>
   )
 }
-export function Review({ id, focus, field }: { id: string; focus?: string; field?: string }) {
-  const { base, p, save, file, state, close, tell, busy } = useApp()
+export function Review({ id, focus: citation, field }: { id: string; focus?: string; field?: string }) {
+  // Citation labels describe provenance; the document viewer uses the unmodified row location.
+  const focus = citation?.replace(/ · ручное уточнение \(не цитата\)$/, '')
+  const { base, p, save, file, state, close, tell, busy, open } = useApp()
   const [doc, setDoc] = useState<Detail>()
   const [settings, change] = useState<{
     kind: string
@@ -70,9 +72,14 @@ export function Review({ id, focus, field }: { id: string; focus?: string; field
         'Застройщик',
       ].includes(f.key),
   )
+  const nativeRevision = p.docs.find((d) => d.id === id)?.revision
   useEffect(() => {
+    let current = true
+    setError('')
+    setDoc(undefined)
     request(base + '/docs/' + id)
       .then((d: Detail) => {
+        if (!current) return
         setDoc(d)
         change({
           kind: d.kind,
@@ -83,8 +90,13 @@ export function Review({ id, focus, field }: { id: string; focus?: string; field
         set(d.facts)
         setLinks(d.blocks)
       })
-      .catch((e: Error) => setError(e.message))
-  }, [id])
+      .catch((e: Error) => {
+        if (current) setError(e.message)
+      })
+    return () => {
+      current = false
+    }
+  }, [id, base, nativeRevision])
   useEffect(() => {
     if (active) document.querySelector('.original .marked')?.scrollIntoView({ block: 'center' })
   }, [active, doc])
@@ -97,6 +109,21 @@ export function Review({ id, focus, field }: { id: string; focus?: string; field
         <div className="pad">{error || 'Загрузка…'}</div>
       </Modal>
     )
+  const profileEligible =
+    doc.status === 'confirmed' &&
+    doc.kind === 'custom_form' &&
+    /\.docx$/i.test(doc.name) &&
+    Boolean(doc.slots?.length)
+  const profileCurrent = Boolean(
+    doc.formProfile && doc.formProfile.revision === doc.revision && doc.formProfile.digest === doc.digest,
+  )
+  const dirty =
+    settings.kind !== doc.kind ||
+    settings.scope !== doc.scope ||
+    settings.replaces !== doc.replaces ||
+    (doc.slots || []).some((slot) => (settings.mapping[slot.id] || '') !== slot.key) ||
+    JSON.stringify(facts) !== JSON.stringify(doc.facts) ||
+    [...links].sort().join('|') !== [...doc.blocks].sort().join('|')
   const refs = new Set([id, settings.replaces].filter(Boolean))
   const impact = p.drafts
     .map((d) => ({
@@ -139,7 +166,9 @@ export function Review({ id, focus, field }: { id: string; focus?: string; field
         added
           ? 'Данные подтверждены. Добавлено блоков: ' + added
           : status === 'confirmed'
-            ? 'Данные подтверждены. Черновики обновлены'
+            ? sharedOutputBlocked(result)
+              ? 'Данные подтверждены. Выдача черновиков заблокирована.'
+              : 'Данные подтверждены. Проверьте состояние черновиков.'
             : 'Документ исключён из заполнения',
       )
     }
@@ -154,7 +183,26 @@ export function Review({ id, focus, field }: { id: string; focus?: string; field
           <Download />
           Оригинал
         </button>
+        {profileEligible && (
+          <button
+            className="btn"
+            disabled={busy || dirty}
+            title={dirty ? 'Сначала сохраните карту и данные формы' : 'Подтвердить назначение полей бланка'}
+            onClick={() => open({ type: 'form-profile', id })}
+          >
+            {profileCurrent
+              ? 'Профиль подтверждён · открыть'
+              : doc.formProfile
+                ? 'Профиль устарел · обновить'
+                : 'Настроить профиль формы'}
+          </button>
+        )}
       </div>
+      {profileEligible && dirty && (
+        <div className="notice">
+          Сначала подтвердите изменения карты и данных. Профиль использует только сохранённую редакцию.
+        </div>
+      )}
       <div className="split">
         <div className="original">
           <h3>Текст источника</h3>
@@ -361,10 +409,35 @@ export function Review({ id, focus, field }: { id: string; focus?: string; field
 }
 
 export function DraftView({ id }: { id: string }) {
-  const { p, save, open, file, close, busy, command } = useApp()
+  const { p, save, open, file, close, busy, command, state } = useApp()
   const d = p.drafts.find((item) => item.id === id)
   const [remove, setRemove] = useState(false)
+  const [correspondenceText, setCorrespondenceText] = useState(d?.correspondenceText || '')
+  const [wording, setWording] = useState<{text:string;method:string;topic:string}>()
+  const [wordingError, setWordingError] = useState('')
+  const [suggesting, setSuggesting] = useState(false)
+  const wordingEpoch = useRef(0)
+  const formRevision = d?.templates.find(t=>t.id===d.activeTemplate)?.revision
+  useEffect(() => {
+    wordingEpoch.current++;setWording(undefined);setWordingError('');setSuggesting(false)
+    return () => { wordingEpoch.current++ }
+  },[id,p.id,p.version,d?.activeTemplate,formRevision,state.localPlannerEnabled])
+
+  useEffect(() => { setCorrespondenceText(d?.correspondenceText || '') }, [id, d?.correspondenceText])
   if (!d) return null
+  if (sharedOutputBlocked(state))
+    return (
+      <Modal title={d.title}>
+        <div className="pad stack">
+          <p role="alert" className="notice issue">
+            Создание, просмотр и выдача черновика заблокированы до проверки общих источников.
+          </p>
+          <button className="btn" onClick={() => open({ type: 'shared-library' })}>
+            Общая библиотека
+          </button>
+        </div>
+      </Modal>
+    )
   const { type, query, template, record, block, selections, organization, partial, authority } = d
   const update = (patch: Partial<Order>) =>
     save('/orders?key=' + id + '&version=' + p.version, {
@@ -377,6 +450,7 @@ export function DraftView({ id }: { id: string }) {
       organization,
       partial,
       authority,
+      ...(type === 'correspondence' ? { correspondenceText: d.correspondenceText || '', templateRevision: d.templateRevision || '' } : {}),
       ...patch,
     })
   const preference = (target: 'template' | 'authority', enabled: boolean) =>
@@ -385,6 +459,25 @@ export function DraftView({ id }: { id: string }) {
   const sites = p.blocks.filter((b) => ['object', 'part', 'section'].includes(b.type))
   const entries = Object.entries(d.fields)
   const missing = entries.filter(([, v]) => !v).length
+  const dirtyBody = type === 'correspondence' && correspondenceText !== (d.correspondenceText || '')
+  const canSuggest = type === 'correspondence' && state.localPlannerAvailable && state.localPlannerEnabled
+    && formRevision && d.activeTemplate && (!d.templateRevision || d.templateRevision===formRevision)
+    && d.stage!=='paused' && !dirtyBody && !busy && !suggesting
+  async function suggestWording(){
+    if(!d || !canSuggest || !formRevision)return
+    const now=++wordingEpoch.current
+    setSuggesting(true);setWording(undefined);setWordingError('')
+    try{
+      const result=await request('/p/'+encodeURIComponent(p.id)+'/orders/'+encodeURIComponent(id)+'/correspondence-suggestion','POST',{
+        version:p.version,template:d.activeTemplate,revision:formRevision,
+      })
+      if(now!==wordingEpoch.current)return
+      if(result.version!==p.version||result.template!==d.activeTemplate||result.revision!==formRevision)throw new Error('Редакция изменилась. Запросите формулировку заново.')
+      if(result.suggestion)setWording(result.suggestion)
+      else setWordingError('Нет однозначной безопасной формулировки. Введите текст самостоятельно.')
+    }catch(err){if(now===wordingEpoch.current)setWordingError((err as Error).message)}
+    finally{if(now===wordingEpoch.current)setSuggesting(false)}
+  }
   return (
     <Modal title={d.title} wide>
       <div className="strip">
@@ -405,12 +498,31 @@ export function DraftView({ id }: { id: string }) {
           {d.body.split(/(⟦[^⟧]+⟧)/g).map((text, i) => (i % 2 ? <mark key={i}>{text}</mark> : text))}
         </div>
         <div className="review-fields stack">
-          <DraftStatus draft={d} />
+          <DraftStatus draft={d} unsaved={dirtyBody} />
           {d.stage === 'paused' && (
             <p className="notice">
               Сборка и скачивание приостановлены. После возобновления основания будут сверены заново.
             </p>
           )}
+          {type === 'correspondence' && <div className="stack map-panel">
+            <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить формулировку локальной моделью'}</button>
+            {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
+            {wordingError && <p role="alert" className="notice issue">{wordingError}</p>}
+            {wording && <div className="stack registry-form">
+              <b>Предложение · не сохранено и не проверено как факт</b>
+              <small>{wording.method} · только тема вашего поручения, без фактов из документов</small>
+              <p style={{whiteSpace:'pre-wrap'}}>{wording.text}</p>
+              <button className="btn" disabled={busy||suggesting||dirtyBody} onClick={()=>{setCorrespondenceText(wording.text);setWording(undefined)}}>Перенести предложенный текст в редактор</button>
+              <button className="btn" onClick={()=>setWording(undefined)}>Отклонить предложение</button>
+            </div>}
+            <label>Текст письма (ввод пользователя, не подтверждённые факты)
+              <textarea rows={8} maxLength={6000} disabled={busy || suggesting || d.stage === 'paused'} value={correspondenceText} onChange={e=>setCorrespondenceText(e.target.value)}/>
+            </label>
+            <small>Текст будет вставлен в подтверждённый бланк с отметкой черновика. Проверьте все утверждения самостоятельно; подпись и отправка не выполняются.</small>
+            {dirtyBody && <p role="status" className="notice">Есть несохранённый текст. Для сборки и скачивания сначала вставьте и проверьте его.</p>}
+            <button className="btn primary" disabled={busy || d.stage === 'paused' || !correspondenceText.trim() || correspondenceText === d.correspondenceText} onClick={()=>update({correspondenceText, template: d.activeTemplate || template, templateRevision: d.templateRevision || d.templates.find(t=>t.id===d.activeTemplate)?.revision})}>Вставить и проверить текст письма</button>
+            {!!d.correspondenceText && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>{setCorrespondenceText('');void update({correspondenceText:''})}}>Очистить сохранённый текст</button>}
+          </div>}
           <h3>Источники данных</h3>
           {missing > 0 && (
             <div className="notice">
@@ -471,9 +583,9 @@ export function DraftView({ id }: { id: string }) {
           )}
           <label>
             Форма
-            <select value={d.activeTemplate} onChange={(e) => update({ template: e.target.value })}>
+            <select value={d.activeTemplate} onChange={(e) => update({ template: e.target.value, ...(type === "correspondence" ? { templateRevision: d.templates.find(t=>t.id===e.target.value)?.revision || "" } : {}) })}>
               <option value="">Выберите бланк</option>
-              {d.type !== 'custom' && <option value="builtin">Встроенный образец</option>}
+              {d.type !== 'custom' && d.type !== 'correspondence' && <option value="builtin">Встроенный образец</option>}
               {d.templates.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
@@ -481,6 +593,9 @@ export function DraftView({ id }: { id: string }) {
               ))}
             </select>
           </label>
+          {type === 'correspondence' && d.activeTemplate && d.templates.some(t=>t.id===d.activeTemplate && t.revision!==d.templateRevision) && d.templateRevision && (
+            <button className="btn" disabled={busy} onClick={()=>update({template:d.activeTemplate, templateRevision:d.templates.find(t=>t.id===d.activeTemplate)?.revision})}>Явно выбрать текущую редакцию бланка</button>
+          )}
           {d.activeTemplate && d.activeTemplate !== 'builtin' && (
             <button className="source" onClick={() => open({ type: 'document', id: d.activeTemplate })}>
               Открыть бланк
@@ -517,7 +632,7 @@ export function DraftView({ id }: { id: string }) {
               </select>
             </label>
           )}
-          {d.type !== 'custom' &&
+          {d.type !== 'custom' && d.type !== 'correspondence' &&
             d.activeBlock &&
             d.activeCompany &&
             (d.artifact.sha256 || Object.keys(d.preferences).length > 0) && (
@@ -570,7 +685,7 @@ export function DraftView({ id }: { id: string }) {
           {entries.map(([k, v]) => (
             <div key={k} className="fact">
               <b>{k}</b>
-              {d.values[k].length > 1 || (!v && d.values[k].length) ? (
+              {type !== 'correspondence' && (d.values[k].length > 1 || (!v && d.values[k].length)) ? (
                 <select
                   value={v?.id || ''}
                   onChange={(e) => update({ selections: { ...selections, [k]: e.target.value } })}
@@ -602,7 +717,7 @@ export function DraftView({ id }: { id: string }) {
                   {v.validTo && ' до ' + v.validTo}
                 </small>
               )}
-              {v?.doc === 'request' && <small>Из текста поручения</small>}
+              {v?.doc === 'request' && <small>{type === 'correspondence' ? 'Текст принят пользователем · не источник фактов' : 'Из текста поручения'}</small>}
               {v && v.doc !== 'request' && (
                 <button className="source" onClick={() => open({ type: 'document', id: v.doc, ref: v.ref })}>
                   {v.name} · {v.ref}
@@ -616,7 +731,7 @@ export function DraftView({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      <FollowUp id={id} />
+      {!dirtyBody && <FollowUp id={id} />}
       <div className="footer draft-footer">
         <button
           className="btn danger"
@@ -630,7 +745,7 @@ export function DraftView({ id }: { id: string }) {
         </button>
         {d.artifact.sha256 ? (
           <button
-            disabled={busy}
+            disabled={busy || dirtyBody}
             className="btn primary"
             onClick={() => file('/orders/' + id + '/word', 'Черновик · ' + d.title + '.docx')}
           >
@@ -641,18 +756,18 @@ export function DraftView({ id }: { id: string }) {
           d.stage !== 'blocked' &&
           d.stage !== 'paused' && (
             <button
-              disabled={busy}
+              disabled={busy || dirtyBody}
               className="btn primary"
               onClick={() =>
                 command(
-                  (d.type === 'aosr' || d.type === 'custom') && missing && !d.partial
+                  (d.type === 'aosr' || d.type === 'custom' || d.type === 'correspondence') && missing && !d.partial
                     ? 'Сделай из того, что есть'
                     : 'Повтори сборку',
                   id,
                 )
               }
             >
-              {(d.type === 'aosr' || d.type === 'custom') && missing && !d.partial
+              {(d.type === 'aosr' || d.type === 'custom' || d.type === 'correspondence') && missing && !d.partial
                 ? 'Создать с пропусками'
                 : d.failure
                   ? 'Повторить сборку'

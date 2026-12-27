@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import decisions, matching
+from . import correspondence, decisions, form_profiles, matching
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -93,6 +93,7 @@ TEMPLATES = {
 }
 TITLES = {
     "custom": "Документ по загруженной форме",
+    "correspondence": "Письмо по форме организации",
     "offer": "Коммерческое предложение",
     "letter": "Письмо заказчику",
     "delay": "Письмо о переносе сроков",
@@ -101,6 +102,7 @@ TITLES = {
 }
 FORM_KINDS = {
     "custom": ["custom_form"],
+    "correspondence": ["letter_form"],
     "offer": ["offer_form"],
     "letter": ["pause_form", "letter_form"],
     "delay": ["delay_form", "letter_form"],
@@ -116,7 +118,7 @@ PLAN = [
 
 
 class Order(Model):
-    type: Literal["custom", "offer", "letter", "delay", "act", "aosr"]
+    type: Literal["custom", "offer", "letter", "delay", "act", "aosr", "correspondence"]
     query: str = Field(max_length=600)
     block: str = Field(default="", max_length=64)
     organization: str = Field(default="", max_length=64)
@@ -125,6 +127,8 @@ class Order(Model):
     record: str = Field(default="", max_length=240)
     selections: dict[str, str] = Field(default_factory=dict, max_length=50)
     partial: bool = False
+    correspondenceText: str = Field(default="", max_length=6000)
+    templateRevision: str = Field(default="", max_length=64)
 
 
 def select_form(graph, order):
@@ -134,9 +138,13 @@ def select_form(graph, order):
     for d in graph.docs:
         if d["kind"] not in choices or not current_document(graph.p["id"], d):
             continue
+        if kind == "correspondence" and not correspondence.eligible(graph, d):
+            continue
         score = matching.title_score(d, order["query"]) if kind == "custom" else 0
         if kind == "custom" and not score:
-            continue
+            # Explicit selection of an approved profile is not a guessed form.
+            if not (d.get("formProfile") and order["template"] == d["id"]):
+                continue
         # Never use another participant's stationery for an outgoing letter.
         orgs = [
             b["id"]
@@ -171,6 +179,15 @@ def select_form(graph, order):
             error = "Найдено несколько подходящих форм. Выберите одну."
         else:
             selected = ranked[0][1]
+    if kind == "correspondence":
+        if supplied == "builtin" or not selected and not error:
+            error = "Нужен действующий подтверждённый бланк письма собственной организации с одним полем текста письма."
+        elif (
+            selected
+            and order.get("templateRevision")
+            and selected["revision"] != order["templateRevision"]
+        ):
+            error = "Редакция бланка письма изменилась. Явно выберите новую редакцию."
     if kind == "custom" and not selected and not error:
         error = "Нужен подтверждённый бланк с подходящим заголовком."
     if graph.blocked:
@@ -183,7 +200,15 @@ def select_form(graph, order):
     ):
         error = "Подтвердите предложенный бланк или явно выберите встроенный образец."
     if selected:
-        slots = selected.get("slots", [])
+        profiled = kind == "custom" and bool(selected.get("formProfile"))
+        profile = form_profiles.profile_for(selected) if profiled else None
+        slots = (
+            form_profiles.effective_slots(selected)
+            if profile
+            else selected.get("slots", [])
+        )
+        if profiled and not profile:
+            error = "Профиль формы устарел. Подтвердите назначение этой редакции."
         if slots:
             text = form_text(selected["layout"], slots)
         else:
@@ -193,13 +218,16 @@ def select_form(graph, order):
         if (
             not selected["name"].lower().endswith(".docx")
             or not TAG.findall(text)
-            or any(k not in KEYS for k in TAG.findall(text))
+            or any(
+                k not in (profile["fields"] if profile else KEYS)
+                for k in TAG.findall(text)
+            )
         ):
-            error = "Проверьте карту полей и формат выбранного бланка DOCX."
+            error = error or "Проверьте карту полей и формат выбранного бланка DOCX."
         if any(
             not s["key"] and not s["raw"].startswith("_") and s["raw"] for s in slots
         ):
-            error = "Сопоставьте метки в карте полей бланка."
+            error = error or "Сопоставьте метки в карте полей бланка."
     else:
         text = TEMPLATES.get(kind, "") if not error else ""
     return (
@@ -207,7 +235,13 @@ def select_form(graph, order):
         text,
         error,
         [
-            dict(id=d["id"], name=d["name"], version=d["version"], scope=d["scope"])
+            dict(
+                id=d["id"],
+                name=d["name"],
+                version=d["version"],
+                scope=d["scope"],
+                revision=d["revision"],
+            )
             for _, d in ranked
         ],
     )
@@ -224,32 +258,43 @@ def assemble(p, order):
     title = (
         matching.heading(template) if kind == "custom" and template else TITLES[kind]
     )
-    jobs = graph.jobs(kind) if kind in ("aosr", "act") else []
-    if kind == "custom" and template and matching.JOB_FIELDS.intersection(tags):
-        jobs = matching.form_jobs(graph, title)
-    ambiguous_support = (
-        kind == "act"
-        and not any(ch.isdigit() for ch in order["query"])
-        and len([r for r in graph.rows("journal") if r.one("Опора")]) > 1
-    )
-    selected = order["record"] or (
-        jobs[0].id if len(jobs) == 1 and not ambiguous_support else ""
-    )
-    job = next((j for j in jobs if j.id == selected), None)
-    links = (
-        matching.job_values(graph, job)
-        if kind == "custom"
-        else graph.job_links(job, kind)
-    )
-    if (
-        kind == "custom"
-        and template
-        and matching.JOB_FIELDS.intersection(tags)
-        and not jobs
-    ):
-        error = "Нет подходящей подтверждённой записи журнала. Уточните работу."
-    if kind == "custom" and (jobs or selected) and not job:
-        error = "Выберите действующую запись журнала."
+    profiled = kind == "custom" and bool(template and template.get("formProfile"))
+    profile_values, profile_evidence = {}, []
+    profile = form_profiles.profile_for(template) if profiled else None
+    if profiled:
+        jobs, job, profile_values, profile_evidence, profile_error = (
+            form_profiles.resolve(graph, template, order, title)
+        )
+        if profile_error:
+            error = error or profile_error
+        links = {}
+    else:
+        jobs = graph.jobs(kind) if kind in ("aosr", "act") else []
+        if kind == "custom" and template and matching.JOB_FIELDS.intersection(tags):
+            jobs = matching.form_jobs(graph, title)
+        ambiguous_support = (
+            kind == "act"
+            and not any(ch.isdigit() for ch in order["query"])
+            and len([r for r in graph.rows("journal") if r.one("Опора")]) > 1
+        )
+        selected = order["record"] or (
+            jobs[0].id if len(jobs) == 1 and not ambiguous_support else ""
+        )
+        job = next((j for j in jobs if j.id == selected), None)
+        links = (
+            matching.job_values(graph, job)
+            if kind == "custom"
+            else graph.job_links(job, kind)
+        )
+        if (
+            kind == "custom"
+            and template
+            and matching.JOB_FIELDS.intersection(tags)
+            and not jobs
+        ):
+            error = "Нет подходящей подтверждённой записи журнала. Уточните работу."
+        if kind == "custom" and (jobs or selected) and not job:
+            error = "Выберите действующую запись журнала."
     groups = [
         dict(
             id=r.id,
@@ -260,11 +305,17 @@ def assemble(p, order):
         for r in jobs
     ]
     if jobs and not job:
-        graph.conflicts.append("Уточните строку журнала работ.")
+        graph.conflicts.append(
+            "Уточните запись согласно назначению формы."
+            if profiled
+            else "Уточните строку журнала работ."
+        )
     own = graph.blocks.get(p.get("own"), {})
     permits = (
         graph.authority(kind, own.get("kind", "Генподрядчик"))
         if kind == "offer"
+        else []
+        if kind == "correspondence"
         else graph.authority(kind)
     )
     choice = order.get("authority")
@@ -275,6 +326,21 @@ def assemble(p, order):
         graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
 
     def source(key):
+        if kind == "correspondence":
+            # Do not guess the addressee, contractual amount, dates or signatory.
+            if key not in correspondence.CONTEXT:
+                return []
+            opts = graph.contractual(key)
+            if key in ("Объект", "Генподрядчик"):
+                card = graph.site if key == "Объект" else graph.company
+                if card and any(
+                    not mentioned(graph.blocks[card]["name"], o["value"]) for o in opts
+                ):
+                    graph.conflicts.append("Карточка и документ расходятся · " + key)
+                    return []
+            return opts
+        if profiled:
+            return profile_values.get(key, [])
         if kind == "custom":
             if key in matching.JOB_FIELDS:
                 return links.get(key, [])
@@ -413,13 +479,21 @@ def assemble(p, order):
         opts = sorted(opts, key=lambda x: positions.get(x["doc"], -1))
         values[k] = opts
         chosen = order["selections"].get(k)
-        fields[k] = (
-            next((o for o in opts if o["id"] == chosen), None)
-            if chosen
-            else unique(opts)
-        )
+        if profiled or kind == "correspondence":
+            # Clicking a candidate cannot suppress a competing confirmed fact.
+            fields[k] = unique(opts)
+            if chosen and (not fields[k] or chosen not in {o["id"] for o in opts}):
+                fields[k] = None
+        else:
+            fields[k] = (
+                next((o for o in opts if o["id"] == chosen), None)
+                if chosen
+                else unique(opts)
+            )
         if not fields[k] and (chosen or len(opts) > 1):
             graph.conflicts.append("Уточните значение · " + k)
+    if profiled:
+        form_profiles.enforce_volume_pair(profile, fields, values, order, graph, job)
     if template and template["kind"] == "letter_form" and "Текст письма" not in tags:
         error = "Укажите в карте бланка место для текста письма."
         # The original single-field sample is available as a trial, never as a complete letter.
@@ -430,8 +504,20 @@ def assemble(p, order):
             text = text.replace("{{Текст предложения}}", OFFER)
         else:
             error = "Проверьте назначение бланка"
+    if kind == "correspondence":
+        value = correspondence.text(order.get("correspondenceText", ""))
+        body_value = correspondence.assertion(value) if value else None
+        fields[correspondence.BODY] = body_value
+        values[correspondence.BODY] = [body_value] if body_value else []
+        if not value:
+            error = (
+                error
+                or "Введите собственный текст письма. Факты из текста не считаются подтверждёнными."
+            )
     if "Текст письма" in tags:
-        if kind in ("delay", "letter", "offer"):
+        if kind == "correspondence":
+            pass  # Exactly one non-recursive fill of user text, no fixed legacy body.
+        elif kind in ("delay", "letter", "offer"):
             text = text.replace("{{Текст письма}}", LETTER_BODIES[kind])
         else:
             error = "В акте обнаружено поле текста письма. Проверьте назначение формы."
@@ -486,6 +572,10 @@ def assemble(p, order):
                     + ". Замените его полем в исходной форме."
                 )
                 break
+    if kind == "correspondence":
+        warning.append(
+            "Текст письма предоставлен пользователем, не подтверждён источниками. Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
+        )
     if kind == "offer":
         warning.append(
             "Внеплановый характер работ, объём и цену подтвердите до отправки. Сумма основного договора не является ценой предложения."
@@ -499,11 +589,18 @@ def assemble(p, order):
     if not authorities and (kind != "custom" or "Подписант" in tags):
         warning.append("Нет однозначно подтверждённых полномочий подписанта.")
     candidates = list(dict.fromkeys(graph.conflicts))
-    if kind == "custom" and candidates and not error:
+    if kind in ("custom", "correspondence") and candidates and not error:
         error = "Устраните противоречия в источниках."
     if error:
         warning.insert(0, error)
     requirements = graph.requirements(job) if kind in ("act", "aosr") else []
+    shared_context = p.get("sharedContext", [])
+    shared_invalid = p.get("sharedIncomplete") or any(
+        dep not in shared_context for dep in order.get("sharedDependencies", [])
+    )
+    if shared_invalid:
+        error = "Общее основание недоступно или отозвано. Создайте новое поручение."
+        warning.insert(0, error)
     signature = json.dumps(
         [
             kind,
@@ -513,10 +610,12 @@ def assemble(p, order):
             template_id,
             template and template["revision"],
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
+            *([profile, profile_evidence, values] if profiled else []),
             text,
             candidates,
             requirements,
             error,
+            *([shared_context] if shared_context else []),
         ],
         ensure_ascii=False,
         sort_keys=True,
@@ -528,7 +627,7 @@ def assemble(p, order):
     blocked = bool(error or graph.blocked)
     if blocked or order.get("paused"):
         artifact = {}
-    body = fill(text, fields)
+    body = error if shared_invalid else fill(text, fields)
     if not body:
         body = error
     return {
@@ -543,13 +642,25 @@ def assemble(p, order):
         "values": values,
         "records": groups,
         "activeRecord": job.id if job else "",
-        "linkEvidence": [
-            f
-            for k in ("Работы", "Участок", "Конструкция", "Материал", "Партия", "Опора")
-            for f in job.get(k)
-        ]
-        if kind == "custom" and job
-        else [],
+        "profilePurpose": profile["purpose"] if profile else None,
+        "linkEvidence": profile_evidence
+        if profiled
+        else (
+            [
+                f
+                for k in (
+                    "Работы",
+                    "Участок",
+                    "Конструкция",
+                    "Материал",
+                    "Партия",
+                    "Опора",
+                )
+                for f in job.get(k)
+            ]
+            if kind == "custom" and job
+            else []
+        ),
         "activeTemplate": template_id,
         "activeBlock": graph.site,
         "activeCompany": graph.company,
@@ -567,7 +678,9 @@ def assemble(p, order):
         "activeAuthority": decisions.mandate(authorities[0])
         if len(authorities) == 1
         else "",
-        "preferences": decisions.context(p, kind, graph.site, graph.company),
+        "preferences": {}
+        if kind == "correspondence"
+        else decisions.context(p, kind, graph.site, graph.company),
         "templates": options,
         "warnings": warning,
         "conflicts": candidates,
@@ -615,10 +728,28 @@ def save_order(p, order, key=None):
         "Недопустимый выбор",
     )
     data = order.model_dump()
+    require(
+        order.type == "correspondence"
+        or not order.correspondenceText
+        and not order.templateRevision,
+        "Текст письма допустим только для произвольной корреспонденции.",
+    )
+    if order.type == "correspondence":
+        data["correspondenceText"] = correspondence.text(order.correspondenceText)
+        require(
+            not order.authority and not order.record and not order.selections,
+            "В произвольном письме не выбираются подпись, запись или спорное значение.",
+        )
     if key:
         saved = find(p["drafts"], key)
         require(not saved.get("paused"), "Сначала возобновите поручение", 409)
         require(saved["type"] == order.type, "Нельзя заменить вид поручения")
+        if (
+            order.type == "correspondence"
+            and saved.get("template") == order.template
+            and not order.templateRevision
+        ):
+            data["templateRevision"] = saved.get("templateRevision", "")
         if (order.block, order.organization) != (
             saved["block"],
             saved.get("organization", ""),
@@ -626,6 +757,8 @@ def save_order(p, order, key=None):
             data.update(
                 partial=False, selections={}, record="", template="", authority=""
             )
+            if order.type == "correspondence":
+                data.update(correspondenceText="", templateRevision="")
             saved.pop("awaiting", None)
             saved.setdefault("events", []).append(
                 dict(
@@ -638,7 +771,8 @@ def save_order(p, order, key=None):
     else:
         require(len(p["drafts"]) < 100, "Лимит — 100 черновиков на проект")
         saved = dict(**data, id=uid(), created=now(), events=[])
-        decisions.apply(p, saved)
+        if order.type != "correspondence":
+            decisions.apply(p, saved)
         p["drafts"].insert(0, saved)
     p["activeTask"] = saved["id"]
     return saved

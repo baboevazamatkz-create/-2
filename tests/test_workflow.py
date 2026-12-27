@@ -22,7 +22,7 @@ from server.main import app
 
 class TestWorkspace(unittest.TestCase):
     def setUp(self):
-        self.c = TestClient(app)
+        self.c = TestClient(app, client=("127.0.0.1", 50000))
         res = self.c.post("/api/session").json()
         self.c.headers["Authorization"] = "Bearer " + res["token"]
         self.set_project(res)
@@ -87,7 +87,7 @@ class TestWorkspace(unittest.TestCase):
             self.assertEqual(self.c.head("/").status_code, 200)
 
     def test_cross_session_protected(self):
-        outsider = TestClient(app)
+        outsider = TestClient(app, client=("127.0.0.1", 50000))
         self.assertEqual(outsider.get("/api/workspace").status_code, 401)
         other = outsider.post("/api/session").json()
         outsider.headers["Authorization"] = "Bearer " + other["token"]
@@ -292,7 +292,7 @@ class TestWorkspace(unittest.TestCase):
         response = self.c.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Image.open(io.BytesIO(response.content)).size, (320, 240))
-        outsider = TestClient(app)
+        outsider = TestClient(app, client=("127.0.0.1", 50000))
         outsider.headers["Authorization"] = (
             "Bearer " + outsider.post("/api/session").json()["token"]
         )

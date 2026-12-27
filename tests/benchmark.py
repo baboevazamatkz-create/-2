@@ -129,7 +129,7 @@ def legacy_routes(queries):
 def run():
     tic = time.monotonic()
     pic = fixture()
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))
     session = client.post("/api/session").json()
     client.headers["Authorization"] = "Bearer " + session["token"]
     pid = client.post(
@@ -387,7 +387,7 @@ def run():
     check(
         "Изоляция",
         "Нет доступа без сессии",
-        TestClient(app).get(base + "/docs/" + letter["id"]).status_code == 401,
+        TestClient(app, client=("127.0.0.1", 50000)).get(base + "/docs/" + letter["id"]).status_code == 401,
     )
     other = client.post("/api/projects", json={"project": {"name": "Хандыга"}}).json()[
         "project"

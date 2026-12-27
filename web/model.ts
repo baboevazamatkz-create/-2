@@ -80,7 +80,23 @@ export type Fact = {
   raw: string
 }
 type Item = { name: string; qty: string; unit: string }
+export type ProfileRole =
+  'planned' | 'actual' | 'normative' | 'contract_party' | 'contract_total' | 'organization' | 'manual'
+export type ProfilePurpose = 'planned' | 'actual' | 'normative' | 'mixed' | 'general'
+export type ProfileAnchorRole = 'planned' | 'actual' | 'normative'
+export type FormProfile = {
+  revision: string
+  digest: string
+  slotDigest: string
+  purpose: ProfilePurpose
+  anchor: { role: ProfileAnchorRole; scope: 'project' | 'knowledge'; kind: string; key: string }
+  fields: Record<string, { role: ProfileRole; scope: string | null; kind: string | null }>
+  slotKeys: Record<string, string>
+  approved: string
+}
 export type Detail = Doc & {
+  digest?: string
+  formProfile?: FormProfile
   slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number }[]
   history?: { reviewer?: string; status: string; checked?: string }[]
   uncertain?: string[]
@@ -100,8 +116,10 @@ type Value = Source & {
   validTo?: string
 }
 export type Order = {
-  type: 'custom' | 'offer' | 'letter' | 'act' | 'aosr' | 'delay'
+  type: 'custom' | 'offer' | 'letter' | 'act' | 'aosr' | 'delay' | 'correspondence'
   partial?: boolean
+  correspondenceText?: string
+  templateRevision?: string
   authority?: string
   organization?: string
   query: string
@@ -137,7 +155,7 @@ export type Draft = Order & {
   body: string
   created: string
   title: string
-  templates: Named[]
+  templates: (Named & { revision?: string })[]
   activeRecord: string
   activeBlock: string
   activeTemplate: string
@@ -159,7 +177,9 @@ export type Project = {
   journey?: { query: string; intent: string; time: string; task?: string; method: string; ms: number }[]
   spec: (Item & { sources: (Source & { qty: string })[] })[]
 }
+export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
+  formSuggestion?: (FormChoice & { title: string; query: string }) | null
   kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'package' | 'clarify'
   intent: string
   draft?: string
@@ -168,12 +188,65 @@ export type Outcome = {
   sources: Source[]
   method: string
 }
+export type Organization = { id: string; name: string; version: number; created: string }
+export type OrganizationBinding = {
+  block: string
+  organization: string
+  role: string
+  name: string
+  organizationVersion: number
+}
+export type SharedRevision = {
+  id: string
+  library: string
+  scope: 'knowledge' | 'organization'
+  organization: string | null
+  name: string
+  kind: string
+  digest: string
+  size: number
+  sourceProject: string
+  sourceDoc: string
+  sourceRevision: string
+  created: string
+  available: boolean
+  revoked: boolean
+}
+export type SharedSource =
+  | { id: string; block: string; available: false }
+  | (Omit<SharedRevision, 'created' | 'revoked' | 'available'> & {
+      available: true
+      shared: true
+      status: 'confirmed'
+      revision: string
+      libraryRevision: string
+      vectors?: number
+      indexMode?: 'hybrid' | 'lexical'
+      version: number
+      blocks: string[]
+    })
+export type SharedDetail = Detail & {
+  shared: true
+  digest: string
+  libraryRevision: string
+  sourceProject: string
+  sourceDoc: string
+  sourceRevision: string
+}
 export type State = {
   result?: Outcome
   kinds: Record<string, string>
   scopes: Record<string, string>
   project: Project
   projects: Named[]
+  organizationBindings?: OrganizationBinding[]
+  sharedSources?: SharedSource[]
+  sharedReadOnly?: boolean
+  sharedArtifacts?: boolean
+  sharedIndex?: boolean
+  localPlannerAvailable?: boolean
+  localPlannerEnabled?: boolean
+  localExcerptEnabled?: boolean
   role: string
   canPreview: boolean
   semantic: boolean
@@ -183,9 +256,19 @@ export type State = {
   uploaded?: string
   duplicate?: boolean
 }
+export const hasSharedSources = (state: State) =>
+  Boolean(state.sharedReadOnly || state.sharedArtifacts || state.sharedSources?.length)
+export const sharedOutputBlocked = (state: State) =>
+  state.sharedReadOnly === true ||
+  Boolean(state.sharedSources?.some((source) => !source.available)) ||
+  (hasSharedSources(state) && state.sharedArtifacts !== true)
 export type Layer = {
   type:
     | 'bases'
+    | 'organization-registry'
+    | 'form-profile'
+    | 'shared-library'
+    | 'collaboration'
     | 'setup'
     | 'projects'
     | 'create'
@@ -222,7 +305,7 @@ export type Context = {
   busy: boolean
   save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<void>
-  command: (query: string, task?: string, proposal?: string) => Promise<void>
+  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice) => Promise<void>
   connected: (v: boolean) => void
 }
 export const AppContext = createContext<Context>(null!)
@@ -257,9 +340,28 @@ export function layout(blocks: Block[]): Point[] {
 
 export const labMode = Boolean(document.querySelector('meta[name=bis-lab]'))
 export const acceptance = !!document.querySelector('meta[name="bis-acceptance"]')
-const auth = acceptance ? 'stroysvod.acceptance.v1' : labMode ? 'stroysvod.bis2.lab' : 'stroysvod.session'
+export const accountMode = Boolean(document.querySelector('meta[name=bis-account]'))
+const auth = accountMode
+  ? 'stroysvod.account.v1'
+  : acceptance
+    ? 'stroysvod.acceptance.v1'
+    : labMode
+      ? 'stroysvod.bis2.lab'
+      : 'stroysvod.session'
+const authStore = accountMode ? sessionStorage : localStorage
+export const accountSession = () => accountMode && Boolean(authStore.getItem(auth))
+export function clearAccountSession() {
+  if (accountMode) authStore.removeItem(auth)
+}
+export async function loginAccount(username: string, password: string): Promise<State> {
+  if (!accountMode) throw new Error('Режим аккаунтов не включён')
+  const { token, expires, ...state } = await request('/auth/login', 'POST', { username, password })
+  if (typeof token !== 'string' || !expires) throw new Error('Не удалось получить сессию')
+  authStore.setItem(auth, token)
+  return state
+}
 export async function request(path: string, method = 'GET', data?: unknown, binary = false) {
-  const token = localStorage.getItem(auth)
+  const token = authStore.getItem(auth)
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = 'Bearer ' + token
   if (data && !(data instanceof FormData)) headers['Content-Type'] = 'application/json'
@@ -269,16 +371,20 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
     body: data instanceof FormData ? data : JSON.stringify(data),
   })
   if (!res.ok) {
-    if (res.status === 401) localStorage.removeItem(auth)
+    if (res.status === 401 && authStore.getItem(auth) === token) {
+      authStore.removeItem(auth)
+      if (accountMode && path !== '/auth/login') window.dispatchEvent(new Event('bis-auth-expired'))
+    }
     const body = await res.json().catch(() => null)
     throw new Error(body?.detail || 'Не удалось выполнить запрос')
   }
   return binary ? res.blob() : res.json()
 }
 export async function start(): Promise<State> {
-  if (localStorage.getItem(auth)) return request('/workspace')
+  if (authStore.getItem(auth)) return request('/workspace')
+  if (accountMode) throw new Error('Войдите в аккаунт')
   const { token, ...state } = await request('/session', 'POST')
-  localStorage.setItem(auth, token)
+  authStore.setItem(auth, token)
   return state
 }
 export function download(blob: Blob, name: string) {

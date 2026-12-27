@@ -1,0 +1,317 @@
+"""Optional local semantic field proposal; no documents or model tool execution.
+
+Operator enables a pinned runtime and user opts in per project. Model may
+suggest only canonical field keys and exact spans of the user's own question.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+from threading import BoundedSemaphore
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY_SHA = "7119bef261611b26f326f7c4da4dc3fdeb7bb28e2faf1ec392bda7b21215ef52"
+BUNDLE_SHA = "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83"
+BUNDLE_NAME = "llama-b13368-bin-ubuntu-x64.tar.gz"
+MODEL_SHA = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+FIELDS = (
+    "Требуется",
+    "Поставщик",
+    "Сертификат",
+    "Протокол",
+    "Партия",
+    "Дата работ",
+    "Чертёж",
+    "Лист",
+    "Редакция",
+    "Исполнительная схема",
+    "Объём",
+    "Материал",
+    "Участок",
+    "Оси",
+    "Отметка",
+    "Конструкция",
+    "Опора",
+    "Фундамент",
+    "Единица",
+)
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "mentions": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "enum": list(FIELDS)},
+                    "phrase": {"type": "string", "minLength": 1, "maxLength": 160},
+                },
+                "required": ["key", "phrase"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["mentions"],
+    "additionalProperties": False,
+}
+WORKERS = BoundedSemaphore(1)
+METHOD = "Локальная Qwen3-4B · проверенный план и подтверждённые источники"
+
+
+class ProposedField(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    key: str
+    phrase: str = Field(min_length=1, max_length=160)
+
+
+class Proposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mentions: list[ProposedField] = Field(max_length=4)
+
+
+def paths():
+    directory = os.environ.get("BIS_LOCAL_LLM_DIR")
+    if sys.platform != "linux" or not directory:
+        return None
+    try:
+        base = Path(directory).expanduser().resolve(strict=True)
+        runtime = base / "llama-b13368"
+        raw_binary = runtime / "llama-completion"
+        raw_model = base / "qwen3.gguf"
+        if runtime.is_symlink() or raw_binary.is_symlink() or raw_model.is_symlink():
+            return None
+        binary = raw_binary.resolve(strict=True)
+        model = raw_model.resolve(strict=True)
+        if not binary.is_relative_to(base) or not model.is_relative_to(base):
+            return None
+        if (
+            not binary.is_file()
+            or not model.is_file()
+            or model.stat().st_size != 2497280256
+        ):
+            return None
+        return binary, model
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=8)
+def file_hash(path, identity):
+    with path.open("rb") as f:
+        return sha256_file(f)
+
+
+def sha256_file(stream):
+    h = sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def verified(path, expected):
+    s = path.stat()
+    return (
+        file_hash(path, (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))
+        == expected
+    )
+
+
+@lru_cache(maxsize=3)
+def runtime_manifest(bundle, identity):
+    # Bundle bytes match the release checksum. Verify the runtime directory,
+    # including every shared library, before invoking the worker.
+    if not verified(bundle, BUNDLE_SHA):
+        return None
+    expected = {}
+    with tarfile.open(bundle, "r:gz") as archive:
+        for member in archive.getmembers():
+            name = Path(member.name)
+            if name == Path("llama-b13368") and member.isdir():
+                continue
+            if len(name.parts) != 2 or name.parts[0] != "llama-b13368":
+                return None
+            if member.isreg():
+                stream = archive.extractfile(member)
+                if stream is None:
+                    return None
+                with stream:
+                    expected[name.name] = ("file", sha256_file(stream))
+            elif member.issym() and Path(member.linkname).name == member.linkname:
+                expected[name.name] = ("link", member.linkname)
+            else:
+                return None
+    return expected
+
+
+def verify_runtime(binary, model):
+    bundle = binary.parent.parent / BUNDLE_NAME
+    if bundle.is_symlink() or not bundle.is_file() or model.is_symlink():
+        return False
+    s = bundle.stat()
+    expected = runtime_manifest(
+        bundle, (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    )
+    if not expected or {p.name for p in binary.parent.iterdir()} != set(expected):
+        return False
+    for name, (kind, identity) in expected.items():
+        path = binary.parent / name
+        if kind == "link":
+            if (
+                not path.is_symlink()
+                or os.readlink(path) != identity
+                or not path.resolve().is_relative_to(binary.parent)
+            ):
+                return False
+        elif path.is_symlink() or not path.is_file() or not verified(path, identity):
+            return False
+    return verified(binary, BINARY_SHA) and verified(model, MODEL_SHA)
+
+
+def available():
+    # Only installation readiness; real integrity is checked prior to execution.
+    return paths() is not None
+
+
+def verify_installation():
+    config = paths()
+    if not config:
+        return False
+    try:
+        return verify_runtime(*config)
+    except (OSError, ValueError, tarfile.TarError):
+        return False
+
+
+def validate(query, raw):
+    """Exact, unique user spans; no model-created keys, facts or commands."""
+    if not isinstance(raw, str) or len(raw.encode("utf-8")) > 16384:
+        return []
+    # Completion CLI adds this exact marker after its constrained JSON.
+    raw = raw.strip()
+    if raw.endswith("[end of text]"):
+        raw = raw[: -len("[end of text]")].strip()
+
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def bad_constant(_):
+        raise ValueError("nonfinite JSON")
+
+    try:
+        value = json.loads(
+            raw, object_pairs_hook=unique_keys, parse_constant=bad_constant
+        )
+        proposed = Proposal.model_validate(value)
+    except (ValidationError, ValueError, RecursionError):
+        return []
+    result, keys = [], set()
+    for item in proposed.mentions:
+        if item.key not in FIELDS or item.key in keys:
+            return []
+        phrase = item.phrase
+        start = query.find(phrase)
+        if start < 0 or query.find(phrase, start + 1) >= 0 or not phrase.strip():
+            return []
+        end = start + len(phrase)
+        if any(ord(c) < 32 for c in phrase):
+            return []
+        # Do not treat a fragment of an unrelated word as a semantic mention.
+        if (start and query[start - 1].isalnum() and phrase[0].isalnum()) or (
+            end < len(query) and query[end].isalnum() and phrase[-1].isalnum()
+        ):
+            return []
+        if any(start < prev[2] and prev[1] < end for prev in result):
+            return []
+        keys.add(item.key)
+        result.append((item.key, start, end))
+    return sorted(result, key=lambda item: item[1])
+
+
+def complete(prompt_text, schema_value, mode="fields"):
+    """One verified, resource-limited worker; callers validate output separately."""
+    if (
+        mode not in {"fields", "forms", "excerpts", "correspondence"}
+        or len(prompt_text) > 3000
+    ):
+        return ""
+    config = paths()
+    if not config or not WORKERS.acquire(blocking=False):
+        return ""
+    try:
+        binary, model = config
+        if not verify_runtime(binary, model):
+            return ""
+        with tempfile.TemporaryDirectory(prefix="bis-local-intent-") as folder:
+            path = Path(folder)
+            prompt, schema, output = (
+                path / "question.txt",
+                path / "schema.json",
+                path / "result.txt",
+            )
+            prompt.write_text(prompt_text, "utf-8")
+            schema.write_text(json.dumps(schema_value, ensure_ascii=False), "utf-8")
+            # Only known variables reach the worker, no provider tokens or user data in argv.
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C.UTF-8",
+                "HOME": str(path),
+                "TMPDIR": str(path),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+            with output.open("wb") as f:
+                process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "scripts.local_model_worker",
+                        str(binary),
+                        str(model),
+                        str(prompt),
+                        str(schema),
+                        mode,
+                    ],
+                    cwd=ROOT,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=f,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+                try:
+                    returncode = process.wait(timeout=90)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+                    return ""
+            if returncode != 0 or output.stat().st_size > 16384:
+                return ""
+            return output.read_text("utf-8")
+    except (OSError, ValueError, tarfile.TarError, subprocess.TimeoutExpired):
+        return ""
+    finally:
+        WORKERS.release()
+
+
+def propose(query):
+    if not isinstance(query, str) or not query.strip() or len(query) > 600:
+        return []
+    return validate(query, complete(query, SCHEMA))

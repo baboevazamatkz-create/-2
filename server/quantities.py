@@ -114,6 +114,84 @@ def show(vol):
     return f"{vol[0]:f}".replace(".", ",") + " " + vol[1]
 
 
+
+def requested_volume(graph):
+    """Read an unambiguous approved quantity on the requested work line.
+
+    Unlike passage ranking, this preserves the relationship between a work
+    description, quantity and unit. Never aggregate distinct work lines or infer
+    an amount from another source or a different material.
+    """
+    from .matching import terms
+
+    query = norm(graph.query)
+    if not re.search(r"\bсколько\b|\b(?:объем\w*|количеств\w*)\b", query):
+        return None
+    if re.search(
+        r"\b(?:денег|времени|дней|часов|лет|стоит|стоимост\w*|сумм\w*|цен\w*)\b",
+        query,
+    ):
+        return None
+    if graph.blocked:
+        return " ".join(graph.conflicts + graph.issues), []
+    keywords = terms(query) - terms(
+        "сколько какой какая какое какие объем количество нужно надо потребуется "
+        "предусмотрено заложено запланировано имеется требуется всего для работы "
+        "смета смете смету ведомость ведомости проект проекту проекте рабочая "
+        "документация документации чертеж чертежу чертеже подскажи скажи покажи "
+        "метр метров штука штук килограмм килограммов кг м шт"
+    )
+    if graph.site:
+        keywords -= terms(graph.blocks[graph.site]["name"])
+    if not keywords:
+        return None
+    # Explicit source in the question narrows the answer; otherwise differing
+    # design and estimate quantities must be surfaced as a conflict, not picked.
+    source = (
+        ("estimate",)
+        if re.search(r"\b(?:смет\w*|ведомост\w*)\b", query)
+        else ("design",)
+        if re.search(r"\b(?:чертеж\w*|рабочая документация|рабочей документации)\b", query)
+        else ("estimate", "design")
+    )
+    rows = [
+        row
+        for row in graph.rows(*source)
+        if row.doc["scope"] == "project"
+        and row.valid()
+        and keywords <= terms(row_name(row) + " " + row.one("Материал"))
+    ]
+    if not rows:
+        return None
+    sources = [
+        fact
+        for row in rows
+        for key in ("Работы", "Материал", "Конструкция", "Фундамент", "Объём", "Единица")
+        for fact in row.get(key)
+    ]
+    values = {volume(row) for row in rows}
+    subjects = {norm(row_name(row) + " " + row.one("Материал")) for row in rows}
+    if (
+        len(values) != 1
+        or len(subjects) != 1
+        or len({row.doc["kind"] for row in rows}) != len(rows)
+    ):
+        return (
+            "Есть несколько подходящих позиций или разные объёмы. Уточните позицию либо источник.",
+            sources,
+        )
+    value = next(iter(values))
+    if value is None:
+        return (
+            "В подходящей позиции нет однозначно подтверждённого объёма и единицы измерения.",
+            sources,
+        )
+    label = row_name(rows[0]) or rows[0].one("Материал")
+    origin = {"estimate": "по смете", "design": "по рабочей документации"}
+    origins = " и ".join(dict.fromkeys(origin[row.doc["kind"]] for row in rows))
+    return f"Для «{label}» {origins} предусмотрено {show(value)}.", sources
+
+
 def cost(graph, hits):
     q = graph.query
     target = member(q)

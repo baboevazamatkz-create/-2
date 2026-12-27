@@ -21,7 +21,7 @@ class LocalTest(unittest.TestCase):
     def test_three_sources(self):
         folder = Path(tmp.name) / "input"
         write(folder)
-        c = TestClient(app)
+        c = TestClient(app, client=("127.0.0.1", 50000))
         c.headers["Authorization"] = "Bearer " + c.post("/api/session").json()["token"]
         p = c.post("/api/projects", json={"project": {"name": "Терминал"}}).json()[
             "project"
@@ -141,7 +141,7 @@ class LocalTest(unittest.TestCase):
         )
         word("Рабочая документация", "Разработка котлована под фундамент Ф-3 — 219 м3.")
         word("Коммерческое предложение", "ТОО Кран · отдел продаж")
-        c = TestClient(app)
+        c = TestClient(app, client=("127.0.0.1", 50000))
         c.headers["Authorization"] = "Bearer " + c.post("/api/session").json()["token"]
         url = (
             "/api/p/"

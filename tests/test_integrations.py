@@ -22,7 +22,7 @@ from server.storage import database
 
 class Integrations(unittest.TestCase):
     def setUp(self):
-        self.c = TestClient(app)
+        self.c = TestClient(app, client=("127.0.0.1", 50000))
         s = self.c.post("/api/session").json()
         self.c.headers["Authorization"] = "Bearer " + s["token"]
         self.pid = s["project"]["id"]
@@ -49,7 +49,7 @@ class Integrations(unittest.TestCase):
             ).fetchone()[0]
             self.assertNotIn(self.marker.encode(), value)
         self.assertNotIn(self.marker, self.c.get(self.url).text)
-        outsider = TestClient(app)
+        outsider = TestClient(app, client=("127.0.0.1", 50000))
         outsider.headers["Authorization"] = (
             "Bearer " + outsider.post("/api/session").json()["token"]
         )
@@ -213,7 +213,7 @@ class Integrations(unittest.TestCase):
         info = self.c.get(self.url).json()["links"][0]["usage"]
         self.assertEqual((info["total"], info["measured"], info["failed"]), (3, 1, 1))
         self.assertFalse(info["structured"])
-        other = TestClient(app)
+        other = TestClient(app, client=("127.0.0.1", 50000))
         other.headers["Authorization"] = (
             "Bearer " + other.post("/api/session").json()["token"]
         )

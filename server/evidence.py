@@ -6,7 +6,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from threading import Lock
 
-from .documents import FORMS, SITES, confirmed
+from .documents import (
+    FORMS,
+    PDF_UNBOUND_GROUP,
+    SITES,
+    confirmed,
+    fact_reference,
+    is_original_fact,
+)
 from .projects import require
 
 
@@ -68,6 +75,20 @@ def ref(d, loc):
         revision=d["revision"],
         scope=d["scope"],
         kind=d["kind"],
+        **(
+            {
+                k: d[k]
+                for k in (
+                    "shared",
+                    "libraryRevision",
+                    "sourceProject",
+                    "sourceDoc",
+                    "sourceRevision",
+                )
+            }
+            if d.get("shared")
+            else {}
+        ),
     )
 
 
@@ -164,11 +185,15 @@ def records(d):
             continue
         k, v = f["key"], f["value"].strip()
         group = f.get("group", "")
+        if group.startswith(PDF_UNBOUND_GROUP):
+            # A reviewed value remains visible in the document, but no unique
+            # physical-page anchor supports its use as a typed work record.
+            continue
         # Keep invalid bounds for the validity check, never substitute them.
         if not acceptable(v) and k not in ("Действует с", "Действует до"):
             continue
         fact = dict(
-            **ref(d, f["ref"]),
+            **ref(d, fact_reference(d, i, f)),
             key=k,
             blocks=d["blocks"],
             received=d.get("added"),
@@ -177,7 +202,7 @@ def records(d):
             value=v,
             confirmed=d.get("checked"),
             effective="confirmed",
-            original=f["raw"] == v,
+            original=is_original_fact(d, i, f),
             confidence="low"
             if f["ref"] in d["uncertain"]
             else ("ocr" if d["ocr"] else "text"),

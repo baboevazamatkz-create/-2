@@ -9,7 +9,14 @@ from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Annotated
 
-from fastapi import BackgroundTasks, FastAPI, Request, Response, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,12 +24,23 @@ from pydantic import Field
 
 from . import (
     artifacts,
+    auth,
+    collaboration,
+    collaboration_sources,
+    correspondence_suggestion,
     decisions,
     dossier,
+    excerpt_intent,
+    form_intent,
+    form_profiles,
     knowledge,
+    local_intent,
+    organizations,
     preview,
     projections,
     rag,
+    semantic_lookup,
+    shared_library,
     voice,
     workflow,
 )
@@ -51,13 +69,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @asynccontextmanager
 async def lifespan(application):
+    if auth.MODE == "account":
+        auth.require_ready()
+        yield
+        return
     async with mcp.session_manager.run():
         yield
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 ACCEPTANCE = os.environ.get("BIS_ACCEPTANCE") == "1"
-if not ACCEPTANCE:
+app.include_router(correspondence_suggestion.router)
+if auth.MODE == "account":
+    app.include_router(collaboration.router)
+    app.include_router(collaboration_sources.router)
+if not ACCEPTANCE and auth.MODE != "account":
     app.include_router(integrations)
     app.mount("/mcp", endpoint)
 workers = BoundedSemaphore(2)
@@ -65,8 +91,40 @@ workers = BoundedSemaphore(2)
 
 @app.middleware("http")
 async def headers(request: Request, call_next):
-    if request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
-        if ACCEPTANCE:
+    path = request.url.path
+    peer = request.client.host if request.client else ""
+    if auth.MODE in ("local", "account") and not auth.localhost(peer):
+        return JSONResponse(
+            {"detail": "Этот режим доступен только локально"},
+            403,
+            headers={"Cache-Control": "no-store"},
+        )
+    # Only the explicitly isolated demo profile can be exposed behind the Cloud gate.
+    # Account sessions are also checked at the edge, before any protected route.
+    account_token = None
+    if (
+        auth.MODE == "account"
+        and path.startswith("/api/")
+        and path not in {"/api/auth/login", "/api/session", "/api/auth/mode"}
+    ):
+        authorization = request.headers.get("authorization", "")
+        if not authorization.startswith("Bearer "):
+            return JSONResponse(
+                {"detail": "Войдите в аккаунт"},
+                401,
+                headers={"Cache-Control": "no-store"},
+            )
+        account_token = authorization[7:]
+        try:
+            auth.session_identity(account_token)
+        except HTTPException as exc:
+            return JSONResponse(
+                {"detail": exc.detail},
+                exc.status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+    if path == "/mcp" or path.startswith("/mcp/"):
+        if ACCEPTANCE or auth.MODE == "account":
             return JSONResponse({"detail": "На стенде MCP отключён"}, 403)
         blocked = authorize_mcp(request)
         if blocked is not None:
@@ -95,6 +153,21 @@ async def headers(request: Request, call_next):
         if not size.isdecimal() or int(size) > MAX_BYTES + 65536:
             return JSONResponse({"detail": "Слишком большой запрос"}, 413)
     response = await call_next(request)
+    # Do not return a protected read after a session was revoked during processing.
+    # In-flight writes already authorized can finish; this is not cancellation.
+    if (
+        account_token
+        and response.status_code < 400
+        and path not in {"/api/auth/logout", "/api/auth/logout-all"}
+    ):
+        try:
+            auth.session_identity(account_token)
+        except HTTPException as exc:
+            return JSONResponse(
+                {"detail": exc.detail},
+                exc.status_code,
+                headers={"Cache-Control": "no-store"},
+            )
     response.headers.update(
         {
             "X-Content-Type-Options": "nosniff",
@@ -140,6 +213,8 @@ def create(con, owner, pair):
 
 
 def snapshot(con, owner, p=None):
+    if not con.in_transaction:
+        con.execute("BEGIN")
     role, active = con.execute(
         "SELECT role,active FROM owners WHERE id=?", (owner,)
     ).fetchone()
@@ -152,7 +227,8 @@ def snapshot(con, owner, p=None):
         )
     ]
     # Keep the original document text on the server except during review.
-    ready = rag.indexed(con, p)
+    view = shared_library.project_view(con, owner, p, strict=False)
+    ready = rag.indexed(con, view)
     compact = {
         **p,
         "vectors": ready,
@@ -174,18 +250,35 @@ def snapshot(con, owner, p=None):
             }
             for d in p["docs"]
         ],
-        "drafts": projections.views(con, p),
+        "drafts": projections.views(con, view),
         "spec": tasks.specification(p),
     }
     return dict(
         project=compact,
         projects=projects,
+        organizationBindings=organizations.bindings(con, owner, p["id"]),
+        sharedSources=[
+            {
+                **d,
+                "vectors": ready.get(d["id"], 0),
+                "indexMode": "hybrid"
+                if knowledge.semantic_enabled() and ready.get(d["id"], 0) > 0
+                else "lexical",
+            }
+            for d in shared_library.listed_grants(con, owner, p)
+        ],
+        sharedReadOnly=view["sharedIncomplete"],
+        sharedArtifacts=bool(view["sharedContext"]) and not view["sharedIncomplete"],
+        sharedIndex=not view["sharedIncomplete"],
         role=next((b["kind"] for b in p["blocks"] if b["id"] == p.get("own")), role),
         roles=graph.ROLES,
         keys=list(KEYS),
         kinds=KINDS,
         scopes=SCOPES,
         semantic=knowledge.semantic_enabled(),
+        localPlannerAvailable=local_intent.available(),
+        localPlannerEnabled=bool(p.get("localPlanner", False)),
+        localExcerptEnabled=bool(p.get("localExcerpt", False)),
         canPreview=bool(preview.office),
         connected=bool(
             con.execute(
@@ -206,6 +299,7 @@ def edit(owner, pid):
 
 @app.post("/api/session")
 def session():
+    require(auth.MODE != "account", "В режиме аккаунтов требуется вход", 403)
     token = secrets.token_urlsafe(32)
     owner = sha256(token.encode()).hexdigest()
     if ACCEPTANCE:
@@ -219,6 +313,56 @@ def session():
         con.execute("INSERT INTO owners VALUES (?,?,?)", (owner, graph.ROLES[0], ""))
         create(con, owner, pair)
         return dict(token=token, **snapshot(con, owner))
+
+
+@app.get("/api/auth/mode")
+def auth_mode():
+    return {"mode": auth.MODE}
+
+
+@app.post("/api/auth/login")
+def account_login(data: auth.Login, request: Request):
+    peer = request.client.host if request.client else ""
+    token, owner, expires = auth.login(
+        data.username, data.password.get_secret_value(), peer
+    )
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        require(auth.session_identity(token) == owner, "Войдите в аккаунт", 401)
+        row = con.execute("SELECT active FROM owners WHERE id=?", (owner,)).fetchone()
+        if not row["active"]:
+            prior = con.execute(
+                "SELECT id FROM projects WHERE owner=? ORDER BY rowid DESC LIMIT 1",
+                (owner,),
+            ).fetchone()
+            if prior:
+                con.execute(
+                    "UPDATE owners SET active=? WHERE id=?", (prior["id"], owner)
+                )
+            else:
+                create(
+                    con,
+                    owner,
+                    (
+                        graph.new_project(
+                            graph.Import(project=graph.Project(name="Новый проект"))
+                        ),
+                        [],
+                    ),
+                )
+        return dict(token=token, expires=expires, **snapshot(con, owner))
+
+
+@app.post("/api/auth/logout")
+def account_logout(request: Request, owner: Owner):
+    auth.revoke(request.headers["authorization"][7:], owner)
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout-all")
+def account_logout_all(request: Request, owner: Owner):
+    auth.revoke(request.headers["authorization"][7:], owner, all_sessions=True)
+    return {"ok": True}
 
 
 @app.get("/api/workspace")
@@ -277,7 +421,102 @@ def set_role(role: str, owner: Owner):
         return snapshot(con, owner)
 
 
+@app.get("/api/organizations")
+def organization_list(owner: Owner):
+    with database() as con:
+        return organizations.listed(con, owner)
+
+
+@app.post("/api/organizations")
+def organization_create(data: organizations.Create, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return organizations.create(con, owner, data)
+
+
+@app.get("/api/organizations/{key}")
+def organization_get(key: str, owner: Owner):
+    with database() as con:
+        return organizations.get(con, owner, key)
+
+
+@app.patch("/api/organizations/{key}")
+def organization_rename(key: str, data: organizations.Rename, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return organizations.rename(con, owner, key, data)
+
+
 BASE = "/api/p/{pid}"
+
+
+@app.get(BASE + "/organization-bindings")
+def organization_bindings(pid: str, owner: Owner):
+    with database() as con:
+        project(con, owner, pid)
+        return organizations.bindings(con, owner, pid)
+
+
+@app.post(BASE + "/organization-bindings/{key}")
+def organization_bind(pid: str, key: str, data: organizations.Binding, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        organizations.bind(con, owner, p, key, data)
+    return snapshot_for(owner, p)
+
+
+@app.delete(BASE + "/organization-bindings/{key}")
+def organization_unbind(pid: str, key: str, version: int, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        organizations.unbind(con, owner, p, key, version)
+        shared_library.revoke_for_unbind(con, owner, pid, key)
+        collaboration.revoke_for_unbind(con, owner, pid, key)
+        collaboration_sources.revoke_block(con, owner, p, key)
+    return snapshot_for(owner, p)
+
+
+@app.get("/api/shared-library")
+def shared_library_list(owner: Owner):
+    with database() as con:
+        con.execute("BEGIN")
+        return shared_library.listed(con, owner)
+
+
+@app.delete("/api/shared-library/{key}")
+def shared_library_revoke(key: str, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return shared_library.revoke_revision(con, owner, key)
+
+
+@app.post(BASE + "/docs/{key}/promote")
+def shared_promote(pid: str, key: str, data: shared_library.Promotion, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        return shared_library.promote(con, owner, project(con, owner, pid), key, data)
+
+
+@app.get(BASE + "/shared-sources")
+def shared_list(pid: str, owner: Owner):
+    with database() as con:
+        con.execute("BEGIN")
+        return shared_library.listed_grants(con, owner, project(con, owner, pid))
+
+
+@app.post(BASE + "/shared-sources")
+def shared_grant(
+    pid: str, data: shared_library.Grant, owner: Owner, background: BackgroundTasks
+):
+    with edit(owner, pid) as (con, p):
+        key = shared_library.grant(con, owner, p, data)
+    background.add_task(rag.sync_shared, owner, pid)
+    return dict(**snapshot_for(owner, p), granted=key)
+
+
+@app.delete(BASE + "/shared-sources/{key}")
+def shared_revoke(pid: str, key: str, version: int, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        shared_library.revoke_grant(con, owner, p, key, version)
+    return snapshot_for(owner, p)
 
 
 @app.post(BASE + "/activate")
@@ -290,7 +529,8 @@ def activate(pid: str, owner: Owner):
 
 @app.post(BASE + "/blocks")
 def block(pid: str, b: graph.Block, owner: Owner):
-    with edit(owner, pid) as (_, p):
+    with edit(owner, pid) as (con, p):
+        organizations.before_card_update(con, owner, p, b)
         graph.save_block(p, b)
     return snapshot_for(owner, p)
 
@@ -302,8 +542,12 @@ def snapshot_for(owner, p):
 
 @app.delete(BASE + "/blocks/{key}")
 def remove(pid: str, key: str, owner: Owner):
-    with edit(owner, pid) as (_, p):
+    with edit(owner, pid) as (con, p):
+        organizations.before_card_remove(con, owner, p, key)
         graph.remove_block(p, key)
+        shared_library.revoke_for_unbind(con, owner, pid, key)
+        collaboration.revoke_for_unbind(con, owner, pid, key)
+        collaboration_sources.revoke_block(con, owner, p, key)
     return snapshot_for(owner, p)
 
 
@@ -339,6 +583,13 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
     digest = sha256(data).hexdigest()
     with database() as con:
         p = project(con, owner, pid)
+        require(
+            not any(
+                d["digest"] == digest for d in shared_library.active(con, owner, p)
+            ),
+            "Этот оригинал уже подключён из библиотеки. Откройте источник вместо повторной загрузки.",
+            409,
+        )
         existing = next((d for d in p["docs"] if d["digest"] == digest), None)
     if existing:
         # Duplicate bytes do not automatically authorise an additional site.
@@ -346,6 +597,13 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
     with workers:
         parsed = extract(name, data)
     with edit(owner, pid) as (con, p):
+        require(
+            not any(
+                d["digest"] == digest for d in shared_library.active(con, owner, p)
+            ),
+            "Этот оригинал уже подключён из библиотеки",
+            409,
+        )
         blocks = (
             [block]
             if block
@@ -375,7 +633,14 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
 @app.get(BASE + "/docs/{key}")
 def document(pid: str, key: str, owner: Owner):
     with database() as con:
-        return find(project(con, owner, pid)["docs"], key)
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        native = next((d for d in p["docs"] if d["id"] == key), None)
+        return (
+            native
+            if native is not None
+            else shared_library.document(con, owner, p, key)
+        )
 
 
 @app.get(BASE + "/docs/{key}/hints")
@@ -400,21 +665,21 @@ def download(data):
 @app.get(BASE + "/docs/{key}/file")
 def original(pid: str, key: str, owner: Owner):
     with database() as con:
-        find(project(con, owner, pid)["docs"], key)
-        return download(
-            con.execute(
-                "SELECT data FROM files WHERE project=? AND doc=?", (pid, key)
-            ).fetchone()[0]
-        )
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        native = next((d for d in p["docs"] if d["id"] == key), None)
+        if native is not None:
+            return download(shared_library.source_bytes(con, p, native))
+        _, revision = shared_library.resolve(con, owner, p, key)
+        return download(shared_library.blob(con, owner, revision))
 
 
 @app.get(BASE + "/docs/{key}/scan/{page}")
 def scan(pid: str, key: str, page: int, owner: Owner):
     with database() as con:
-        doc = find(project(con, owner, pid)["docs"], key)
-        data = con.execute(
-            "SELECT data FROM files WHERE project=? AND doc=?", (pid, key)
-        ).fetchone()[0]
+        p = project(con, owner, pid)
+        doc = find(p["docs"], key)
+        data = shared_library.source_bytes(con, p, doc)
     with workers:
         return Response(
             render_scan(data, doc["name"].rsplit(".", 1)[-1].lower(), page),
@@ -424,8 +689,27 @@ def scan(pid: str, key: str, page: int, owner: Owner):
 
 @app.post(BASE + "/docs/{key}/blocks")
 def place(pid: str, key: str, data: Placement, owner: Owner):
-    with edit(owner, pid) as (_, p):
-        attach(p, find(p["docs"], key), data.blocks)
+    with edit(owner, pid) as (con, p):
+        d = find(p["docs"], key)
+        old = set(d["blocks"])
+        attach(p, d, data.blocks)
+        if old != set(d["blocks"]):
+            shared_library.revoke_source_doc(con, owner, pid, key)
+            collaboration_sources.revoke_doc(con, owner, pid, key)
+    return snapshot_for(owner, p)
+
+
+@app.post(BASE + "/docs/{key}/form-profile")
+def approve_form_profile(
+    pid: str, key: str, data: form_profiles.Approval, owner: Owner
+):
+    with edit(owner, pid) as (con, p):
+        doc = find(p["docs"], key)
+        raw = shared_library.source_bytes(con, p, doc)
+        form_profiles.approve(p, key, data, raw)
+        # A new semantic edition invalidates any earlier shared publication.
+        shared_library.revoke_source_doc(con, owner, pid, key)
+        collaboration_sources.revoke_doc(con, owner, pid, key)
     return snapshot_for(owner, p)
 
 
@@ -436,6 +720,11 @@ def decide(pid: str, key: str, data: Review, owner: Owner, background: Backgroun
         if p.get("own"):
             role = find(p["blocks"], p["own"])["kind"]
         review(p, key, data, role)
+        shared_library.revoke_source_doc(con, owner, pid, key)
+        if data.replaces:
+            shared_library.revoke_source_doc(con, owner, pid, data.replaces)
+        collaboration_sources.revoke_doc(con, owner, pid, key)
+        collaboration_sources.revoke_inactive(con, owner, p)
         if data.build_graph and data.status == "confirmed":
             approved = find(p["docs"], key)
             if approved["kind"] not in FORMS | {"archive"}:
@@ -443,7 +732,9 @@ def decide(pid: str, key: str, data: Review, owner: Owner, background: Backgroun
         # Refresh the active draft eagerly. Inactive drafts are rechecked when resumed.
         active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
         if active:
-            artifacts.ensure(con, p, active)
+            view = shared_library.project_view(con, owner, p, strict=False)
+            artifacts.ensure(con, view, find(view["drafts"], active["id"]))
+            shared_library.save_view(p, view)
     background.add_task(rag.sync, owner, pid)
     return snapshot_for(owner, p)
 
@@ -451,12 +742,18 @@ def decide(pid: str, key: str, data: Review, owner: Owner, background: Backgroun
 @app.get(BASE + "/index")
 def index_status(pid: str, owner: Owner):
     with database() as con:
-        return rag.indexed(con, project(con, owner, pid))
+        con.execute("BEGIN")
+        return rag.indexed(
+            con, shared_library.project_view(con, owner, project(con, owner, pid))
+        )
 
 
 @app.post(BASE + "/index")
 def build_index(pid: str, owner: Owner):
+    with database() as con:
+        shared_library.project_view(con, owner, project(con, owner, pid))
     rag.sync(owner, pid)
+    rag.sync_shared(owner, pid)
     return index_status(pid, owner)
 
 
@@ -467,19 +764,235 @@ def dictate(pid: str, file: UploadFile, owner: Owner):
     return dict(text=voice.transcribe(file.file.read(1440001)))
 
 
-@app.post(BASE + "/command")
-def command(pid: str, data: workflow.Command, owner: Owner):
+class LocalPlannerSetting(graph.Model):
+    enabled: bool
+    version: int = Field(ge=0)
+
+
+@app.post(BASE + "/local-planner")
+def local_planner_setting(
+    pid: str, data: LocalPlannerSetting, owner: Owner, request: Request
+):
+    return set_local_setting(pid, data, owner, request, "localPlanner")
+
+
+@app.post(BASE + "/local-excerpts")
+def local_excerpt_setting(
+    pid: str, data: LocalPlannerSetting, owner: Owner, request: Request
+):
+    return set_local_setting(pid, data, owner, request, "localExcerpt")
+
+
+def set_local_setting(pid, data, owner, request, key):
     with database() as con:
-        require(
-            con.execute(
-                "SELECT 1 FROM projects WHERE id=? AND owner=?", (pid, owner)
-            ).fetchone(),
-            "Проект не найден",
-            404,
-        )
+        p = project(con, owner, pid)
+        organizations.expect_version(p, data.version)
+    # Hash the pinned runtime outside the SQLite write transaction.
+    require(
+        not data.enabled or local_intent.verify_installation(),
+        "Локальная модель не установлена или не прошла проверку",
+        409,
+    )
+    with edit(owner, pid) as (_, p):
+        organizations.expect_version(p, data.version)
+        if auth.MODE == "account":
+            token = request.headers.get("authorization", "")
+            require(
+                token.startswith("Bearer ")
+                and auth.session_identity(token[7:]) == owner,
+                "Войдите в аккаунт",
+                401,
+            )
+        p[key] = data.enabled
+    return snapshot_for(owner, p)
+
+
+@app.post(BASE + "/command")
+def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     intent, method = workflow.interpret(data.query, data.proposal)
+    query = data.query.strip()
+    with database() as con:
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        require(
+            data.version is None or p["version"] == data.version,
+            "Проект изменился. Обновите страницу.",
+            409,
+        )
+        enabled = (
+            p.get("localPlanner", False)
+            and data.automatic
+            and not data.proposal
+            and not data.task
+            and not data.formChoice
+            and local_intent.available()
+        )
+        excerpt_enabled = bool(
+            p.get("localExcerpt", False)
+            and data.automatic
+            and not data.proposal
+            and not data.task
+            and not data.formChoice
+            and intent == "search"
+            and semantic_lookup.wants_model(query)
+            and local_intent.available()
+        )
+        initial_view = (
+            shared_library.project_view(con, owner, p)
+            if enabled or excerpt_enabled
+            else None
+        )
+        form_candidates = (
+            form_intent.wants(initial_view, query, intent) if enabled else []
+        )
+        use_model = bool(
+            enabled
+            and (
+                form_candidates
+                or (intent == "search" and semantic_lookup.wants_model(query))
+            )
+        )
+        basis_version = p["version"]
+        before_context = (
+            initial_view["sharedContext"] if use_model or excerpt_enabled else []
+        )
+    # The model receives only query and bounded form-title metadata; never facts,
+    # storage records, document bodies, credentials or a database transaction.
+    form_suggestion = (
+        form_intent.propose(query, form_candidates) if form_candidates else None
+    )
+    proposal = local_intent.propose(query) if use_model and not form_candidates else []
+    excerpt_candidates = []
+    if excerpt_enabled and not form_candidates:
+        # Preserve all established typed, conflicting and legacy answers.
+        # This second read snapshot is closed before the excerpt model starts.
+        with database() as con:
+            con.execute("BEGIN")
+            current = project(con, owner, pid)
+            require(
+                current["version"] == basis_version
+                and current.get("localExcerpt")
+                and (not use_model or current.get("localPlanner")),
+                "Проект или настройка изменились. Повторите поручение.",
+                409,
+            )
+            if auth.MODE == "account":
+                token = request.headers.get("authorization", "")
+                require(
+                    token.startswith("Bearer ")
+                    and auth.session_identity(token[7:]) == owner,
+                    "Войдите в аккаунт",
+                    401,
+                )
+            current_view = shared_library.project_view(con, owner, current)
+            require(
+                current_view["sharedContext"] == before_context,
+                "Общие основания изменились. Повторите поручение.",
+                409,
+            )
+            search_graph = workflow.search_graph(current_view, query)
+            baseline = workflow.search_result(con, search_graph, owner, proposal)
+            if baseline.answer == rag.UNKNOWN and not baseline.sources:
+                excerpt_candidates = excerpt_intent.candidates(con, search_graph)
+    selected_excerpt = (
+        excerpt_intent.propose(query, excerpt_candidates)
+        if excerpt_candidates
+        else None
+    )
     with edit(owner, pid) as (con, p):
-        result = workflow.execute(con, p, data, intent, method)
+        if use_model or excerpt_enabled:
+            require(
+                p["version"] == basis_version
+                and (not use_model or p.get("localPlanner"))
+                and (not excerpt_enabled or p.get("localExcerpt")),
+                "Проект или настройка изменились. Повторите поручение.",
+                409,
+            )
+            if auth.MODE == "account":
+                token = request.headers.get("authorization", "")
+                require(
+                    token.startswith("Bearer ")
+                    and auth.session_identity(token[7:]) == owner,
+                    "Войдите в аккаунт",
+                    401,
+                )
+        if intent == "spec":
+            shared_library.reject_output(con, owner, p)
+        view = shared_library.project_view(con, owner, p)
+        if use_model or excerpt_enabled:
+            require(
+                view["sharedContext"] == before_context,
+                "Общие основания изменились. Повторите поручение.",
+                409,
+            )
+        confirmed_form = ""
+        if data.formChoice:
+            require(
+                not data.task and not data.proposal and intent != "restricted",
+                "Подтверждение формы применяется только к новому черновику",
+                409,
+            )
+            confirmed_form = form_intent.confirmed(view, query, data.formChoice)
+        if form_candidates:
+            require(
+                form_intent.wants(view, query, intent) == form_candidates,
+                "Список подтверждённых форм изменился. Повторите поручение.",
+                409,
+            )
+            result = workflow.Result(
+                kind="clarify",
+                intent="custom",
+                method=form_intent.METHOD
+                if form_suggestion
+                else "Локальный выбор формы · требуется уточнение",
+                answer=(
+                    "Предлагаю форму «"
+                    + form_suggestion.title
+                    + "». Проверьте изменённое поручение и подтвердите создание черновика."
+                    if form_suggestion
+                    else "Не удалось однозначно выбрать форму. Укажите точный заголовок подтверждённого бланка."
+                ),
+                formSuggestion=form_suggestion,
+            )
+        else:
+            result = workflow.execute(
+                con,
+                view,
+                data,
+                intent,
+                method,
+                principal=owner,
+                model_proposal=proposal,
+                confirmed_form=confirmed_form,
+            )
+        if excerpt_candidates:
+            live_graph = workflow.search_graph(view, query)
+            require(
+                result.kind == "answer"
+                and result.answer == rag.UNKNOWN
+                and not result.sources
+                and excerpt_intent.candidates(con, live_graph) == excerpt_candidates,
+                "Основания для поиска изменились. Повторите поручение.",
+                409,
+            )
+            if selected_excerpt:
+                require(
+                    selected_excerpt in excerpt_candidates, "Недопустимая выдержка", 409
+                )
+                answer, sources = excerpt_intent.render(live_graph, selected_excerpt)
+                result = workflow.Result(
+                    kind="clarify",
+                    intent="search",
+                    answer=answer,
+                    sources=sources,
+                    method=excerpt_intent.METHOD,
+                )
+                if view.get("journey"):
+                    view["journey"][-1]["method"] = excerpt_intent.METHOD
+        shared_library.annotate(
+            result.sources, [d for d in view["docs"] if d.get("shared")]
+        )
+        shared_library.save_view(p, view)
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 
@@ -488,35 +1001,39 @@ def order(
     pid: str, data: tasks.Order, owner: Owner, key: str = "", version: int | None = None
 ):
     with edit(owner, pid) as (con, p):
+        view = shared_library.project_view(con, owner, p)
         require(
             version is None or version == p["version"],
             "Поручение изменилось. Откройте его заново.",
             409,
         )
-        saved = tasks.save_order(p, data, key)
-        artifacts.ensure(con, p, saved)
+        saved = tasks.save_order(view, data, key)
+        artifacts.ensure(con, view, saved)
+        shared_library.save_view(p, view)
     return snapshot_for(owner, p)
 
 
 @app.post(BASE + "/orders/{key}/preference")
 def remember(pid: str, key: str, action: decisions.Preference, owner: Owner):
     with edit(owner, pid) as (con, p):
+        view = shared_library.project_view(con, owner, p)
         require(
             p["version"] == action.version,
             "Поручение изменилось. Откройте его заново.",
             409,
         )
-        saved = find(p["drafts"], key)
-        draft = tasks.assemble(p, saved)
+        saved = find(view["drafts"], key)
+        draft = tasks.assemble(view, saved)
         if action.enabled:
-            artifacts.read(con, pid, draft)
-        decisions.learn(p, draft, action)
+            artifacts.read(con, view, draft)
+        decisions.learn(view, draft, action)
         label = "бланк" if action.target == "template" else "основание подписи"
         artifacts.event(
             saved,
             "Выбор для объекта",
             ("Запомнить · " if action.enabled else "Не применять повторно · ") + label,
         )
+        shared_library.save_view(p, view)
     return snapshot_for(owner, p)
 
 
@@ -533,18 +1050,19 @@ def delete_order(pid: str, key: str, owner: Owner):
 @app.get(BASE + "/orders/{key}/word")
 def word(pid: str, key: str, owner: Owner):
     with database() as con:
-        p = project(con, owner, pid)
+        con.execute("BEGIN")
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
-        return download(artifacts.read(con, pid, draft))
+        return download(artifacts.read(con, p, draft))
 
 
 @app.get(BASE + "/orders/{key}/preview/{number}")
 def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
     with database() as con:
         con.execute("BEGIN")
-        p = project(con, owner, pid)
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
-        data = artifacts.read(con, pid, draft)
+        data = artifacts.read(con, p, draft)
         require(
             draft["artifact"]["sha256"] == sha,
             "Черновик изменился. Откройте его повторно.",
@@ -554,13 +1072,15 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
         result = preview.page(pid, sha, data, number)
     with database() as con:
         # A source could have been revoked during conversion.
-        p = project(con, owner, pid)
+        con.execute("BEGIN")
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         live = tasks.assemble(p, find(p["drafts"], key))
         require(
             live["artifact"].get("sha256") == sha,
             "Документ изменился во время проверки.",
             409,
         )
+        artifacts.read(con, p, live)
     return result
 
 
@@ -568,9 +1088,16 @@ def sheet(pid: str, key: str, number: int, owner: Owner, sha: str):
 def package(pid: str, key: str, owner: Owner):
     with workers, database() as con:
         con.execute("BEGIN")
-        p = project(con, owner, pid)
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
         content = dossier.assemble_zip(con, p, draft)
+    # ZIP assembly may outlive the authorization snapshot. Recheck before issue.
+    with database() as con:
+        con.execute("BEGIN")
+        p = shared_library.project_view(con, owner, project(con, owner, pid))
+        live = tasks.assemble(p, find(p["drafts"], key))
+        require(live["basis"] == draft["basis"], "Основания комплекта изменились.", 409)
+        artifacts.read(con, p, live)
     return Response(
         content,
         media_type="application/zip",
@@ -584,16 +1111,23 @@ def package(pid: str, key: str, owner: Owner):
 @app.get(BASE + "/specification")
 def spec(pid: str, owner: Owner):
     with database() as con:
-        return download(tasks.spreadsheet(project(con, owner, pid)))
+        p = project(con, owner, pid)
+        shared_library.reject_output(con, owner, p)
+        return download(tasks.spreadsheet(p))
 
 
 @app.get(BASE + "/search")
 def search(pid: str, q: str, owner: Owner):
     with database() as con:
+        con.execute("BEGIN")
         p = project(con, owner, pid)
         from .documents import confirmed
 
-        return rag.retrieve(con, p, q[:300], list(confirmed(p)))
+        docs = shared_library.readable(con, owner, p)
+        view = shared_library.read_view(p, docs)
+        return shared_library.annotate(
+            rag.retrieve(con, view, q[:300], list(confirmed(view))), docs
+        )
 
 
 @app.get("/bis-web.html")
@@ -615,6 +1149,8 @@ if (ROOT / "dist").exists():
             )
         if LAB:
             html = html.replace("<head>", '<head><meta name="bis-lab" content="1">')
+        if auth.MODE == "account":
+            html = html.replace("<head>", '<head><meta name="bis-account" content="1">')
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="web")

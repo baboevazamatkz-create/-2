@@ -73,10 +73,12 @@ def main():
     os.umask(0o077)
     os.environ["BIS_LAB"] = "0"
     os.environ["BIS_ACCEPTANCE"] = "0"
+    os.environ["BIS_AUTH_MODE"] = "local"
     if args.mode == "serve":
         if not (ROOT / "dist/index.html").is_file():
             parser.error("Сначала выполните npm run build")
         os.environ["BIS_ACCEPTANCE"] = "1"
+        os.environ["BIS_AUTH_MODE"] = "demo"
         os.environ["STROYSVOD_DB"] = str(ROOT / ".data/acceptance-v1.sqlite3")
         # One pre-bound listening socket. No application code runs before the filter.
         listener = socket.create_server(

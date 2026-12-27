@@ -1,0 +1,79 @@
+name: BIS acceptance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    # Standard GitHub-hosted runner for a public repository; no larger runners.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      BIS_AUTH_MODE: local
+      BIS_ACCEPTANCE: '0'
+      BIS_LAB: '0'
+    steps:
+      - name: Checkout source only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libseccomp2 tesseract-ocr libreoffice-writer libreoffice-calc ghostscript pandoc fonts-dejavu-core
+      - name: Install locked dependencies and checked local resources
+        run: |
+          python -m pip install -r requirements-acceptance.lock
+          npm ci --no-audit --no-fund
+          sh scripts/ocr.sh
+          sh scripts/semantic.sh
+          sh scripts/voice.sh
+          # The opt-in Qwen model is NOT installed in CI; its live test skips.
+      - name: Build and install real Chromium
+        id: prepare
+        run: |
+          npm run build
+          npx --no-install playwright install --with-deps chromium
+          chromium_path="$(node --input-type=module -e 'import {chromium} from "@playwright/test"; console.log(chromium.executablePath())')"
+          test -x "$chromium_path"
+          printf 'CHROMIUM_PATH=%s\n' "$chromium_path" >> "$GITHUB_ENV"
+      - name: Independent API acceptance with local E5 and no IP sockets
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: python scripts/acceptance.py test
+      - name: Independent API acceptance without E5 and with no IP sockets
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: python scripts/acceptance.py test --lexical
+      - name: Full backend regression (no live Qwen)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: python -m unittest discover -v -s tests
+      - name: Full Playwright browser acceptance
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: npm run test:e2e -- --reporter=line
+      - name: Separate account-mode browser acceptance
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: python scripts/test_account_browser.py
+      - name: Standalone offline browser viewer
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: npm run test:web
+      - name: Verify committed source archive
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          python scripts/release.py "$RUNNER_TEMP/bis-ci-release"
+          (cd "$RUNNER_TEMP/bis-ci-release" && sha256sum -c BIS-*.zip.sha256)

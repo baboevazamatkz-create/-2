@@ -15,7 +15,7 @@ from pathlib import Path
 from hashlib import sha256
 from server.storage import database
 import json
-c=TestClient(app)
+c=TestClient(app, client=("127.0.0.1", 50000))
 ref=Path('fixture.json')
 if not ref.exists():
     w=c.post("/api/session").raise_for_status().json()
