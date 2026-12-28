@@ -120,6 +120,12 @@ def verify(data, draft, slots):
             paragraphs = {}
             for hint in draft["formFieldMap"]:
                 value = draft["fields"].get(hint["field"])
+                candidate = draft.get("mappedProvisionalSuggestions", {}).get(hint["field"])
+                if candidate and candidate.get("inCell"):
+                    require(not value and candidate["outputSlot"] == hint["outputSlot"]
+                            and candidate["valueCoordinate"] == hint["valueCoordinate"],
+                            "Непроверенное значение не соответствует карте", 409)
+                    value = {"value": draft_suggestions.in_cell_value(candidate)}
                 if not value:
                     continue
                 slot = indexed.get(hint["field"])
@@ -203,7 +209,8 @@ def render(con, p, draft):
             derived=table_sample.derive(raw,meta["query"],meta["named"])
             require(derived and derived["fingerprint"]==meta["fingerprint"]
                     and derived["layout"]==meta["layout"] and derived["slots"]==meta["slots"]
-                    and derived["fieldMap"]==meta.get("fieldMap", []),
+                    and derived["fieldMap"]==meta.get("fieldMap", [])
+                    and ("fieldFit" not in meta or derived["fieldFit"]==meta["fieldFit"]),
                     "Производная разметка формы изменилась. Выберите образец заново.",409)
             raw,slots=derived["raw"],derived["slots"]
         elif draft["type"] == "custom" and source.get("formProfile"):
@@ -219,6 +226,14 @@ def render(con, p, draft):
         if not derived_layout:
             draft_privacy.verify_retained_ocr(original_for_privacy,raw,source,draft,p)
         values = dict(draft["fields"])
+        mapped = draft.get("mappedProvisionalSuggestions", {})
+        if mapped:
+            require(draft["type"] == "custom" and source.get("tableDerived")
+                    and all(k in values and values[k] is None for k in mapped),
+                    "Непроверенное значение не является подтверждённым полем", 409)
+            draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": mapped})
+            values.update({k: {"value": draft_suggestions.in_cell_value(v)}
+                           for k, v in mapped.items() if v.get("inCell")})
         if draft["type"] != "correspondence" and any(
             s["key"] == "Текст письма" for s in slots
         ):
@@ -298,6 +313,8 @@ def read(con, p, draft):
     docs = {d["id"]: d for d in p["docs"]}
     if draft.get('partial'):
         draft_suggestions.verify_originals(con, p, draft)
+    if draft.get("mappedProvisionalSuggestions"):
+        draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": draft["mappedProvisionalSuggestions"]})
     for key in delivery_index(p, draft):
         doc = docs[key]
         if not doc.get("shared"):

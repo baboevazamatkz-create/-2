@@ -20,9 +20,9 @@ WORK = {
 DESIGN = {"Чертёж", "Редакция", "Лист"}
 
 
-def jobs_for(graph, title):
+def work_subject(query, title):
     """A bare request to create a document is not a factual work selector."""
-    tail = matching.delivery_tail(graph.query)
+    tail = matching.delivery_tail(query)
     if not tail:
         return []
     # Work topic after the deliverable, not words in the form's title or
@@ -51,10 +51,19 @@ def jobs_for(graph, title):
     wanted = matching.terms(subjects[0]) - noise
     if len(wanted) < 2:
         return []
+    return wanted
+
+
+def jobs_for(graph, title):
+    wanted = work_subject(graph.query, title)
+    if not wanted:
+        return []
+    noise = matching.terms("работы работа")
     # The chosen physical record must describe this whole work, not a more
     # extensive composite task that merely contains the requested terms.
     return [r for r in matching.select_jobs(graph, wanted)
             if graph.site and graph.site in r.doc["blocks"]
+            and not re.search(r"\b(?:не|отменен\w*)\b", norm(r.one("Работы")))
             and (matching.terms(row_name(r)) - noise) <= wanted]
 
 
@@ -101,13 +110,10 @@ def _contract(graph, key, template):
     return _trusted(vals, key, template)
 
 
-def resolve(graph, template, job, links):
+def eligible(template):
     """Only uniquely meaningful output slots with compatible source semantics."""
     field_map = template["tableDerived"].get("fieldMap", [])
     counts = Counter(h.get("canonical") for h in field_map)
-    result = {}
-    if graph.blocked or graph.conflicts:
-        return result
     for hint in field_map:
         key = hint.get("canonical")
         label = norm(hint["label"])
@@ -137,6 +143,16 @@ def resolve(graph, template, job, links):
         if hint.get("sourceRole") == "actual" and key in DESIGN:
             # Design identifiers are not proof of actual performance.
             continue
+        if key in IDENTITY or key in WORK:
+            yield hint
+
+
+def resolve(graph, template, job, links):
+    result = {}
+    if graph.blocked or graph.conflicts:
+        return result
+    for hint in eligible(template):
+        key = hint["canonical"]
         if key in IDENTITY:
             options = _contract(graph, key, template["id"])
         elif key in WORK and job:

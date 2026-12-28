@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, mapped_fields, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, mapped_fields, mapped_provisional, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -694,6 +694,17 @@ def assemble(p, order):
         error = "Общее основание недоступно или отозвано. Создайте новое поручение."
         warning.insert(0, error)
     suggestions = draft_suggestions.suggestions(graph, missing, values) if not error and not profiled and not (template and template.get('derivedTable')) else {}
+    mapped_suggestions = (
+        mapped_provisional.resolve(graph, template, job, links, fields)
+        if not error and template and template.get("derivedTable") else {}
+    )
+    if mapped_suggestions:
+        placed = sum(bool(v.get("inCell")) for v in mapped_suggestions.values())
+        warning.append(
+            f"Непроверенные предложения из видимых нативных источников: {placed} в ячейках Word, "
+            f"{len(mapped_suggestions)-placed} отдельно в реестре (нет безопасного места). "
+            "Это не подтверждённые факты."
+        )
     if suggestions:
         warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
@@ -715,6 +726,7 @@ def assemble(p, order):
             error,
             *([shared_context] if shared_context else []),
             *([suggestions, bool(order.get('partial'))] if suggestions else []),
+            *([mapped_suggestions] if mapped_suggestions else []),
             *([order["autoDraft"]] if kind == "correspondence" and order.get("autoDraft") else []),
         ],
         ensure_ascii=False,
@@ -727,7 +739,9 @@ def assemble(p, order):
     blocked = bool(error or graph.blocked)
     if blocked or order.get("paused"):
         artifact = {}
-    body = error if shared_invalid else fill(text, fields)
+    displayed = {**fields, **{key: {"value": draft_suggestions.in_cell_value(value)}
+                               for key, value in mapped_suggestions.items() if value.get("inCell")}}
+    body = error if shared_invalid else fill(text, displayed)
     if not body:
         body = error
     return {
@@ -737,6 +751,7 @@ def assemble(p, order):
         "basis": basis,
         "pending": pending,
         "provisionalSuggestions": suggestions,
+        "mappedProvisionalSuggestions": mapped_suggestions,
         "body": body,
         "title": title,
         "fields": fields,
@@ -760,7 +775,10 @@ def assemble(p, order):
                 )
                 for f in job.get(k)
             ]
-            if kind == "custom" and job and (not layout_only or mapped_job)
+            if kind == "custom" and job and (
+                not layout_only or mapped_job
+                or any(v["key"] in mapped_fields.WORK for v in mapped_suggestions.values())
+            )
             else []
         ),
         "activeTemplate": template_id,

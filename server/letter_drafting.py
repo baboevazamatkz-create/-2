@@ -309,6 +309,12 @@ def propose(query, items):
     tail = tail_from(query)
     if not tail:
         return None
+    # A nominal topic with no permissioned source candidates always yields
+    # exactly the same neutral plan. Don't load the model merely to discard
+    # its wording; when evidence candidates exist, preserve model selection.
+    neutral_without_sources = neutral_plan(query)
+    if neutral_without_sources and not items:
+        return neutral_without_sources
     prompt = json.dumps({"request": tail, "excerpts": public(items)}, ensure_ascii=False)
     if len(prompt) > 3000:
         return None
