@@ -14,7 +14,7 @@ W = forms.W
 SAFE_ACRONYMS = {"ИНН","КПП","ОГРН","ОГРНИП","СРО","ФИО","РФ","БИН","ИИН","АОСР","СП","ГОСТ","НТД","РД","ПД","ИД"}
 PRIVATE = re.compile(r"\b(?:ООО|АО|ИП|ТОО|мы|нами|уже|выполнили|передали|поставили|составили)\b|[«»@]|\d|https?://", re.I)
 PERSON = re.compile(r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:ович|евич|овна|евна)\b|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+|\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.")
-LABEL_START = re.compile(r"^(?:наименован|номер|дат|сведени|перечен|вид|место|характеристик|результат|документ|фамили|должност|подпис|реквизит|об[ъь][её]м|количеств|единиц|адрес|шифр|основани|период|срок|участок|объект|материал|представител|лицо|застройщик|заказчик|подрядчик|генподрядчик|субподрядчик|проектировщик|поставщик|начало|окончание|категори|услови|описани|примечани|к\s+освидетельствовани)\w*", re.I)
+LABEL_START = re.compile(r"^(?:наименован|номер|дат|сведени|перечен|вид|место|характеристик|результат|документ|фамили|должност|подпис|реквизит|об[ъь][её]м|количеств|единиц|адрес|шифр|основани|период|срок|участок|объект|материал|представител|лицо|застройщик|заказчик|подрядчик|генподрядчик|субподрядчик|проектировщик|поставщик|начало|окончание|категори|услови|описани|примечани|проектн|фактическ|планов|расч[её]тн|сметн|договорн|к\s+освидетельствовани)\w*", re.I)
 ASSERTION = re.compile(r"\b(?:завершен[аыо]?|завершён[аыо]?|передан[аыо]?|выполнен[аыо]?|применен[аыо]?|использован[аыо]?|согласован[аыо]?|получен[аыо]?)\b",re.I)
 CUE = re.compile(r"\b(?:наименован|указыва|указать|сведени|перечен|следующ|представител|лицо|место|характеристик|результат|документ|номер|фамили|должност|дата|подпис|реквизит|объем|объём|количеств|единиц|работ|материал|организаци|адрес|шифр|основани|период|срок|участок|проект|чертеж|чертёж|сертификат|паспорт|протокол)\w*", re.I)
 
@@ -101,7 +101,9 @@ def safe_label(raw,explicit=False):
 def participant_roles(label):
     found=[k for k,r in ROLE_RULES.items() if re.search(r,label,re.I)]
     if "Технический заказчик" in found:
-        found=[k for k in found if k!="Заказчик"]
+        residue=re.sub(ROLE_RULES["Технический заказчик"],"",label,flags=re.I)
+        if not re.search(ROLE_RULES["Заказчик"],residue,re.I):
+            found=[k for k in found if k!="Заказчик"]
     if "Генподрядчик" in found or "Субподрядчик" in found:
         found=[k for k in found if k!="Подрядчик"]
     if "Подрядчик" in found and re.search(r"лиц\w*.{0,25}осуществляющ",label,re.I) and "генподряд" not in label.casefold():
@@ -146,6 +148,10 @@ def qualifier(label):
         return "начало"
     if re.search(r"\b(?:окончан|окончен|завершен|завершён)\w*\b",label,re.I):
         return "окончание"
+    if re.search(r"\b(?:проектн|предусмотрен|планов)\w*\b",label,re.I):
+        return "проект"
+    if re.search(r"\bфактическ\w*\b",label,re.I):
+        return "факт"
     return ""
 
 
@@ -286,7 +292,9 @@ class Planner:
     def assign(self,label,source,target,placement,roles):
         if len(self.map)>=FIELD_LIMIT:
             return ""
-        roles=label.roles or roles
+        # A preceding participant section may qualify fields about people or
+        # organization, not nearby work amounts, dates or material values.
+        roles=label.roles or (roles if set(label.keys) & (PERSON_FIELDS | ORG_FIELDS) else [])
         canonical=label.keys[0] if len(label.keys)==1 else None
         key=self._key(label,roles)
         choices=[]
@@ -379,7 +387,8 @@ class Planner:
                 below=_same_span(grid,c,i+1)
                 # A role-only spanning heading can be local context rather
                 # than a second value field when the next row has fields.
-                if label.roles and not label.keys and i+1<len(grid) and any(known.get(x) for x in grid[i+1]):
+                if (label.roles and set(label.keys) <= ({"Подписант"} | ORG_FIELDS)
+                        and j==len(row)-1 and i+1<len(grid) and any(known.get(x) for x in grid[i+1])):
                     continue
                 right=row[j+1] if j+1<len(row) else None
                 target=None;placement="label_cell"
@@ -387,7 +396,7 @@ class Planner:
                     extra=row[j+2] if j+2<len(row) else None
                     if cell_text(right.node).strip() or not extra or known.get(extra) or extra.node in title_parts:
                         target=right;placement="right"
-                if target is None and label.mode=="above" and below and below not in occupied and not known.get(below) and below.node not in title_parts and not right:
+                if target is None and (label.mode=="above" or label.roles) and below and below not in occupied and not known.get(below) and below.node not in title_parts and not right:
                     target=below;placement="below"
                 target=target or c
                 slot=self.assign(label,c,target,placement,contexts.get(i,[]))
