@@ -68,6 +68,9 @@ export type Doc = {
   blocks: string[]
   warnings: string[]
   reviewer?: string
+  readerVersion?: string
+  rereadAt?: string
+  previousReading?: string
   kind: string
   scope: string
   replaces?: string
@@ -136,7 +139,14 @@ export type Order = {
   selections: Record<string, string>
 }
 type Named = { id: string; name: string }
+export type FormFieldHint = {
+  field: string; canonical: string | null; label: string;
+  labelCoordinate: { ref: string }; valueCoordinate: { ref: string };
+  placement: string; participantRoles: string[]; sourceRole: string; confidence: string;
+  choices: { id: string; key: string; participant: string | null; sourceRole: string }[];
+}
 export type Draft = Order & {
+  formFieldMap?: FormFieldHint[]
   autoDraft?: {method: string; edited?: boolean; sources: {name: string; location: string}[]}
   requirements: (Source & { value: string })[]
   conflicts: string[]
@@ -159,6 +169,7 @@ export type Draft = Order & {
   artifact: { sha256?: string; size?: number }
   events?: { time: string; action: string; detail: string }[]
   pending?: (Named & { keys: string[] })[]
+  provisionalSuggestions?: Record<string, Source & { value: string }>
   id: string
   body: string
   created: string

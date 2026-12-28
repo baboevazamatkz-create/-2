@@ -18,7 +18,7 @@ from docx.oxml.ns import qn
 from docx.shared import Emu
 from fastapi import HTTPException
 
-from . import correspondence, forms, matching
+from . import correspondence, form_fields, forms, matching
 from .evidence import current_document, mentioned, norm, ref
 from .extraction import ALIASES
 
@@ -284,21 +284,31 @@ def derive(raw,query,named=False):
     sect=body.find(W+"sectPr")
     removed=0
     title_written=set()
+    planner=form_fields.Planner()
+    paragraphs={node:i for i,node in enumerate(old._element.iter(W+"p"),1)}
+    table_number=0
+
+    def static_only(original):
+        # Retain the existing narrowly recognised printed instructions,
+        # never invent an untracked field outside the physical planner.
+        text,key,_=_schema(original)
+        return text if not key and "{{" not in text else ""
+
     for child in old._element.body:
         if child.tag==W+"p":
-            original=forms.content(child)
+            original=form_fields.paragraph_text(child)
             if child in title_parts:
                 text=title_parts[child];title_written.add(child)
             else:
-                text,key,_=_schema(original)
-                if key:
-                    text+=" {{"+key+"}}"
+                text=planner.paragraph(child,paragraphs[child]) or static_only(original)
                 if original.strip() and not text:
                     removed+=1
             holder=OxmlElement("w:customXml")
             _paragraph(holder,child,text)
             sect.addprevious(holder[0])
         elif child.tag==W+"tbl":
+            table_number+=1
+            rendered=planner.table(child,table_number,title_parts)
             table=OxmlElement("w:tbl")
             _properties(table,child.find(W+"tblPr"),{"tblW","jc","tblInd","tblBorders","shd","tblLayout","tblCellMar","tblLook","bidiVisual","tblCellSpacing"})
             grid=child.find(W+"tblGrid")
@@ -307,26 +317,12 @@ def derive(raw,query,named=False):
             for row in child.findall(W+"tr"):
                 tr=OxmlElement("w:tr")
                 _properties(tr,row.find(W+"trPr"),{"trHeight","cantSplit","tblHeader","gridBefore","gridAfter","wBefore","wAfter","jc","tblCellSpacing"})
-                cells=row.findall(W+"tc")
-                rendered=[]
-                for cell in cells:
-                    original=_cell_text(cell)
+                for cell in row.findall(W+"tc"):
+                    original=form_fields.cell_text(cell)
                     if cell in title_parts:
-                        result=(title_parts[cell],"",True);title_written.add(cell)
-                    else:
-                        result=_schema(original)
-                    rendered.append(list(result))
-                # Convert a recognized label and its immediate value cell to
-                # a named blank, preserving both physical cells and span.
-                for i,(text,key,_) in enumerate(rendered):
-                    if not key:
-                        continue
-                    if i+1<len(cells) and not rendered[i+1][0] and _cell_text(cells[i+1]).strip():
-                        rendered[i+1][0]="{{"+key+"}}"
-                    else:
-                        rendered[i][0]=text+" {{"+key+"}}"
-                for cell,(text,key,_) in zip(cells,rendered):
-                    if _cell_text(cell).strip() and not text:
+                        title_written.add(cell)
+                    text=rendered.get(cell,"") or static_only(original)
+                    if original.strip() and not text:
                         removed+=1
                     tc=OxmlElement("w:tc")
                     _properties(tc,cell.find(W+"tcPr"),{"tcW","gridSpan","vMerge","hMerge","tcBorders","shd","tcMar","vAlign","textDirection","noWrap","fitText","hideMark"})
@@ -341,15 +337,19 @@ def derive(raw,query,named=False):
     out.core_properties.author=""
     out.core_properties.title="Производная разметка формы"
     buf=io.BytesIO();out.save(buf);clean=buf.getvalue()
-    layout,slots=forms.inspect_word(clean,ALIASES)
-    # A complex historical form may have no field names in today's ontology.
-    # Still provide the clean editable physical layout, without fabricating
-    # field identities. Unassigned blank-paragraph candidates are not slots.
-    slots=[s for s in slots if s["key"]]
+    allowed={h["field"]:h for h in planner.map}
+    aliases={**ALIASES,**{name.casefold():name for name in allowed}}
+    layout,slots=forms.inspect_word(clean,aliases)
+    # Empty-cell guesses from inspect_word are not part of this physical plan.
+    slots=[s for s in slots if s["key"] in allowed and s["raw"].startswith("{{")]
+    if len(slots)!=len(allowed) or len({s["key"] for s in slots})!=len(slots):
+        return None
+    for slot in slots:
+        allowed[slot["key"]]["outputSlot"]={k:slot[k] for k in ("id","part","paragraph","start","raw","ref")}
     with zipfile.ZipFile(io.BytesIO(clean)) as z:
         fingerprint=sha256(z.read("word/document.xml")).hexdigest()
     return dict(raw=clean,title=title,layout=layout,slots=slots,
-                fingerprint=fingerprint,removed=removed)
+                fieldMap=planner.map,fingerprint=fingerprint,removed=removed)
 
 
 def recognize(graph,load_original):
@@ -379,7 +379,7 @@ def recognize(graph,load_original):
     d["tableDerived"]=dict(revision=d["revision"],digest=d["digest"],blocks=sorted(d["blocks"]),
                            scope=d["scope"],query=graph.query,title=result["title"],
                            layout=result["layout"],slots=result["slots"],
-                           fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named))
+                           fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named),fieldMap=result["fieldMap"])
     return d
 
 

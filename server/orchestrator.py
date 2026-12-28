@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, form_profiles, letter_drafting, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -263,7 +263,7 @@ def select_form(graph, order):
             not selected["name"].lower().endswith(".docx")
             or (not TAG.findall(text) and not selected.get("derivedTable"))
             or any(
-                k not in (profile["fields"] if profile else KEYS)
+                k not in (profile["fields"] if profile else {slot["key"] for slot in slots} if selected.get("derivedTable") else KEYS)
                 for k in TAG.findall(text)
             )
         ):
@@ -587,6 +587,10 @@ def assemble(p, order):
     warning = list(dict.fromkeys(graph.issues))
     if template and template.get("derivedTable"):
         warning.append("Производная разметка заполненного образца: сохранена геометрия таблиц, перенесены только распознанные названия полей. Прежние значения, подписи, изображения и нераспознанное содержание удалены; уточните пустые ячейки.")
+        hints=template["tableDerived"].get("fieldMap", [])
+        if hints:
+            manual=sum(h["confidence"]=="manual" for h in hints)
+            warning.append(f"Карта физических мест: {len(hints)} полей, из них {manual} требуют уточнения смысла. Это подсказки, не подтверждённые значения.")
         if not template.get("slots"):
             warning.append("Не распознано ни одного поля для автозаполнения. Это только редактируемый пустой макет, заполните ячейки вручную.")
     elif layout_only:
@@ -668,6 +672,9 @@ def assemble(p, order):
     if shared_invalid:
         error = "Общее основание недоступно или отозвано. Создайте новое поручение."
         warning.insert(0, error)
+    suggestions = draft_suggestions.suggestions(graph, missing, values) if not error and not profiled and not (template and template.get('derivedTable')) else {}
+    if suggestions:
+        warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
         [
             kind,
@@ -676,7 +683,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
-            *([template["tableDerived"]["fingerprint"]] if template and template.get("derivedTable") else []),
+            *([template["tableDerived"]["fingerprint"], template["tableDerived"].get("fieldMap", [])] if template and template.get("derivedTable") else []),
             *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"], template["letterDerived"].get("brandRetained"), template["letterDerived"].get("companyName")] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             *([profile, profile_evidence, values] if profiled else []),
@@ -685,6 +692,7 @@ def assemble(p, order):
             requirements,
             error,
             *([shared_context] if shared_context else []),
+            *([suggestions, bool(order.get('partial'))] if suggestions else []),
             *([order["autoDraft"]] if kind == "correspondence" and order.get("autoDraft") else []),
         ],
         ensure_ascii=False,
@@ -705,6 +713,7 @@ def assemble(p, order):
         "artifact": artifact,
         "basis": basis,
         "pending": pending,
+        "provisionalSuggestions": suggestions,
         "body": body,
         "title": title,
         "fields": fields,
@@ -733,6 +742,7 @@ def assemble(p, order):
         ),
         "activeTemplate": template_id,
         "layoutOnly": layout_only,
+        "formFieldMap": template["tableDerived"].get("fieldMap", []) if template and template.get("derivedTable") else [],
         "activeBlock": graph.site,
         "activeCompany": graph.company,
         "authorityOptions": [

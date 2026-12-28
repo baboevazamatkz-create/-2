@@ -306,6 +306,19 @@ export function DraftStatus({ draft: d, unsaved = false }: { draft: Draft; unsav
           {w}
         </div>
       ))}
+      {!!d.formFieldMap?.length && (
+        <details className="map-panel">
+          <summary>Карта полей формы · {d.formFieldMap.length}</summary>
+          <p>Смысловые подсказки не являются подтверждёнными значениями. Неясные поля оставлены пустыми.</p>
+          {d.formFieldMap.map(h => (
+            <div key={h.field}>
+              <b>{h.field}</b>
+              <small>{h.labelCoordinate.ref} → {h.valueCoordinate.ref}</small>
+              <p>{h.canonical || 'Смысл уточнить'}{h.participantRoles.length ? ' · ' + h.participantRoles.join(' / ') : ''}{h.confidence === 'manual' ? ' · нужна проверка' : ' · распознано автоматически'}</p>
+            </div>
+          ))}
+        </details>
+      )}
       {d.artifact.sha256 && !unsaved && (
         <div className="file-proof">
           <ShieldCheck />
