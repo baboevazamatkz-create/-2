@@ -58,16 +58,19 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
   const [error, setError] = useState('')
   const [expanded, expand] = useState(false)
   const [automatic, setAutomatic] = useState(true)
-  const nativeRevision = p.docs.find((d) => d.id === id)?.revision
+  const nativeDoc = p.docs.find((d) => d.id === id)
+  const nativeRevision = nativeDoc?.revision
   type ReadingJob = {
     id: string; state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
-    processed: number; total?: number; error?: string; result_revision?: string
+    revision: string; processed: number; total?: number; error?: string; result_revision?: string
   }
   const [reading, setReading] = useState<ReadingJob | null>(null)
   const [readingBusy, setReadingBusy] = useState(false)
   const [readingHistory, setReadingHistory] = useState<{revision:string;archived:string;status:string;warningCount:number;factCount:number}[]>([])
   const lastReading = useRef('')
   const jobActive = reading?.state === 'queued' || reading?.state === 'running'
+  const waitingRefresh = reading?.state === 'completed' && nativeDoc?.previousReading !== reading.revision
+  const readingLocked = readingBusy || jobActive || waitingRefresh
   useEffect(() => {
     // A backend task keeps running after this document/modal is closed.
     let alive = true
@@ -79,7 +82,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
       void request(base+'/docs/'+id+'/reread').then((job: ReadingJob | null) => {
         if (!alive) return
         setReading(job)
-        if (job?.state === 'completed' && job.result_revision !== nativeRevision && lastReading.current !== job.id) {
+        if (job?.state === 'completed' && nativeDoc?.previousReading !== job.revision && lastReading.current !== job.id) {
           lastReading.current = job.id
           void save('@/workspace', undefined, 'GET')
         }
@@ -187,11 +190,14 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
   const cancelReading = async () => {
     if (!reading || !jobActive) return
     try {
-      setReading(await request(base+'/docs/'+id+'/reread/'+reading.id,'DELETE'))
-      tell('Повторное чтение отменено. Прежняя редакция сохранена.')
+      const next: ReadingJob = await request(base+'/docs/'+id+'/reread/'+reading.id,'DELETE')
+      setReading(next)
+      if (next.state === 'cancelled') tell('Повторное чтение отменено. Прежняя редакция сохранена.')
+      else if (next.state === 'completed') tell('Чтение уже завершилось до отмены.')
     } catch (e) { tell((e as Error).message) }
   }
   const commit = async (status: string) => {
+    if (readingLocked) return tell('Дождитесь окончания чтения или отмените его.')
     if (links.length === 0) return tell('Выберите блок для документа')
     const confirm = facts.map(({ key, value, state, ref }) => ({
       key,
@@ -234,7 +240,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           Оригинал
         </button>
         {nativeRevision && (
-          <button className="btn" disabled={busy || dirty || readingBusy || jobActive}
+          <button className="btn" disabled={busy || dirty || readingLocked}
             title={dirty ? 'Сначала сохраните или отмените изменения' : 'Перечитать оригинал новым способом'}
             onClick={startReading}>Перечитать документ</button>
         )}
@@ -242,7 +248,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         {profileEligible && (
           <button
             className="btn"
-            disabled={busy || dirty}
+            disabled={busy || dirty || readingLocked}
             title={dirty ? 'Сначала сохраните карту и данные формы' : 'Подтвердить назначение полей бланка'}
             onClick={() => open({ type: 'form-profile', id })}
           >
@@ -311,7 +317,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           ))}
           {doc.lines.length === 0 && <p>Извлечённого текста нет.</p>}
         </div>
-        <div className="review-fields stack">
+        <div className="review-fields stack" inert={readingLocked}>
           {field && (
             <div className="notice">
               Сверьте поле «{field}» с оригиналом. Исправление изменит источник для связанных поручений.
@@ -488,10 +494,10 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         </div>
       </div>
       <div className="footer">
-        <button className="btn danger" disabled={busy} onClick={() => commit('rejected')}>
+        <button className="btn danger" disabled={busy || readingLocked} onClick={() => commit('rejected')}>
           Отклонить
         </button>
-        <button className="btn primary" disabled={busy} onClick={() => commit('confirmed')}>
+        <button className="btn primary" disabled={busy || readingLocked} onClick={() => commit('confirmed')}>
           <Check />
           Подтвердить данные
         </button>
