@@ -143,7 +143,10 @@ def mark_document_draft(data):
         seen.add(part)
         if any("черновик" in line.text.casefold() for line in header.paragraphs):
             continue
-        line = header.add_paragraph()
+        first = header.paragraphs[0] if header.paragraphs else None
+        # Reuse a truly empty default header; never replace an existing
+        # graphics-only or text-containing paragraph in a branded form.
+        line = first if first is not None and not first.runs and not first.text.strip() else header.add_paragraph()
         run = line.add_run("ЧЕРНОВИК · для проверки")
         run.bold = True
         run.font.size = Pt(8)
