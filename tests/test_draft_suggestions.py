@@ -69,3 +69,32 @@ class DraftSuggestions(unittest.TestCase):
         self.assertEqual(d["provisionalSuggestions"]["Договор"]["value"],"Д-828")
         raw=self.c.get(self.p+"/orders/"+d["id"]+"/word").raise_for_status().content
         self.assertNotIn("Д-828","\n".join(p.text for p in Document(io.BytesIO(raw)).paragraphs))
+
+    def test_knowledge_requirement_only_for_exact_work_anchor(self):
+        # New arbitrary document heading and explicit semantic field. The
+        # confirmed journal is the factual work anchor, not a prior example.
+        form = Document()
+        form.add_paragraph("Лист контроля изоляции")
+        form.add_paragraph("{{Работы}}")
+        form.add_paragraph("{{Требуется}}")
+        stream = io.BytesIO()
+        form.save(stream)
+        template = upload(self.c, self.p, "Лист контроля изоляции.docx", stream.getvalue(),
+                          "organization", "company", "custom_form")
+        upload(self.c, self.p, "Журнал объекта.txt", "Работы: Монтаж кабельных лотков".encode(),
+               "project", "site", "journal")
+        regulation = self.raw("Регламент лотков.txt", "Работы: Монтаж кабельных лотков\nТребуется: Контроль соединения Л-77",
+                              "knowledge", "rules", "standard")
+        self.raw("Регламент труб.txt", "Работы: Монтаж напорных труб\nТребуется: ЧУЖОЕ ТРЕБОВАНИЕ",
+                 "knowledge", "rules", "standard")
+        d = self.draft(type="custom", query="Составь Лист контроля изоляции на Монтаж кабельных лотков",
+                       template=template["id"])
+        self.assertIsNone(d["fields"]["Требуется"])
+        self.assertEqual(d["provisionalSuggestions"]["Требуется"]["value"], "Контроль соединения Л-77")
+        self.assertEqual(d["provisionalSuggestions"]["Требуется"]["doc"], regulation["id"])
+        self.assertTrue(d["provisionalSuggestions"]["Требуется"]["provisional"])
+        raw = self.c.get(self.p+"/orders/"+d["id"]+"/word").raise_for_status().content
+        text = "\n".join(p.text for p in Document(io.BytesIO(raw)).paragraphs)
+        self.assertIn("НЕ ПРОВЕРЕНО", text)
+        self.assertIn("Контроль соединения Л-77", text)
+        self.assertNotIn("ЧУЖОЕ ТРЕБОВАНИЕ", text)
