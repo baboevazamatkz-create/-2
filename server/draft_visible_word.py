@@ -113,3 +113,32 @@ def blocked_draft_package(z):
                            "sdt","hyperlink","bookmarkStart","bookmarkEnd","proofErr")}
     return any(n.tag in banned for path in z.namelist() if forms.PART.fullmatch(path)
                for n in forms.xml(z.read(path)).iter())
+
+def proof_digest(text):
+    from hashlib import sha256
+    return sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
+
+
+def manifest(data, aliases):
+    """Parser-worker-only metadata. It contains no extra copy of source text."""
+    from hashlib import sha256
+    from .excerpt_visibility import MAX_SOURCE, word_lines
+
+    if len(data) > MAX_SOURCE:
+        return {}
+    try:
+        visible = word_lines(data, draft_pairs=True)
+    except Exception:
+        # Optional strict proof cannot prevent ordinary ingestion.
+        return {}
+    rows = {}
+    for location, raw in sorted(visible):
+        text = " ".join(raw.split())
+        pair = re.fullmatch(r"(.{1,45}?)\s*[:=|]\s*(.+)", text)
+        if pair and pair[1].lower().strip(" .:") in aliases and pair[2].isprintable():
+            rows[location] = proof_digest(text)
+        if len(rows) > 250:
+            # No partially authoritative coverage.
+            return {}
+    return {"policy": "visible-word-pairs-v1", "digest": sha256(data).hexdigest(),
+            "lines": rows} if rows else {}
