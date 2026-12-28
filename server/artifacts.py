@@ -183,7 +183,8 @@ def render(con, p, draft):
             meta=source["tableDerived"]
             derived=table_sample.derive(raw,meta["query"],meta["named"])
             require(derived and derived["fingerprint"]==meta["fingerprint"]
-                    and derived["layout"]==meta["layout"] and derived["slots"]==meta["slots"],
+                    and derived["layout"]==meta["layout"] and derived["slots"]==meta["slots"]
+                    and derived["fieldMap"]==meta.get("fieldMap", []),
                     "Производная разметка формы изменилась. Выберите образец заново.",409)
             raw,slots=derived["raw"],derived["slots"]
         elif draft["type"] == "custom" and source.get("formProfile"):
