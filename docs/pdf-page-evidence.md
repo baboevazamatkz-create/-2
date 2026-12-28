@@ -45,8 +45,8 @@ tables stay separate, including identical material names. Horizontally merged
 cells retain their spans. Broken grids, vertically merged or overlapping regions,
 connected stray drawing lines, noisy/too-small regions, and unruled specifications
 may not be recognized. Limit: 4 regions, 120 cells, 12M high-resolution pixels,
-8 independent isolated number rereads (different scale), 28 seconds worker OCR
-budget and 40 seconds isolated-process timeout per requested page. Limits and
+8 independent isolated number rereads (different scale), 34 seconds worker
+work deadline including geometry and 40 seconds isolated-process timeout per requested page. Limits and
 unread cells remain visible. Independent rereads can disagree even at high OCR
 confidence, so both raw readings are shown rather than selecting a quantity.
 Matching readings still do not establish accuracy.
@@ -58,3 +58,38 @@ volume or AOSR from image-only tables. This is a page-selective engine that futu
 orchestration can call after resolving the requested source and physical page;
 no automatic sheet selection is claimed. A source may require a separate visual
 inspection even when its ordinary page traversal reported all pages visited.
+
+### Irregular and connected engineering-table regions
+
+Closed-cell geometry alone misses real CAD exports where the grid is connected to
+sheet borders, columns/rows are merged, or several specifications share one
+sheet. The reader now independently clusters repeated horizontal/vertical line
+extents with continuously crossing visible dividers. It can expand a fragment
+only when repeated wider strokes and both visible outer dividers support the
+larger region. Gaps in the dividers separate stacked tables; a single surrounding
+frame cannot merge them. Vector edge coordinates are optional fallback, and must
+be corroborated by nearly continuous visible raster ink. Strong independently
+supported raster candidates skip the expensive vector parse. A geometry-only
+local diagnostic (`detect_page_regions(data, physical_page)`) returns candidate
+boxes and counts, not document content or confirmed structure.
+
+An irregular region is **not** a closed-cell grid. Its OCR crop includes a bounded
+heading margin, clipped so it cannot include a neighboring selected table; long
+grid strokes are suppressed on an OCR copy only. The original zoomed crop stays
+available for comparison. Tesseract PSM 6 provides raw OCR lines with every word's
+physical rectangle. An independent PSM 11 repeat at a tighter physical crop and changed rendering
+scale is attempted after first-pass regions, within remaining time. Incidental
+closed grids may be skipped to reserve pixel budget for these region retries.
+Both segmentations are retained separately; an
+OCR line is not an engineering row/column correspondence. Do not use these rows
+as material quantities or AOSR data. Header/title cues identify possible tables;
+regions with text-and-number rows but no recognized heading remain unclassified,
+and drawing-only grids without these cues are not returned as specifications.
+
+Limits remain one requested physical page, four candidate crops, 120 closed-grid
+cells, and 12M total high-resolution pixels (up to 3M per irregular crop). Each
+irregular OCR pass returns at most 60 lines/200 words. The work deadline including
+geometry is 34 seconds and the isolated-process wall timeout remains 40 seconds.
+An expired budget or ambiguous grid can still leave a source unread. No automatic
+mark-to-physical-page selection, semantic material/quantity association or verified
+volume calculation is implemented by this reader.

@@ -3,8 +3,10 @@ import { request, useApp, type Detail } from './model'
 
 type Cell = { ref: string; row: number; column: number; bbox: number[]; text: string;
   confidence: number | null; status: 'unverified'; warning: string; second_reading?: string }
+type OCRWord = { text: string; bbox: number[]; confidence: number; second_reading?: string; warning?: string }
+type OCRRow = { ref: string; bbox: number[]; text: string; confidence: number; warning: string; words: OCRWord[] }
 type Reading = { page: number; revision: string; source_sha256: string; status: 'unverified'; warnings: string[];
-  tables: { ref: string; bbox: number[]; cells: Cell[]; preview_png?: string }[] }
+  tables: { ref: string; bbox: number[]; cells: Cell[]; preview_png?: string; mode?: 'closed' | 'region'; detected_type?: 'table-like' | 'unclassified'; rows?: OCRRow[]; alternate_rows?: OCRRow[]; alternate_warning?: string }[] }
 
 // Optional read-only page inspection, not a second review/confirmation flow.
 export function VisualTables({doc, active}: {doc: Detail; active: string}) {
@@ -48,6 +50,10 @@ export function VisualTables({doc, active}: {doc: Detail; active: string}) {
         {t.preview_png && <details><summary>Увеличенный фрагмент оригинала</summary>
           <div style={{overflow:'auto',maxHeight:'50vh'}}><img style={{maxWidth:'none'}} src={'data:image/png;base64,'+t.preview_png} alt={t.ref+' · графический фрагмент оригинала'} /></div>
         </details>}
+        {t.mode === 'closed' && t.detected_type === 'unclassified' && <small>Назначение замкнутой сетки не установлено; не считать спецификацией.</small>}
+        {t.mode === 'region' && <div className="notice"><b>{t.detected_type==='unclassified'?'Неклассифицированная сетка':'Возможная таблица'}</b><p>Границы ячеек неоднозначны. Ниже только OCR-строки из увеличенной области; столбцы и объёмы не установлены.</p></div>}
+        {t.rows?.map(r=><div key={r.ref} className="map-panel"><small>{r.ref}</small><p>{r.text}</p><small>{r.warning}</small>{r.words.filter(w=>w.warning).map((w,i)=><small className="orange" key={i}> «{w.text}»{w.second_reading!==undefined?' / '+(w.second_reading||'не прочитано'):''}: {w.warning}</small>)}</div>)}
+        {!!t.alternate_rows?.length && <details className="map-panel"><summary>Независимое повторное OCR области</summary><small>{t.alternate_warning}</small>{t.alternate_rows.map(r=><div key={r.ref}><small>{r.ref}</small><p>{r.text}</p><small>{r.warning}</small></div>)}</details>}
         {[...new Set(t.cells.map(c=>c.row))].map(row=><div key={row} className="extracted-row" aria-label={'Визуальная строка '+row}>
           {t.cells.filter(c=>c.row===row).map(c=><span key={c.ref} style={{flexGrow:c.bbox[2]-c.bbox[0],flexBasis:0,overflowWrap:'anywhere'}} title={c.ref}>
             {c.text || '—'}
