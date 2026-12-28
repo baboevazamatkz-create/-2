@@ -92,6 +92,15 @@ def valid_request(tail, entry):
     anchor, sentence = entry["anchor"], entry["sentence"]
     if not isinstance(anchor, str) or not 8 <= len(anchor) <= 240 or tail.count(anchor) != 1:
         return False
+    start = tail.index(anchor)
+    end = start + len(anchor)
+    if ((start and tail[start - 1].isalnum() and anchor[0].isalnum())
+            or (end < len(tail) and tail[end].isalnum() and anchor[-1].isalnum())):
+        return False
+    # A selected phrase must never drop an immediately preceding negation
+    # or exception and turn it into an opposite request.
+    if re.search(r"\b(?:не|без|кроме|исключая)\s+$", tail[:start], re.I):
+        return False
     if not isinstance(sentence, str) or not 12 <= len(sentence) <= 250:
         return False
     if not sentence.startswith("Просим ") or not sentence.endswith("."):
@@ -108,6 +117,14 @@ def valid_request(tail, entry):
     if not re.fullmatch(r"[а-яё]+(?:ть|ти|чь|ться|тись)", action):
         return False
     anchors = set(WORD.findall(anchor))
+    normalized_anchor = {normword(w) for w in anchors}
+    normalized_body = {normword(w) for w in words}
+    if ({"не", "без", "кроме", "исключая"} & normalized_anchor) != (
+        {"не", "без", "кроме", "исключая"} & normalized_body
+    ):
+        return False
+    if any(any(c.isdigit() for c in token) and token not in words for token in anchors):
+        return False
     return all(normword(w) in FUNCTION or anchored_word(w, anchors) for w in words)
 
 
