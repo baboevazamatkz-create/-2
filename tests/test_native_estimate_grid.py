@@ -142,6 +142,77 @@ class NativeEstimate(unittest.TestCase):
             self.assertNotIn("Объём",{v["key"] for v in d["mappedPlan"]["context"]},d["mappedPlan"])
             self.output(d)
 
+    def test_hidden_monetary_tail_detected_by_visibility_only(self):
+        raw=estimate([
+            ["Раздел 5. Узел (У-49)"],
+            work(1,"Монтаж фасонных деталей",0.186,"100 м3"),
+            work(2,"Монтаж фасонных деталей",18.82,"м3",code="ФССЦ-01-07-0112"),
+            ["У-50"],work(3,"Монтаж фасонных деталей",0.999,"100 м3"),
+        ])
+        w=load_workbook(io.BytesIO(raw));sheet=w.active
+        sheet.column_dimensions.group("F","M",hidden=True)
+        # Deliberately do not leave recognizable hidden cost headers.
+        # If hidden values were used, this would look like conflicting
+        # quantities/work/party rather than a cost estimate.
+        sheet["F2"]="Кол."
+        sheet["J2"]="Работы"
+        sheet["F7"]="НЕ_ЧИТАТЬ_СКРЫТОЕ_999999"
+        sheet["J7"]="НЕ_ЧИТАТЬ_СКРЫТОЕ_999999"
+        sheet["M7"]="=999999*999"
+        b=io.BytesIO();w.save(b)
+        doc=upload(self.c,self.p,"Смета скрытые колонки.xlsx",b.getvalue(),"project","site","estimate",confirm=False)
+        self.assertTrue(doc["native_estimate"]["complete"])
+        self.assertEqual(len(doc["native_estimate"]["records"]),3)
+        head=doc["native_estimate"]["records"][0]["header"]
+        self.assertEqual(head["layout"],"visible-five-hidden-tail")
+        self.assertEqual(head["hiddenTrailingColumns"],list(range(6,14)))
+        self.assertEqual(set(head["labels"]),{"number","code","name","unit","qty"})
+        self.assertNotIn("НЕ_ЧИТАТЬ_СКРЫТОЕ",json.dumps(doc,ensure_ascii=False))
+        d=self.draft("Подготовь АОСР на монтаж фасонных деталей У-49")
+        self.assertEqual(next(v["value"] for v in d["mappedPlan"]["context"] if v["key"]=="Объём"),"18,6 м³")
+        self.assertNotIn("НЕ_ЧИТАТЬ_СКРЫТОЕ",json.dumps(d["mappedPlan"],ensure_ascii=False))
+        _,text=self.output(d)
+        self.assertNotIn("НЕ_ЧИТАТЬ_СКРЫТОЕ",text)
+        self.assertNotIn("18,82",text)
+
+    def test_no_hidden_tail_or_ambiguous_visible_grid_not_estimate_proof(self):
+        for hidden,ambiguous,name in ((False,False,"Обычная таблица.xlsx"),(True,True,"Неоднозначная смета.xlsx")):
+            w=Workbook();sheet=w.active
+            sheet.append(["№ пп","Обоснование","Наименование","Кол." if ambiguous else "Ед. изм.","Кол."])
+            sheet.append(["Э-77"])
+            sheet.append([1,"ФЕР01-09-001","Нанесение покрытия","100 м2",0.34])
+            if hidden:
+                sheet["F1"]="Скрытый текст"
+                sheet["G3"]="СКРЫТЫЕ ДАННЫЕ"
+                sheet.column_dimensions.group("F","G",hidden=True)
+            buf=io.BytesIO();w.save(buf)
+            doc=upload(self.c,self.p,name,buf.getvalue(),"project","site","estimate",confirm=False)
+            self.assertNotIn("native_estimate",doc)
+            self.assertNotIn("СКРЫТЫЕ ДАННЫЕ",json.dumps(doc,ensure_ascii=False))
+
+    def test_text_headers_keep_currency_styles_and_numeric_locale_is_not_currency(self):
+        raw=estimate([["Секция С-28"],work(1,"Укладка панелей",0.127),
+                      ["Секция С-29"],work(2,"Укладка панелей",0.248)])
+        w=load_workbook(io.BytesIO(raw)); sheet=w.active
+        sheet["A2"]="№ п.п."
+        sheet["D2"]="Ед. измер."
+        for cell in sheet[2]:
+            cell.number_format='[$₽-419]0.00'
+        sheet["E7"].number_format='[$-419]0.000'
+        sheet["E9"].number_format='[$₽-419]0.00'
+        buf=io.BytesIO();w.save(buf)
+        doc=upload(self.c,self.p,"Смета форматы.xlsx",buf.getvalue(),"project","site","estimate",confirm=False)
+        records=doc["native_estimate"]["records"]
+        self.assertTrue(doc["native_estimate"]["complete"])
+        self.assertTrue(records[0]["literalQuantity"])
+        self.assertFalse(records[1]["literalQuantity"])
+        d=self.draft("Подготовь АОСР на укладку панелей С-28")
+        self.assertEqual(next(v["value"] for v in d["mappedPlan"]["context"] if v["key"]=="Объём"),"12,7 м")
+        self.output(d)
+        d=self.draft("Подготовь АОСР на укладку панелей С-29")
+        self.assertNotIn("Объём",{v["key"] for v in d["mappedPlan"]["context"]})
+        self.output(d)
+
     def test_ambiguous_repeated_header_vetoes_old_grid(self):
         src=self.source([
             ["Секция С-19"], work(1,"Укладка панелей",0.125),

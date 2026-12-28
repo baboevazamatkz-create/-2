@@ -760,7 +760,7 @@ class Reader:
         elif ext == "xlsx":
             from openpyxl import load_workbook
             from hashlib import sha256
-            from .estimate_grid import Scanner, POLICY, MAX_RECORDS, CURRENCY_FORMAT
+            from .estimate_grid import Scanner, POLICY, MAX_RECORDS, monetary_number_format
 
             estimate_recognized = False
             estimate_incomplete = False
@@ -781,7 +781,7 @@ class Reader:
                     formula_rows = set()
                     missing_formula = False
                     hidden_format = False
-                    estimate_scan = Scanner(sheet.title)
+                    estimate_scan = Scanner(sheet.title, hidden_columns={c-1 for c in hidden_cols})
 
                     def visible_rows():
                         nonlocal missing_formula, hidden_format
@@ -800,7 +800,7 @@ class Reader:
                                     values.append(None)
                                     continue
                                 number_format=str(getattr(value,"number_format",""))
-                                if CURRENCY_FORMAT.search(number_format):
+                                if monetary_number_format(value.value, number_format):
                                     # Price/percent display formatting is not
                                     # a literal physical quantity if it
                                     # mistakenly occupies an essential cell.
