@@ -560,7 +560,8 @@ def assemble(p, order):
         if automatic_meta and not letter_drafting.current(graph, template, value, automatic_meta):
             error = "Основания, редакция бланка или текст автоматического черновика изменились. Очистите текст и составьте письмо заново."
         body_value = correspondence.assertion(
-            value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited"))
+            value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited")),
+            neutral=bool(automatic_meta and automatic_meta.get("neutral"))
         ) if value else None
         fields[correspondence.BODY] = body_value
         values[correspondence.BODY] = [body_value] if body_value else []
@@ -639,7 +640,9 @@ def assemble(p, order):
         elif template and template["status"] == "review":
             warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
-            ("Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. "
+            (("Нейтральный текст составлен по теме поручения; нет подтверждения фактов или конкретного решения. "
+              if order["autoDraft"].get("neutral") else
+              "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ")
              if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
             + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
         )

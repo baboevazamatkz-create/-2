@@ -674,10 +674,14 @@ def execute(
                 body, meta = generated
                 active.update(correspondenceText=body, autoDraft=meta, partial=True,
                               template=selected["id"], templateRevision=selected["revision"])
-                artifacts.event(active, "Черновик", "Текст составлен локальной моделью, требует проверки.",
-                                method=letter_drafting.METHOD)
-                result.method = letter_drafting.METHOD
-                result.answer = "Составлен черновик на выбранном бланке. Проверьте текст, пропуски и основания перед использованием."
+                artifacts.event(active, "Черновик", "Текст составлен автоматически, требует проверки.",
+                                method=meta["method"])
+                result.method = meta["method"]
+                result.answer = (
+                    "Составлен нейтральный черновик по указанной теме. Уточните желаемое решение и факты, если нужно конкретное уведомление."
+                    if meta.get("neutral") else
+                    "Составлен черновик на выбранном бланке. Проверьте текст, пропуски и основания перед использованием."
+                )
             elif not form_error:
                 result.answer = "Локальная модель не смогла безопасно составить текст по поручению. Уточните цель письма или заполните черновик вручную."
     elif intent in FOLLOW:
