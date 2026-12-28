@@ -89,6 +89,57 @@ def design_cover(d):
                             r["text"].strip(),re.I) for r in rows)
 
 
+OFFER_HEADING = re.compile(
+    r"^(?:коммерческое\s+предложение|кп|бланк\s+(?:коммерческого\s+предложения|кп))"
+    r"(?:\s*(?:№|n[°o]\.?)\s*[^\s]+)?"
+    r"(?:\s+от\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4})?"
+    r"(?:\s+(?:на|по)\s+[^\n.!?;]{1,100})?\s*[:.]?$",re.I)
+RFQ_SUBJECT = re.compile(
+    r"^(?:тема\s*:\s*)?(?:о\s+)?(?:запрос\w*|предоставлени\w*)\s+"
+    r"(?:коммерческ\w*\s+предложени\w*|кп)\b",re.I)
+RFQ_BODY = re.compile(
+    r"\b(?:просим|прошу|запрашиваем)\b.{0,45}\b"
+    r"(?:предостав\w*|направ\w*|представ\w*|подготов\w*|высл\w*)\b"
+    r".{0,80}\b(?:коммерческое\s+предложение|коммерческие\s+предложения|кп)\b",re.I|re.S)
+GREETING = re.compile(r"^(?:уважаем\w*|добрый день|здравствуйте)\b",re.I)
+OTHER_HEADING = re.compile(r"^(?:акт|протокол|приказ|договор|ведомость|смета)\b",re.I)
+
+
+def rfq_document(doc, text):
+    """A short RFQ subject or letter salutation + request, never a clause
+    inside an unrelated document that merely mentions an offer."""
+    for rows in (doc.get("layout",[]),doc.get("lines",[])):
+        candidates=[r["text"] for r in rows if r.get("ref","").startswith(("Абзац","Таблица"))]
+        for raw in candidates[:30]:
+            line=" ".join(raw.split())
+            if OTHER_HEADING.match(line):
+                break
+            if RFQ_SUBJECT.match(line):
+                return True
+            if GREETING.match(line):
+                if RFQ_BODY.search(text):
+                    return True
+                break
+    return False
+
+
+def offer_heading(doc):
+    """Explicit native deliverable, not a filename or incidental RFQ phrase."""
+    for rows in (doc.get("layout",[]),doc.get("lines",[])):
+        candidates=[r["text"] for r in rows if r.get("ref","").startswith(("Абзац","Таблица"))]
+        for raw in candidates[:30]:
+            line=" ".join(raw.split())
+            if GREETING.match(line):
+                break
+            if OFFER_HEADING.fullmatch(line):
+                return True
+            # An unrelated explicit form title before a later mention of an
+            # offer must not be reclassified as the offer itself.
+            if OTHER_HEADING.match(line):
+                break
+    return False
+
+
 def classify(d):
     name = d["name"].lower()
     text = "\n".join(l["text"] for l in d["lines"][:100]).lower()
@@ -101,11 +152,14 @@ def classify(d):
             return "letter_form"
     if re.search(r"образец|входящ|архивн|пример заполн", source):
         return "archive"
-    if (
-        not slots
-        and re.search("коммерческ.*предложени|\\bкп\\b", name)
-        and name.endswith(".docx")
-    ):
+    rfq = name.endswith(".docx") and rfq_document(d,text)
+    if rfq and not any(s["key"] == "Текст письма" and s["raw"].startswith(("{{","[[")) for s in slots):
+        # Completed outgoing request for an offer is correspondence
+        # evidence/sample, not a reusable commercial-proposal form. Its
+        # safe native letter layout can still be derived independently.
+        return "other"
+    native_offer = name.endswith(".docx") and offer_heading(d)
+    if not slots and native_offer and not rfq:
         return "offer_form"
     if slots or "{{" in text or "[[" in text:
         if re.search(r"^\s*(?:приказ|доверенност)", head[:70]):
@@ -130,7 +184,7 @@ def classify(d):
                           and l["text"].strip() and not re.search(r"\{\{|\[\[|_{3,}", l["text"])
                           and not re.match(r"^\s*(?:ооо|тоо|ао|оао|пао|ип)\b", l["text"], re.I)), "")
             source = title or head
-        if re.match(r"^коммерческ.{0,10}предложени", source) or any(s["key"] == "Текст предложения" for s in slots):
+        if not rfq and (native_offer or any(s["key"] == "Текст предложения" for s in slots)):
             return "offer_form"
         if re.match(r"^(?:аоср\b|акт\w*\s+(?:освидетельствовани\w*\s+)?скрыт\w*)", source):
             return "aosr_form"

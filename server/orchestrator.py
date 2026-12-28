@@ -178,6 +178,19 @@ def select_form(graph, order):
                 else ("organization", "project", "knowledge")
             ).index(d["scope"]),
         )
+        # Prefer an actual, reviewed, own-organization blank AOSR over the
+        # generic knowledge example of this exact purpose. Never promote an
+        # old filled form (or a bare title/unknown map) just because of scope.
+        # Multiple incompatible own blanks retain the same rank and clarify;
+        # an explicitly selected file is resolved by ID below as before.
+        if kind == "aosr":
+            own_blank = (correspondence.own_scope_document(graph,d)
+                         and d["status"] == "confirmed" and not d.get("facts")
+                         and bool(d.get("slots")) and not d.get("warnings")
+                         and all(s.get("key") and s.get("raw","").startswith(("{{","[[","_"))
+                                 for s in d["slots"])
+                         and table_sample._plausible(d,order["query"]))
+            priority=(priority[0],0 if own_blank else priority[1]+1)
         org_priority = 0 if (
             correspondence.own_scope_document(graph, d) or (
                 d["scope"] == "organization"
