@@ -16,7 +16,8 @@ from . import extraction, party_names
 from .evidence import ref
 from .projects import require
 
-_POLICY="separate-party-columns-v1"
+_WORKER_POLICY="separate-party-columns-v1"
+_POLICY="separate-party-columns-party-block-v2"
 _HEADING=re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?(?:адреса и банковские реквизиты(?: сторон)?|юридические адреса и реквизиты(?: сторон)?|адреса и реквизиты сторон|реквизиты и адреса сторон)\s*[:.]?\s*$",re.I)
 _PAGE=re.compile(r"^Стр\. ([1-9]\d*)(?: · [1-9]\d*)?$")
 _ADDRESS=re.compile(r"^(место нахождения|местонахождение|юридический адрес|почтовый адрес|адрес организации|адрес)(?=\s|[:–—-]|$)\s*[:–—-]?\s*(.*)$",re.I)
@@ -25,6 +26,12 @@ _ADDRESS_KEYS={"место нахождения":"Место нахождени�
                "адрес организации":"Адрес из реквизитов договора","адрес":"Адрес из реквизитов договора"}
 _ADDR_CUE=re.compile(r"(?i)(?:\b(?:г|ул|д|оф|стр|корп|кв|п|пос|р-н|обл|респ|пер|пр-кт)\.|\b(?:город|улица|дом|офис|помещение|корпус|строение|район|область|республика|край|поселок|переулок|проспект|шоссе|территория|квартал)\b)")
 _FORBID=re.compile(r"(?i)(?:@|https?://|\b(?:телефон|факс|e-mail|email|контакт|директор|подписант|подпись|в лице|банк|бик|р/с|к/с|расч[её]тный сч[её]т|корреспондентский сч[её]т)\b|\bтел[.]?(?=\s|:|$)|(?:\+?7|8)\s*\(?\d{3}\)?[\s-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}|\+\d|\d{10,})")
+# The legal-party block ends at an explicit financial or representative
+# subsection. Ordinary phone/contact rows are not a boundary: actual
+# stationery may place them between postal addresses and tax IDs.
+_SUBSECTION=re.compile(r"^\s*(?:банковские реквизиты(?: стороны| организации)?|реквизиты банка|банк(?: получателя)?|наименование банка|бик|р\s*/\s*с|к\s*/\s*с|р\.\s*/\s*с|к\.\s*/\s*с|расч[её]тный сч[её]т|корреспондентский сч[её]т|подписант|подпись|представитель(?: стороны| организации)?|в лице|генеральный директор|директор|с уважением)(?=\s|[№:–—-]|$)",re.I)
+_OCR_OOO=re.compile(r"(?<!\w)[ОO0]{3}\s*(?P<quoted>"+party_names.QUOTED+r")",re.I)
+_LEGAL_PREFIX=re.compile(r"^(?:"+party_names.SHORT+r"|[ОO0]{3}|"+party_names.LONG+r")(?=\s|[«\"„]|$)",re.I)
 _ID_ONLY=re.compile(r"^(ИНН|КПП|ОГРН)\s*[:№]?\s*(\d{9,15})\s*$",re.I)
 _ID_PAIR=re.compile(r"^ИНН\s*[:№]?\s*(\d{10}|\d{12})\s*[/;,]\s*КПП\s*[:№]?\s*(\d{9})\s*$",re.I)
 _ID_PAIR_ALT=re.compile(r"^ИНН\s*/\s*КПП\s*[:№]?\s*(\d{10}|\d{12})\s*/\s*(\d{9})\s*$",re.I)
@@ -90,7 +97,7 @@ def run_worker(raw,page):
         if len(proc.stdout)>1_000_000:
             return None
         data=json.loads(proc.stdout)
-        if data.get("policy")==_POLICY and data.get("page")==page:
+        if data.get("policy")==_WORKER_POLICY and data.get("page")==page:
             return data
     except (ValueError,TypeError,OSError,subprocess.SubprocessError):
         pass
@@ -141,15 +148,60 @@ def heading(rows,parties):
     if not matches or len({m[0] for m in matches})!=1:
         return None
     role,n,proof=min(matches,key=lambda m:m[1])
-    other={i for p in parties if p["role"]!=role for i in aliases(p)}
-    # If the other contractual company's exact legal alias occurs in this
-    # crop, it is not a geometrically isolated party block.
-    joined=compact(" ".join(r["text"] for r in rows))
-    for m in party_names.LEGAL.finditer(joined):
-        ident=party_names.exact_identity(m[0])
-        if ident and tuple(ident) in other:
-            return None
     return role,proof,rows[start+n:]
+
+
+def party_block(a,b,parties,role):
+    """Joint physical legal-party block, never another entity's fields.
+
+    Bank/representative subsections often follow the legal IDs. If either
+    OCR pass sees an explicit subsection boundary, truncate *both* passes
+    at its earliest physical y-coordinate. An ambiguous third legal name
+    above that shared boundary invalidates the column, even when only one
+    pass recognises it. Explicit full and short aliases of this party may
+    repeat; no new alias or entity is assigned by mere proximity.
+    """
+    declared=[p for p in parties if p["role"]==role]
+    if len(declared)!=1:
+        return None
+    allowed=aliases(declared[0])
+    boundaries={}
+    for method,rows in (("6",a),("4",b)):
+        hit=next((r for r in rows if _SUBSECTION.match(compact(r["text"]))),None)
+        if hit:
+            boundaries[method]=evidence([hit])
+    cut=min(v["bbox"][1] for v in boundaries.values()) if boundaries else None
+    blocks=[]
+    for rows in (a,b):
+        block=[r for r in rows if cut is None or r["bbox"][3]<=cut]
+        joined=compact(" ".join(r["text"] for r in block))
+        for match in party_names.LEGAL.finditer(joined):
+            ident=party_names.exact_identity(match[0])
+            if not ident or tuple(ident) not in allowed:
+                return None
+        # A common OCR confusable in the legal form is also a warning of
+        # a possible distinct company heading, never a new matched alias.
+        for match in _OCR_OOO.finditer(joined):
+            ident=party_names.exact_identity("ООО "+match["quoted"])
+            if not ident or tuple(ident) not in allowed:
+                return None
+        # A standalone legal-form prefix with an unreadable/unquoted name
+        # might be a new heading. Do not assume it denotes the same entity.
+        # Allow a wrapped known alias only when its exact quoted name is
+        # recoverable from the same first three physical rows.
+        for i,row in enumerate(block):
+            if not _LEGAL_PREFIX.match(compact(row["text"])):
+                continue
+            part=compact(" ".join(r["text"] for r in block[i:i+3]))
+            match=party_names.LEGAL.match(part)
+            ident=party_names.exact_identity(match[0]) if match else None
+            if not ident:
+                ocr_match=_OCR_OOO.match(part)
+                ident=party_names.exact_identity("ООО "+ocr_match["quoted"]) if ocr_match else None
+            if not ident or tuple(ident) not in allowed:
+                return None
+        blocks.append(block)
+    return blocks[0],blocks[1],{"endY":cut,"boundaryProof":boundaries}
 
 
 def address_shape(text):
@@ -178,6 +230,8 @@ def field_rows(rows):
         found[k]={"value":v,**evidence(group)}
     for i,row in enumerate(rows):
         text=compact(row["text"])
+        if _SUBSECTION.match(text):
+            break
         pair=_ID_PAIR.fullmatch(text) or _ID_PAIR_ALT.fullmatch(text)
         if pair:
             for key,value in (("ИНН",pair[1]),("КПП",pair[2])):
@@ -205,7 +259,7 @@ def field_rows(rows):
             # phone/contact or an unlabeled unrelated paragraph is excluded.
             prev=group[-1]["bbox"]
             height=prev[3]-prev[1]
-            if nextrow["bbox"][1]-prev[3]>max(20,1.8*height) or not continuation(nxt):
+            if nextrow["bbox"][1]-prev[3]>max(20,1.8*height) or _SUBSECTION.match(nxt) or not continuation(nxt):
                 break
             group.append(nextrow);value+=" "+nxt
         if address_shape(compact(value)):
@@ -232,10 +286,15 @@ def prove_gate(parsed,parties,role):
         found_role=a[0]
         if found_role in columns:
             return None,"same-party-in-both-columns"
-        columns[found_role]={"side":side,"region":col["region"],"headingProof":{"6":a[1],"4":b[1]}}
+        block=party_block(a[2],b[2],parties,found_role)
+        if not block:
+            return None,side+"-foreign-entity-before-boundary"
+        ar,br,boundary=block
+        columns[found_role]={"side":side,"region":col["region"],"headingProof":{"6":a[1],"4":b[1]},
+                             "partyBlock":boundary}
         if found_role!=role:
             continue
-        x,y=field_rows(a[2]),field_rows(b[2])
+        x,y=field_rows(ar),field_rows(br)
         for k in _FIELD_ORDER:
             if k in x and y.get(k) and x[k]["value"]==y[k]["value"] and same_area(x[k]["bbox"],y[k]["bbox"]):
                 # All declared legal forms supported here are organizations,
@@ -269,7 +328,7 @@ def extract_proof(raw,page,candidate):
 def candidate_key(candidate):
     if not candidate or candidate.get("proofKind")!="pdf-first-raster":
         return ""
-    return digest({k:candidate[k] for k in ("doc","revision","sourceDigest","formalRole","proof")})
+    return digest({"requisitesPolicy":_POLICY,**{k:candidate[k] for k in ("doc","revision","sourceDigest","formalRole","proof")}})
 
 
 def cached(cache,key,calculate):
