@@ -1,0 +1,283 @@
+"""Conservative free-form local drafting: requests plus exact, attributed excerpts.
+
+Model output is never an execution instruction. The draft is not an assertion
+that the user's description or the applicability of a quoted source is true.
+"""
+import json
+import re
+from dataclasses import asdict
+from hashlib import sha256
+
+from . import correspondence, excerpt_intent, knowledge, local_intent
+from .documents import FORMS
+from .evidence import current_document
+
+METHOD = "Локальная Qwen3-4B · автоматически составленный черновик"
+MAX_REQUESTS = 3
+MAX_SOURCES = 3
+MAX_CITATION = 240
+WORD = re.compile(r"[^\W_]+(?:[-/][^\W_]+)*", re.UNICODE)
+# Only neutral connective words may be supplied by the model independently
+# of a user's content. Actions are open-ended, not a registry of document types.
+FUNCTION = set("просим и или в на для к до с со у от по об о при также пожалуйста".split())
+# Prohibit factual side clauses, implied causal assertions, external commands,
+# and wording that purports to sign/approve/confirm a real document.
+ASSERTIVE = re.compile(
+    r"\b(?:что|поскольку|так\s+как|в\s+связи\s+с|ввиду|из-за|"
+    r"по\s+причине|несмотря|уже|нами|мы|был\w*|будет|является|"
+    r"установлено|подтверждено|гарантируем|утверждаем|подписано)\b", re.I
+)
+# This is a deliberately limited morphological fold, not semantic equivalence.
+# In particular no prefix-only similarity or embeddings can grant a new word.
+SUFFIXES = sorted({
+    "ировании", "ирования", "ирование", "ировать",
+    "овании", "ования", "ование", "овать", "ованию",
+    "ении", "ения", "ение", "ению", "ением",
+    "ании", "ания", "ание", "анию", "анием",
+    "ить", "ать", "ять", "или", "али", "яли",
+    "ами", "ями", "ого", "ему", "ому", "ыми", "ими",
+    "ых", "их", "ая", "ую", "ое", "ые", "ий", "ый", "ой",
+    "ам", "ям", "ах", "ях", "ом", "ем", "ов", "ев",
+    "а", "я", "ы", "и", "у", "ю", "е", "о",
+}, key=lambda s: (-len(s), s))
+TYPE = re.compile(
+    r"^(?:пожалуйста[, ]+)?(?:подготов|состав|оформ|сдела|созда|напиш|сформир|"
+    r"сгенерир)\w*\b.{0,70}?\b(?:письм\w*|уведомлени\w*|запрос\w*)\b",
+    re.I,
+)
+BASIS = re.compile(
+    r"\b(?:на основании|согласно|ссылаясь на|из документов|по документам|"
+    r"по договору|из базы|с уч[её]том|со ссылкой|по регламенту)\b", re.I
+)
+
+
+def digest(value):
+    return sha256(value.encode("utf-8")).hexdigest()
+
+
+def tail_from(query):
+    if not isinstance(query, str) or not 0 < len(query) <= 600:
+        return ""
+    found = TYPE.match(query.strip())
+    return query.strip()[found.end():].strip() if found else ""
+
+
+def normword(word):
+    return word.casefold().replace("ё", "е")
+
+
+def folded(word):
+    word = normword(word)
+    if not re.fullmatch(r"[а-я]+", word):
+        return word
+    for suffix in SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[:-len(suffix)]
+    return word
+
+
+def anchored_word(word, anchors):
+    # Preserve every ID, number, and proper name exactly. No new numbers,
+    # spelling guesses or stemming of names/identifiers.
+    if word in anchors or normword(word) in {normword(x) for x in anchors}:
+        return True
+    if any(c.isdigit() for c in word) or not word.islower():
+        return False
+    return folded(word) in {folded(x) for x in anchors if x.islower() and x.isalpha()}
+
+
+def valid_request(tail, entry):
+    if not isinstance(entry, dict) or set(entry) != {"anchor", "sentence"}:
+        return False
+    anchor, sentence = entry["anchor"], entry["sentence"]
+    if not isinstance(anchor, str) or not 8 <= len(anchor) <= 240 or tail.count(anchor) != 1:
+        return False
+    if not isinstance(sentence, str) or not 12 <= len(sentence) <= 250:
+        return False
+    if not sentence.startswith("Просим ") or not sentence.endswith("."):
+        return False
+    # A single request sentence, not generated assertions about circumstances.
+    # Numeric dots, URLs, quotes and parenthesized claims are deliberately manual.
+    body = sentence[len("Просим "):-1]
+    if not re.fullmatch(r"[а-яА-ЯёЁa-zA-Z0-9 /-]+", body) or ASSERTIVE.search(body):
+        return False
+    words = WORD.findall(body)
+    if len(words) < 2 or len(words) > 30 or "  " in body:
+        return False
+    action = words[1] if words[0] == "не" and len(words) > 2 else words[0]
+    if not re.fullmatch(r"[а-яё]+(?:ть|ти|чь|ться|тись)", action):
+        return False
+    anchors = set(WORD.findall(anchor))
+    return all(normword(w) in FUNCTION or anchored_word(w, anchors) for w in words)
+
+
+def valid_statement(tail, value):
+    # User-provided assertion only after an explicit "что ..." or direct quote.
+    # The model cannot turn an arbitrary noun topic into a factual statement.
+    if not isinstance(value, str) or not 12 <= len(value) <= 300 or tail.count(value) != 1:
+        return False
+    start = tail.index(value)
+    before = tail[:start]
+    return bool(re.search(r"\bчто\s+$|[«\"]$", before, re.I))
+
+
+def source_candidates(con, graph):
+    if graph.blocked or graph.conflicts or not BASIS.search(graph.query):
+        return []
+    return [
+        item for item in excerpt_intent.candidates(con, graph)
+        if len(item.text) <= MAX_CITATION
+    ][:MAX_SOURCES]
+
+
+def public(items):
+    return [{"handle": "e" + str(i), "excerpt": item.text}
+            for i, item in enumerate(items, 1)]
+
+
+def schema(items):
+    return {
+        "type": "object",
+        "properties": {
+            "requests": {
+                "type": "array", "maxItems": MAX_REQUESTS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "anchor": {"type": "string", "maxLength": 240},
+                        "sentence": {"type": "string", "maxLength": 250},
+                    },
+                    "required": ["anchor", "sentence"], "additionalProperties": False,
+                },
+            },
+            "statements": {
+                "type": "array", "maxItems": 2,
+                "items": {"type": "string", "maxLength": 300},
+            },
+            "evidence": {
+                "type": "array", "maxItems": len(items),
+                "items": {"type": "string", "enum": [p["handle"] for p in public(items)] or [""]},
+            },
+        },
+        "required": ["requests", "statements", "evidence"],
+        "additionalProperties": False,
+    }
+
+
+def validate(query, items, raw):
+    tail = tail_from(query)
+    if not tail or not isinstance(raw, str) or len(raw.encode("utf-8")) > 8192:
+        return None
+    raw = raw.strip()
+    if raw.endswith("[end of text]"):
+        raw = raw[:-len("[end of text]")].strip()
+
+    def unique(pairs):
+        result = {}
+        for k, v in pairs:
+            if k in result:
+                raise ValueError("duplicate")
+            result[k] = v
+        return result
+
+    try:
+        value = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict) or set(value) != {"requests", "statements", "evidence"}:
+        return None
+    requests, statements, evidence = value["requests"], value["statements"], value["evidence"]
+    if not all(isinstance(v, list) for v in (requests, statements, evidence)):
+        return None
+    if len(requests) > MAX_REQUESTS or len(statements) > 2 or len(evidence) > len(items):
+        return None
+    if not requests and not statements:
+        return None
+    if not all(valid_request(tail, r) for r in requests):
+        return None
+    if not all(valid_statement(tail, s) for s in statements):
+        return None
+    if len({r["sentence"] for r in requests}) != len(requests) or len(set(statements)) != len(statements):
+        return None
+    offered = {"e" + str(i): item for i, item in enumerate(items, 1)}
+    if not all(isinstance(s, str) and s in offered for s in evidence) or len(set(evidence)) != len(evidence):
+        return None
+    selected = [offered[s] for s in evidence]
+    return {"requests": [r["sentence"] for r in requests],
+            "statements": statements, "sources": [asdict(item) for item in selected]}
+
+
+def propose(query, items):
+    tail = tail_from(query)
+    if not tail:
+        return None
+    prompt = json.dumps({"request": tail, "excerpts": public(items)}, ensure_ascii=False)
+    if len(prompt) > 3000:
+        return None
+    return validate(query, items, local_intent.complete(prompt, schema(items), "drafting"))
+
+
+def materialize(query, graph, selected_template, plan):
+    """Server renders exact quotes and keeps a provenance manifest. No AI facts."""
+    if not plan or graph.blocked or graph.conflicts or not selected_template:
+        return None
+    sources = []
+    lines = list(plan["requests"])
+    lines += ["По сведениям из поручения (требуется проверить): «" + s + "»." for s in plan["statements"]]
+    for item in plan["sources"]:
+        doc = next((d for d in graph.docs if d["id"] == item["doc"] and
+                    d["revision"] == item["revision"] and d["digest"] == item["digest"]), None)
+        if not doc:
+            return None
+        lines.append("Выдержка для сверки («" + doc["name"] + "», " + item["location"] +
+                     "): «" + item["text"] + "».")
+        sources.append({**item, "name": doc["name"]})
+    try:
+        value = correspondence.text("\n\n".join(lines))
+    except Exception:
+        return None
+    if not value:
+        return None
+    return value, {
+        "method": METHOD, "queryDigest": digest(query), "textDigest": digest(value),
+        "template": selected_template["id"], "templateRevision": selected_template["revision"],
+        "templateDigest": selected_template["digest"], "sources": sources,
+    }
+
+
+def current(graph, selected, value, meta):
+    """Recheck live authorized context on assembly and every artifact reissue."""
+    if not isinstance(meta, dict) or graph.blocked or graph.conflicts or not selected:
+        return False
+    if (meta.get("method") != METHOD or meta.get("queryDigest") != digest(graph.query)
+            or meta.get("textDigest") != digest(value)
+            or meta.get("template") != selected["id"]
+            or meta.get("templateRevision") != selected["revision"]
+            or meta.get("templateDigest") != selected["digest"]):
+        return False
+    sources = meta.get("sources")
+    if not isinstance(sources, list) or len(sources) > MAX_SOURCES:
+        return False
+    seen = set()
+    for item in sources:
+        if not isinstance(item, dict):
+            return False
+        doc = next((d for d in graph.docs if d["id"] == item.get("doc")), None)
+        if not doc or doc["kind"] in FORMS | {"archive"} or doc["status"] != "confirmed":
+            return False
+        if (doc["revision"] != item.get("revision") or doc["digest"] != item.get("digest")
+                or doc["name"] != item.get("name") or doc.get("warnings")
+                or not current_document(graph.p["id"], doc)):
+            return False
+        text, location = item.get("text"), item.get("location")
+        if (not isinstance(text, str) or not isinstance(location, str)
+                or digest(text) != item.get("text_digest") or knowledge.mask(text) != text
+                or location in doc.get("uncertain", [])
+                or location in {f["ref"] for f in doc["facts"]}
+                or (doc["id"], location, text) in seen):
+            return False
+        seen.add((doc["id"], location, text))
+        if not any(loc == location and raw == text and clean == raw
+                   for _, loc, raw, clean in knowledge.fragments(doc)):
+            return False
+    return True
