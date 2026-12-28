@@ -135,7 +135,8 @@ def select_form(graph, order):
     kind = order["type"]
     choices = FORM_KINDS[kind]
     ranked = []
-    for d in graph.docs:
+    pending = (correspondence.recognized_layouts(graph, order["template"]) + correspondence.derived_layouts(graph, order["template"])) if kind == "correspondence" else matching.pending_layouts(graph) if kind == "custom" else []
+    for d in graph.docs + pending:
         if d["kind"] not in choices or not current_document(graph.p["id"], d):
             continue
         if kind == "correspondence" and not correspondence.eligible(graph, d):
@@ -173,7 +174,11 @@ def select_form(graph, order):
                 else ("organization", "project", "knowledge")
             ).index(d["scope"]),
         )
-        ranked.append(((-score,) if kind == "custom" else priority, d))
+        org_priority = 0 if (
+            d["scope"] == "organization"
+            and (graph.p.get("own") or graph.company) in d["blocks"]
+        ) else 1
+        ranked.append(((-score, org_priority) if kind == "custom" else priority, d))
     ranked.sort(key=lambda pair: pair[0])
     supplied = order["template"]
     selected = None
@@ -268,10 +273,13 @@ def assemble(p, order):
     title = (
         matching.heading(template) if kind == "custom" and template else TITLES[kind]
     )
+    layout_only = kind == "custom" and bool(template and template["status"] == "review")
     profiled = kind == "custom" and bool(template and template.get("formProfile"))
     profile_values, profile_evidence = {}, []
     profile = form_profiles.profile_for(template) if profiled else None
-    if profiled:
+    if layout_only:
+        jobs, job, links = [], None, {}
+    elif profiled:
         jobs, job, profile_values, profile_evidence, profile_error = (
             form_profiles.resolve(graph, template, order, title)
         )
@@ -325,7 +333,7 @@ def assemble(p, order):
         graph.authority(kind, own.get("kind", "Генподрядчик"))
         if kind == "offer"
         else []
-        if kind == "correspondence"
+        if kind == "correspondence" or layout_only
         else graph.authority(kind)
     )
     choice = order.get("authority")
@@ -336,6 +344,9 @@ def assemble(p, order):
         graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
 
     def source(key):
+        if layout_only:
+            # Field semantics in an automatically recognised blank form are unverified.
+            return []
         if kind == "correspondence":
             # Do not guess the addressee, contractual amount, dates or signatory.
             if key not in correspondence.CONTEXT:
@@ -540,6 +551,8 @@ def assemble(p, order):
         if keys:
             pending.append({"id": d["id"], "name": d["name"], "keys": keys})
     warning = list(dict.fromkeys(graph.issues))
+    if layout_only:
+        warning.append("Автоматически распознан пустой бланк собственной организации. Значения полей и смысл назначения не подтверждены; создан только незаполненный черновик.")
     if template:
         # An existing printed value survives XML substitution. Reviewing the extracted
         # text does not edit the original, so check its raw value even after correction.
@@ -583,6 +596,10 @@ def assemble(p, order):
                 )
                 break
     if kind == "correspondence":
+        if template and template.get("derivedLayout"):
+            warning.append("Разметка автоматически получена из ранее оформленного письма. Старые реквизиты, содержание, подпись и содержательные изображения не перенесены. " + ("Сохранён ведущий логотип по структуре образцов; сверьте его." if template["letterDerived"]["logoRetained"] else "Логотип не перенесён без достаточного основания."))
+        elif template and template["status"] == "review":
+            warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
             "Текст письма предоставлен пользователем, не подтверждён источниками. Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
         )
@@ -619,6 +636,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
+            *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"]] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             *([profile, profile_evidence, values] if profiled else []),
             text,
@@ -672,6 +690,7 @@ def assemble(p, order):
             else []
         ),
         "activeTemplate": template_id,
+        "layoutOnly": layout_only,
         "activeBlock": graph.site,
         "activeCompany": graph.company,
         "authorityOptions": [

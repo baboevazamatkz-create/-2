@@ -1,3 +1,4 @@
+import { openChatDraft } from './chat-helper'
 import { openUploadedReview } from './word-fixture'
 import { test, expect } from '@playwright/test'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -51,7 +52,7 @@ test('Три базы · новый проект, девять Word и Excel, о
       await input.press('Enter')
     }
     await ask('Какая сумма отведена на разработку котлована под фундамент Ф-2?')
-    const answer = page.locator('.reply-body')
+    const answer = page.locator('.reply-body').last()
     await expect(answer).toContainText('120 м³')
     await expect(answer).toContainText('совпадает')
     console.log(await answer.innerText())
@@ -61,6 +62,7 @@ test('Три базы · новый проект, девять Word и Excel, о
       ['Подготовь АОСР на устройство фундамента Ф-2', 'КЖ-22'],
     ]) {
       await ask(q)
+      await openChatDraft(page)
       await expect(page.locator('.paper')).toContainText(needle)
       await expect(page.locator('.file-proof')).toBeVisible()
       const download = page.waitForEvent('download')
@@ -95,7 +97,8 @@ test('Терминал · телефон, загрузка примера и ч�
     ['АОСР на Ф-2', 'КЖ-22'],
   ]) {
     await rail.getByText(name, { exact: true }).click()
-    await expect(page.getByRole('dialog')).toContainText(needle, { timeout: 40000 })
+    if (name === 'Составить КП' || name === 'АОСР на Ф-2') { await openChatDraft(page); await expect(page.getByRole('dialog')).toContainText(needle, { timeout: 40000 }) }
+    else await expect(page.getByTestId('chat-turn').last()).toContainText(needle, {timeout:40000})
     await page.keyboard.press('Escape')
   }
 })

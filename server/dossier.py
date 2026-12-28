@@ -6,7 +6,7 @@ from hashlib import sha256
 from html import escape
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from . import artifacts, shared_library
+from . import artifacts, correspondence, matching, shared_library
 from .documents import KINDS, confirmed
 from .evidence import Evidence
 from .projects import require
@@ -17,9 +17,18 @@ def delivery_index(p, draft):
     sources = {}
     approved = {doc["id"]: doc for doc in confirmed(p)}
 
+    layout_only = {}
+    if draft["type"] == "correspondence":
+        graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
+        layout_only = {d["id"]: d for d in correspondence.recognized_layouts(graph, draft["activeTemplate"]) + correspondence.derived_layouts(graph, draft["activeTemplate"])}
+    elif draft["type"] == "custom" and draft.get("layoutOnly"):
+        graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
+        layout_only = {d["id"]: d for d in matching.pending_layouts(graph)}
+
     def add(key, purpose):
-        require(key in approved, "Источник отозван. Обновите черновик.", 409)
-        doc = approved[key]
+        layout = purpose == "Бланк" and key == draft["activeTemplate"] and key in layout_only
+        require(key in approved or layout, "Источник отозван. Обновите черновик.", 409)
+        doc = layout_only[key] if layout else approved[key]
         if key not in sources:
             sources[key] = dict(
                 id=key,
@@ -28,6 +37,8 @@ def delivery_index(p, draft):
                 version=doc["version"],
                 revision=doc["revision"],
                 checked=doc.get("checked"),
+                **({"layoutOnly": True} if layout else {}),
+                **({"derivedLayout": True, "originalIncluded": False} if layout and doc.get("derivedLayout") else {}),
                 reasons=[],
                 sha256=doc["digest"],
                 **(
@@ -96,7 +107,7 @@ def html_report(info):
             f'<tr><td>{esc(key)}</td><td>{esc(field["value"])}</td><td><a href="{doc["file"]}">{esc(doc["name"])}</a> · версия {doc["version"]} · {esc(field["ref"])}</td></tr>'
         )
     docs = [
-        f'<li><a href="{s["file"]}">{esc(s["name"])}</a> · {esc(s["kind"])} · {esc(", ".join(s["reasons"]))}</li>'
+        (f'<li>{esc(s["name"])} · исходный пример, не включён в комплект</li>' if s.get("derivedLayout") else f'<li><a href="{s["file"]}">{esc(s["name"])}</a> · {esc(s["kind"])} · {esc(", ".join(s["reasons"]))}</li>')
         for s in info["sources"].values()
     ]
     checks = [
@@ -167,6 +178,8 @@ def assemble_zip(con, p, draft):
                 "Не удалось подтвердить целостность оригинала. Архив не выдан.",
                 409,
             )
+            if source.get("derivedLayout"):
+                continue
             ext = source["name"].rsplit(".", 1)[-1].lower()
             if ext not in (
                 "docx",
@@ -190,12 +203,12 @@ def assemble_zip(con, p, draft):
     with ZipFile(buf) as archive:
         require(
             archive.testzip() is None
-            and len(archive.namelist()) == 3 + len(sources)
+            and len(archive.namelist()) == 3 + sum(not s.get("derivedLayout") for s in sources.values())
             and sha256(archive.read("draft.docx")).hexdigest()
             == manifest["draftSha256"]
             and all(
                 sha256(archive.read(s["file"])).hexdigest() == s["sha256"]
-                for s in sources.values()
+                for s in sources.values() if not s.get("derivedLayout")
             ),
             "Комплект не прошёл проверку",
             409,

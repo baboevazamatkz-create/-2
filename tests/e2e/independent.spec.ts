@@ -1,3 +1,4 @@
+import { openChatDraft } from './chat-helper'
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { wordFixture, uploadFixture } from './word-fixture'
@@ -50,6 +51,7 @@ d.save(sys.argv[-1])
     await input.press('Enter')
   }
   await ask('Оформи лист наладки ' + marker + ' по балансировке ротора')
+  await openChatDraft(page)
   await expect(page.locator('.paper')).toContainText('контроль вибрации')
   const first = page.waitForEvent('download')
   await page.getByText('Скачать Word').click()

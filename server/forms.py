@@ -136,7 +136,12 @@ def inspect_word(data, aliases):
                     if len(slots) > 250:
                         raise ValueError("Более 250 мест заполнения. Разделите форму.")
     letter_heading = any(re.search(r"письм|исходящ|корреспонденц|бланк", l["text"], re.I) for l in lines[:30])
-    if (not slots or letter_heading) and not any(s["key"] == "Текст письма" for s in slots):
+    company_frame = any(
+        "колонтитул" in l["ref"].lower()
+        and re.search(r"\b(?:ООО|АО|ОАО|ПАО|ИП|ТОО|ИНН|КПП|БИН)\b|фирменн|организаци|компани|@|телефон", l["text"], re.I)
+        for l in lines
+    )
+    if (not slots or letter_heading or company_frame) and not any(s["key"] == "Текст письма" for s in slots):
         for i, ref, index in reversed(blank_body[:20]):
             # The blank location is metadata, never a fabricated OCR/source line.
             lines.insert(index, {"ref": ref, "text": ""})

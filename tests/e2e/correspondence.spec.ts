@@ -1,3 +1,4 @@
+import { openChatDraft } from './chat-helper'
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { wordFixture, uploadFixture } from './word-fixture'
@@ -55,6 +56,7 @@ d.save(sys.argv[-1])
   })
   await prompt.fill(question)
   await prompt.press('Enter')
+  await openChatDraft(page)
   const draft = page.getByRole('dialog',{name:'Письмо по форме организации'})
   const body = draft.getByLabel('Текст письма (ввод пользователя, не подтверждённые факты)')
   const userText = 'Просим согласовать оформление пропусков для монтажной бригады.\nСписок передадим отдельно.'
@@ -125,6 +127,7 @@ d.save(sys.argv[-1])
   const prompt=page.getByLabel('Поручение',{exact:true}).last()
   await prompt.fill('Сделать письмо в адрес заказчика')
   await prompt.press('Enter')
+  await openChatDraft(page)
   const draft=page.getByRole('dialog',{name:'Письмо по форме организации'})
   await expect(draft.getByText('Бланк: '+name,{exact:true})).toBeVisible()
   await expect(draft.getByText(/Уточните тему и цель письма/)).toBeVisible()

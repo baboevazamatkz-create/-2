@@ -134,6 +134,18 @@ def cell(value):
     return "" if value is None else str(value).strip()
 
 
+PDF_MAX_PAGES = 300
+PDF_BATCH_PAGES = 8
+PDF_NATIVE_BATCH_PAGES = 40
+PDF_GLOBAL_SECONDS = 600
+MAX_TEXT_CHARS = 150000
+MAX_TEXT_LINES = 3501
+
+
+class TextBudgetExceeded(ValueError):
+    pass
+
+
 class Reader:
     def __init__(self):
         self.lines = []
@@ -146,6 +158,8 @@ class Reader:
         self.uncertain = []
         self.warnings = set()
         self.ocr_calls = 0
+        self.ocr_budget_hit = False
+        self.pdf_coverage = None
         # Bound the total OCR budget as well as each external call.
         self.ocr_deadline = time.monotonic() + 32
 
@@ -155,8 +169,8 @@ class Reader:
             if not text:
                 continue
             self.chars += len(text)
-            if self.chars > 150000 or len(self.lines) > 3500:
-                raise ValueError("Слишком много текста. Разделите файл на части.")
+            if self.chars > MAX_TEXT_CHARS or len(self.lines) >= MAX_TEXT_LINES:
+                raise TextBudgetExceeded("Слишком много текста. Разделите файл на части.")
             loc = f"{ref} · {n}" if "\n" in raw else ref
             self.lines.append(dict(ref=loc, text=text))
             if (
@@ -206,6 +220,7 @@ class Reader:
         currency = {}
         header = {}
         columns = {}
+        pair_group = ""
         for n, row in enumerate(rows, 1):
             if n > 5000:
                 raise ValueError("Разделите таблицу на части до 5000 строк.")
@@ -221,6 +236,33 @@ class Reader:
                 for i, k in enumerate(labels)
             }
             keys.update({i: "сумма" for i, m in money.items() if m})
+            # A row consisting of explicit label/value pairs is not a
+            # column header. Preserve each cell's exact row citation, and keep
+            # vertically continued fields bound only to an explicit work anchor.
+            populated = [(i, v) for i, v in enumerate(values) if v]
+            explicit = []
+            if len(populated) >= 2 and len(populated) % 2 == 0:
+                for (i, label), (_, value) in zip(populated[::2], populated[1::2]):
+                    key = labels[i]
+                    if key not in ALIASES or value.lower().strip(" .:") in ALIASES:
+                        explicit = []
+                        break
+                    explicit.append((key, value))
+            # Once a header is established, two-column data may coincidentally
+            # look like key/value cells, so only reset for multiple explicit pairs.
+            if explicit and (not columns or len(explicit) >= 2):
+                columns, header, currency = {}, {}, {}
+                anchors = [v for k, v in explicit if ALIASES[k] == "Работы"]
+                if anchors:
+                    pair_group = ref if len(anchors) == 1 else ""
+                self.line(ref, " | ".join(values), extract_pairs=False)
+                if len(anchors) > 1:
+                    self.warnings.add(ref + " · несколько видов работ в одной строке: проверьте связи вручную")
+                    continue
+                for key, value in explicit:
+                    self.fact(key, value, ref, pair_group)
+                continue
+            pair_group = ""
             if any(money.values()):
                 currency = {i: m[1] for i, m in money.items() if m}
             self.line(
@@ -228,7 +270,9 @@ class Reader:
                 " | ".join(values).strip(" |"),
                 extract_pairs=not (columns or header or len(keys) >= 2),
             )
-            if len(keys) >= 2 and any(
+            if len(keys) >= 2 and (
+                (any(ALIASES.get(k) == "Работы" for k in keys.values()) and not any(ALIASES.get(k) in {"Объём", "Сумма"} for k in keys.values()))
+                or any(
                 k
                 in (
                     "дата",
@@ -240,6 +284,7 @@ class Reader:
                     "полномочия",
                 )
                 for k in keys.values()
+                )
             ):
                 header = {}
                 columns = keys
@@ -292,7 +337,8 @@ class Reader:
         self.ocr = True
         remaining = self.ocr_deadline - time.monotonic()
         if self.ocr_calls >= 12 or remaining < 2:
-            self.warnings.add(ref + " · не выполнено OCR: разделите документ для полного чтения")
+            self.ocr_budget_hit = True
+            self.warnings.add(ref + " · не выполнено OCR: исчерпан лимит распознавания страницы")
             return 0
         self.ocr_calls += 1
         if image.width * image.height > 22_000_000:
@@ -391,7 +437,7 @@ class Reader:
             else:
                 self.warnings.add(ref + " · смешанная страница: текст и OCR графики, сверьте оригинал")
 
-    def read(self, ext, data):
+    def read(self, ext, data, first_page=1, last_page=None):
         stream = io.BytesIO(data)
         if ext in ("docx", "xlsx"):
             with zipfile.ZipFile(stream) as z:
@@ -419,9 +465,19 @@ class Reader:
                 if " · ячейка" not in line["ref"]:
                     self.line(line["ref"], line["text"])
             for i, table in enumerate(doc.tables, 1):
-                self.table(
-                    ([c.text for c in row.cells] for row in table.rows), f"Таблица {i}"
-                )
+                seen_cells = set()
+                def physical_rows():
+                    for row in table.rows:
+                        values = []
+                        for c in row.cells:
+                            if c._tc in seen_cells:
+                                values.append("")
+                                self.warnings.add(f"Таблица {i} · объединённые ячейки прочитаны один раз; проверьте связи строк")
+                            else:
+                                seen_cells.add(c._tc)
+                                values.append(c.text)
+                        yield values
+                self.table(physical_rows(), f"Таблица {i}")
             # Keep table coordinates for maps, even when a label was in another cell.
             for l in self.layout:
                 if " · ячейка" in l["ref"] and any(
@@ -439,6 +495,7 @@ class Reader:
                         break
                     ref = f"Рисунок Word {i + 1}"
                     before = len(self.lines)
+                    start_facts = len(self.facts)
                     try:
                         image = Image.open(io.BytesIO(z.read(name)))
                         self.image(image, ref)
@@ -449,6 +506,12 @@ class Reader:
                         Image.DecompressionBombError,
                     ):
                         pass
+                    image_facts = self.facts[start_facts:]
+                    anchors = sum(f["key"] == "Работы" for f in image_facts)
+                    for f in image_facts:
+                        f["group"] = ref if anchors <= 1 else f["ref"]
+                    if image_facts:
+                        self.warnings.add(ref + " · OCR текста рисунка; связь с соседней строкой акта не установлена")
                     if len(self.lines) == before:
                         self.warnings.add(ref + " · текст не распознан")
         elif ext == "xlsx":
@@ -476,36 +539,76 @@ class Reader:
             import pdfplumber
             import pypdfium2 as pdf
 
-            with pdf.PdfDocument(data) as doc, pdfplumber.open(stream) as tabular:
-                if len(doc) > 100:
-                    raise ValueError("До 100 страниц в одном PDF")
-                for i in range(len(doc)):
-                    page = doc[i]
-                    text = page.get_textpage().get_text_bounded()
-                    ref = f"Стр. {i + 1}"
-                    before = len(self.lines)
-                    if text.strip():
-                        self.line(ref, text)
-                        if re.search(
-                            r"(?i)наименование|объ[её]м|количество|единиц|кол-во|дата работ",
-                            text,
-                        ):
-                            for n, table in enumerate(
-                                tabular.pages[i].extract_tables(), 1
+            with pdf.PdfDocument(data) as doc:
+                total = len(doc)
+                limit = min(total, PDF_MAX_PAGES, last_page or PDF_MAX_PAGES)
+                if not 1 <= first_page <= limit:
+                    raise ValueError("Нет запрошенной страницы PDF")
+                with pdfplumber.open(stream, pages=range(first_page, limit + 1)) as tabular:
+                    completed = first_page - 1
+                    incomplete = []
+                    deadline = time.monotonic() + 38
+                    for i in range(first_page - 1, limit):
+                        if time.monotonic() > deadline or (i > first_page - 1 and (self.ocr_calls >= 12 or time.monotonic() > self.ocr_deadline - 2)):
+                            break
+                        page = doc[i]
+                        sheet = tabular.pages[i - first_page + 1]
+                        ref = f"Стр. {i + 1}"
+                        before = len(self.lines)
+                        self.ocr_budget_hit = False
+                        warnings_before = self.warnings.copy()
+                        checkpoint = (self.chars, len(self.lines), len(self.facts), len(self.items), len(self.uncertain))
+                        try:
+                            text_page = page.get_textpage()
+                            try:
+                                text = text_page.get_text_bounded()
+                            finally:
+                                text_page.close()
+                            if text.strip():
+                                self.line(ref, text)
+                                if re.search(
+                                    r"(?i)наименование|объ[её]м|количество|единиц|кол-во|дата работ|работы|материал|сертификат",
+                                    text,
+                                ):
+                                    for n, table in enumerate(sheet.extract_tables(), 1):
+                                        self.table(table, f"{ref} · таблица {n}")
+                            else:
+                                self.image(
+                                    page.render(scale=min(2.6, 2600 / max(page.get_size()))).to_pil(),
+                                    ref,
+                                )
+                            if len(self.lines) == before:
+                                self.warnings.add(ref + " · текст не распознан")
+                            if text.strip() and sheet.images:
+                                self.mixed_pdf_images(page, sheet, ref, text)
+                            if self.ocr_budget_hit and i > first_page - 1:
+                                # Retry this page in a fresh process, not a partial merge.
+                                raise TextBudgetExceeded("Лимит OCR текущей части")
+                            if len(self.lines) == before or any(
+                                any(mark in w for mark in ("не выполнено OCR", "OCR не завершено", "не распознан", "графика не прочитана", "OCR ограничено"))
+                                for w in self.warnings - warnings_before
                             ):
-                                self.table(table, f"{ref} · таблица {n}")
-                    else:
-                        self.image(
-                            page.render(
-                                scale=min(2.6, 2600 / max(page.get_size()))
-                            ).to_pil(),
-                            ref,
+                                incomplete.append(i + 1)
+                        except TextBudgetExceeded:
+                            # Never leave a partially indexed page looking complete.
+                            self.chars, a, b, c, d = checkpoint
+                            del self.lines[a:]
+                            del self.facts[b:]
+                            del self.items[c:]
+                            del self.uncertain[d:]
+                            self.warnings = warnings_before
+                            break
+                        finally:
+                            page.close()
+                            sheet.close()
+                        completed = i + 1
+                    self.pdf_coverage = dict(total=total, first=first_page, completed=completed, incomplete=incomplete)
+                    if last_page is None and completed < total:
+                        self.warnings.add(
+                            f"PDF прочитан частично: обработано страниц {completed} из {total}. "
+                            f"Страницы {completed + 1}–{total} не прочитаны. "
+                            "Для полного чтения загрузите оставшиеся страницы отдельным PDF; оригинал сохранён."
                         )
-                    if len(self.lines) == before:
-                        self.warnings.add(ref + " · текст не распознан")
-                    if text.strip() and tabular.pages[i].images:
-                        self.mixed_pdf_images(page, tabular.pages[i], ref, text)
-                    page.close()
         elif ext in ("jpg", "jpeg", "png"):
             from PIL import Image, ImageOps
 
@@ -540,6 +643,7 @@ class Reader:
             ocr=self.ocr,
             uncertain=self.uncertain,
             warnings=sorted(self.warnings),
+            **({"pdf_coverage": self.pdf_coverage} if self.pdf_coverage else {}),
         )
 
 
@@ -555,7 +659,7 @@ def parser_environment():
     return env
 
 
-def extract(name, data):
+def extract(name, data, progress=None):
     ext = name.rsplit(".", 1)[-1].lower()
     require(
         ext in EXTENSIONS and "." in name,
@@ -564,28 +668,109 @@ def extract(name, data):
     require(bool(data), "Файл пуст")
     require(len(data) <= MAX_BYTES, MAX_FILE_MESSAGE, 413)
     try:
+        if ext == "pdf":
+            return extract_pdf(data, progress)
+        return parse_worker(ext, data)
+    except ValueError as exc:
+        require(False, str(exc))
+
+
+def parse_worker(ext, data, *args, timeout=60):
+    try:
         proc = subprocess.run(
-            [sys.executable, "-m", "server.extraction", ext],
+            [sys.executable, "-m", "server.extraction", ext, *map(str, args)],
             input=data,
             capture_output=True,
             check=False,
-            timeout=60,
+            timeout=timeout,
             env=parser_environment(),
         )
-    except subprocess.TimeoutExpired:
-        require(False, "Обработка заняла больше минуты. Разделите файл.")
-    require(
-        proc.returncode == 0,
-        "Не удалось прочитать файл. Проверьте формат, размер и защиту паролем.",
-    )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Обработка части заняла больше минуты.") from exc
+    if proc.returncode != 0:
+        raise ValueError("Не удалось прочитать файл. Проверьте формат, размер и защиту паролем.")
     result = json.loads(proc.stdout)
-    require("error" not in result, result.get("error"))
+    if "error" in result:
+        raise ValueError(result["error"])
+    return result
+
+
+def extract_pdf(data, progress=None):
+    """Only child workers parse the PDF. Merge whole physical pages, in order."""
+    result = dict(lines=[], layout=[], slots=[], facts=[], items=[], ocr=False, uncertain=[], warnings=[])
+    warnings = set()
+    incomplete = []
+    deadline = time.monotonic() + PDF_GLOBAL_SECONDS
+    total = None
+    first = 1
+    chars = 0
+    batch_size = PDF_BATCH_PAGES
+    while first <= min(total or PDF_MAX_PAGES, PDF_MAX_PAGES):
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            break
+        stop = min(first + batch_size - 1, total or PDF_MAX_PAGES, PDF_MAX_PAGES)
+        try:
+            part = parse_worker("pdf", data, first, stop, timeout=min(60, remaining))
+        except (ValueError, json.JSONDecodeError):
+            if total is None:
+                raise
+            warnings.add(f"Стр. {first}–{stop} · обработка части не завершена")
+            break
+        coverage = part["pdf_coverage"]
+        if total is None:
+            total = coverage["total"]
+        if coverage["total"] != total or coverage["first"] != first or not first <= coverage["completed"] + 1 <= stop + 1:
+            raise ValueError("Некорректный результат чтения PDF")
+        if coverage["completed"] < first:
+            break
+        # All line/fact/item/uncertainty references start with the physical page.
+        # Keep a page atomic under the global character/line/position limits.
+        page_rows = {n: {k: [] for k in ("lines", "facts", "items", "uncertain")} for n in range(first, coverage["completed"] + 1)}
+        for key in ("lines", "facts", "items", "uncertain"):
+            for entry in part[key]:
+                ref = entry if key == "uncertain" else entry["ref"]
+                match = re.match(r"Стр\. (\d+)(?: · |$)", ref)
+                if not match or int(match[1]) not in page_rows:
+                    raise ValueError("Некорректная ссылка на страницу PDF")
+                page_rows[int(match[1])][key].append(entry)
+        for n, rows in page_rows.items():
+            page_chars = sum(len(l["text"]) for l in rows["lines"])
+            if chars + page_chars > MAX_TEXT_CHARS or len(result["lines"]) + len(rows["lines"]) > MAX_TEXT_LINES or len(result["items"]) + len(rows["items"]) > 1000:
+                break
+            chars += page_chars
+            for key in ("lines", "items", "uncertain"):
+                result[key].extend(rows[key])
+            space = 250 - len(result["facts"])
+            if len(rows["facts"]) > space:
+                warnings.add("Извлечены первые 250 полей. Остальные доступны как текст, проверьте оригинал.")
+            result["facts"].extend(rows["facts"][:space])
+            if n in coverage["incomplete"]:
+                incomplete.append(n)
+            first = n + 1
+        warnings.update(w for w in part["warnings"] if not w.startswith("Текст не найден."))
+        result["ocr"] |= part["ocr"]
+        batch_size = PDF_BATCH_PAGES if part["ocr"] else PDF_NATIVE_BATCH_PAGES
+        if progress:
+            progress(first - 1, total)
+        if first <= coverage["completed"]:
+            break
+    if total is None:
+        raise ValueError("Не удалось определить количество страниц PDF")
+    if first <= total:
+        warnings.add(f"PDF прочитан частично: обработано страниц {first - 1} из {total}. Страницы {first}–{total} не прочитаны. Для полного чтения загрузите оставшиеся страницы отдельным PDF; оригинал сохранён.")
+    if incomplete:
+        warnings.add("PDF: неполное распознавание страниц " + ", ".join(map(str, incomplete)) + ". Сверьте оригинал.")
+    result["pdf_coverage"] = dict(total=total, first=1, completed=first - 1, incomplete=incomplete)
+    if not result["lines"]:
+        warnings.add("Текст не найден. Проверьте оригинал или добавьте поля вручную.")
+    result["warnings"] = sorted(warnings)
     return result
 
 
 def render_scan(data, ext, page):
     require(
-        ext in ("png", "jpg", "jpeg", "pdf") and 1 <= page <= 100,
+        ext in ("png", "jpg", "jpeg", "pdf") and 1 <= page <= PDF_MAX_PAGES,
         "Нет изображения страницы",
     )
     try:
@@ -639,13 +824,13 @@ if __name__ == "__main__":
     try:
         print(
             json.dumps(
-                Reader().read(sys.argv[1], sys.stdin.buffer.read()), ensure_ascii=False
+                Reader().read(sys.argv[1], sys.stdin.buffer.read(), *map(int, sys.argv[2:])), ensure_ascii=False
             )
         )
     except (ValueError, IndexError) as e:
         message = (
             str(e)
-            if type(e) is ValueError and str(e) and str(e)[0].isupper()
+            if type(e) in (ValueError, TextBudgetExceeded) and str(e) and str(e)[0].isupper()
             else "Файл повреждён или имеет неверный формат."
         )
         print(json.dumps(dict(error=message[:160])))

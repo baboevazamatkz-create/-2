@@ -7,7 +7,7 @@ from .extraction import ALIASES
 from .forms import SLOT
 
 CREATE = re.compile(
-    r"\b(?:заполн|состав|оформ|сформир|подготов|сдела|созда|собер|сгенерир)\w*\b"
+    r"\b(?:заполн|состав|оформ|сформир|подготов|сдела|созда|собер|сгенерир|напиш)\w*\b"
 )
 WORD = re.compile(r"[^\W_]+(?:[-‑–./][^\W_]+)*")
 JOB_FIELDS = {
@@ -61,7 +61,23 @@ def heading(doc):
 
 def title_score(doc, query):
     tokens = terms(heading(doc))
-    return len(tokens) if tokens and tokens <= terms(query) else 0
+    # Match document title against the requested deliverable, not the
+    # subject of the work. E.g. "отчёт о наряде" must not select "Наряд".
+    # Apply the boundary only after the creation verb, with content before it.
+    text = norm(query)
+    requested = CREATE.search(text)
+    if requested:
+        tail = text[requested.end():].strip()
+        purpose = re.split(r"\s+(?:для|по|на|согласно|в отношении|о|об)\s+", tail, maxsplit=1)[0]
+        # Some headings themselves contain a purpose separator. Permit
+        # the exact heading at the start, but never a title in the subject.
+        if tokens and tokens <= terms(tail) and tokens <= terms(purpose):
+            return len(tokens)
+        title = norm(heading(doc))
+        if title and re.match(re.escape(title) + r"(?!\w)", tail):
+            return len(tokens)
+        return 0
+    return 0
 
 
 def creation(query):
@@ -155,3 +171,44 @@ def linked_answer(graph):
         if "Сертификат" in requested:
             sources.extend(job.get("Материал") + job.get("Партия"))
     return "\n".join(lines), sources
+
+
+def pending_layouts(graph):
+    """Recognise a native own-organization blank draft layout, not evidence.
+
+    This decision is derived again from current revision, placement and original
+    slot coordinates on each assembly/download. It cannot confer grants,
+    signatory rights, or confirmation of any field.
+    """
+    if graph.blocked or graph.conflicts or not creation(graph.query):
+        return []
+    own = graph.p.get("own")
+    if not own or graph.company != own:
+        return []
+    replaced = {d.get("replaces") for d in graph.p["docs"]}
+    result = []
+    for doc in graph.pending:
+        slots = doc.get("slots") or []
+        if (
+            doc["status"] != "review"
+            or doc.get("shared")
+            or doc["id"] in replaced
+            or doc["kind"] != "custom_form"
+            or doc["scope"] != "organization"
+            or not doc["name"].lower().endswith(".docx")
+            or set(doc["blocks"]) != {own}
+            or doc["facts"]
+            or doc.get("formProfile")
+            or len(slots) < 2
+            or not title_score(doc, graph.query)
+            or any(
+                s.get("plainBody")
+                or not s["key"]
+                or s["key"] in {"Текст письма", "Текст предложения"}
+                or not s["raw"].startswith(("{{", "[["))
+                for s in slots
+            )
+        ):
+            continue
+        result.append(doc)
+    return result

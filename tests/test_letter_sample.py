@@ -1,0 +1,106 @@
+import io
+import json
+import unittest
+from zipfile import ZipFile
+from hashlib import sha256
+
+from docx import Document
+from docx.shared import Inches, Pt
+from PIL import Image
+from test_shared_library import project, session, snapshot
+
+
+def pic(color):
+    b=io.BytesIO()
+    Image.new("RGB",(100,30), color).save(b,format="PNG")
+    return b.getvalue()
+
+
+LOGO=pic("blue")
+OLD_SIGNATURE=pic("red")
+
+
+def letter(name, marker, different=False):
+    doc=Document()
+    doc.sections[0].left_margin=Inches(1.2 if not different else 1.8)
+    logo=doc.add_paragraph().add_run().add_picture(io.BytesIO(LOGO),width=Inches(2))
+    table=doc.add_table(rows=3, cols=2)
+    table.cell(0,0).text="ООО СТАРЫЙ ОБРАЗЕЦ"
+    table.cell(0,1).text=f"СТАРЫЙ АДРЕСАТ {name}"
+    table.cell(1,0).text=f"СТАРЫЕ РЕКВИЗИТЫ {marker}"
+    table.cell(2,0).merge(table.cell(2,1)).text="Исх. № 12345"
+    doc.add_paragraph(f"Кому: {name}")
+    doc.add_paragraph(f"Тема: старый вопрос {marker}")
+    doc.add_paragraph(f"Уважаемый {name}!")
+    body=doc.add_paragraph(f"СТАРЫЙ ТЕКСТ {marker}: это прежняя переписка, не относящаяся к новому поручению.")
+    body.runs[0].font.size=Pt(13)
+    doc.add_paragraph(f"Список прежних работ {marker}",style="List Bullet")
+    doc.add_paragraph().add_run().add_picture(io.BytesIO(OLD_SIGNATURE),width=Inches(1))
+    doc.add_paragraph(f"С уважением, {name}")
+    doc.add_paragraph(f"СТАРАЯ ПОДПИСЬ {marker}")
+    for _ in range(20):
+        doc.add_paragraph()
+    b=io.BytesIO();doc.save(b);return b.getvalue()
+
+
+class SampleLetter(unittest.TestCase):
+    def upload(self,c,p,name,raw,scope="organization",block="company"):
+        r=c.post(p+"/upload",params={"scope":scope,"block":block},
+                 files={"file":(name,raw)}).raise_for_status().json()
+        return c.get(p+"/docs/"+r["uploaded"]).json()
+
+    def test_same_layout_two_examples_rebuilt_without_old_content(self):
+        c=session();p=project(c,"Стенд письма")
+        originals={}
+        for n,m in (("Иванов","КРАСНЫЙ"),("Петров","ЗЕЛЁНЫЙ")):
+            raw=letter(n,m)
+            d=self.upload(c,p,f"Письмо по договору-{n}.docx",raw)
+            originals[d["id"]]=raw
+        self.upload(c,p,"Проектный пример.docx",letter("Сидоров","ЧУЖОЙ",True),"project","site")
+        q="Составь письмо в адрес заказчика о новом въезде"
+        r=c.post(p+"/command",json={"query":q,"automatic":True}).raise_for_status().json()
+        self.assertEqual(r["result"]["kind"],"draft",r["result"])
+        d=r["project"]["drafts"][0]
+        self.assertIn(d["activeTemplate"],originals)
+        key=d["activeTemplate"]
+        src=c.get(p+"/docs/"+key).json()
+        self.assertEqual(src["status"],"review")
+        self.assertIn("letterDerived",src)
+        self.assertEqual(c.get(p+"/docs/"+key+"/file").content,originals[key])
+        msg="Просим согласовать новый въезд на площадку."
+        result=c.post(p+"/orders",params={"key":d["id"],"version":r["project"]["version"]},
+                     json={"type":"correspondence","query":q,"template":key,"templateRevision":src["revision"],
+                           "partial":True,"correspondenceText":msg}).raise_for_status().json()
+        d=result["project"]["drafts"][0]
+        self.assertEqual(d["stage"],"verified",(d["warnings"],d.get("failure")))
+        url=p+"/orders/"+d["id"]
+        raw=c.get(url+"/word").raise_for_status().content
+        with ZipFile(io.BytesIO(raw)) as z:
+            xml="\n".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xml"))
+            for old in ("СТАРЫЙ","СТАРЫЕ","СТАРАЯ","Иванов","Петров","КРАСНЫЙ","ЗЕЛЁНЫЙ","12345"):
+                self.assertNotIn(old,xml)
+            images=[z.read(n) for n in z.namelist() if n.startswith("word/media/")]
+            self.assertIn(LOGO,images)
+            self.assertNotIn(OLD_SIGNATURE,images)
+            self.assertIn(msg,xml)
+        out=Document(io.BytesIO(raw))
+        self.assertEqual((len(out.tables[0].rows),len(out.tables[0].columns)),(3,2))
+        self.assertIs(out.tables[0].cell(2,0)._tc,out.tables[0].cell(2,1)._tc)
+        self.assertEqual(out.sections[0].left_margin,Document(io.BytesIO(originals[key])).sections[0].left_margin)
+        self.assertTrue(any(run.font.size==Pt(13) for para in out.paragraphs for run in para.runs if msg in run.text))
+        with ZipFile(io.BytesIO(c.get(url+"/package").raise_for_status().content)) as z:
+            manifest=json.loads(z.read("manifest.json"))
+            self.assertTrue(manifest["sources"][key]["derivedLayout"])
+            self.assertFalse(manifest["sources"][key]["originalIncluded"])
+            self.assertEqual(manifest["sources"][key]["sha256"],sha256(originals[key]).hexdigest())
+            self.assertFalse(any(n.startswith("sources/") for n in z.namelist()))
+        c.post(p+"/docs/"+key+"/review",json={"status":"rejected","version":src["revision"],"facts":[]}).raise_for_status()
+        self.assertEqual(c.get(url+"/word").status_code,409)
+
+    def test_differing_layouts_ask_no_sample(self):
+        c=session();p=project(c,"Неоднозначная канцелярия")
+        self.upload(c,p,"Письмо первое.docx",letter("А","ПЕРВОЕ"))
+        self.upload(c,p,"Письмо второе.docx",letter("Б","ВТОРОЕ",True))
+        r=c.post(p+"/command",json={"query":"Сделать письмо в адрес заказчика","automatic":True}).raise_for_status().json()
+        self.assertEqual(r["result"]["kind"],"clarify",r["result"])
+        self.assertFalse(r["project"]["drafts"])

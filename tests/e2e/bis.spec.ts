@@ -1,3 +1,4 @@
+import { openChatDraft } from './chat-helper'
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { wordFixture, uploadFixture } from './word-fixture'
@@ -23,12 +24,14 @@ async function ask(page: Page, text: string, follow = false) {
 test('Хандыга · условное согласие, тот же файл после обновления, вопросы и источники', async ({ page }) => {
   await lab(page)
   await ask(page, 'Сначала покажи АОСР по загруженным документам на армирование плиты')
+  await openChatDraft(page)
   const paper = page.locator('.paper')
   await expect(paper).toContainText('У-С-89')
   await expect(paper).toContainText('⟦Дата работ⟧')
   await expect(paper).not.toContainText('А–В')
   await expect(page.getByText('Скачать Word')).toHaveCount(0)
   await ask(page, 'Сделай из того, что есть. Остальное допишу', true)
+  await openChatDraft(page)
   await expect(page.locator('.file-proof')).toBeVisible()
   const first = page.waitForEvent('download')
   await page.getByText('Скачать Word').click()
@@ -36,11 +39,11 @@ test('Хандыга · условное согласие, тот же файл 
   expect(bytes.subarray(0, 2).toString()).toBe('PK')
   await page.reload()
   await ask(page, 'Кто должен подписать этот акт?')
-  await expect(page.locator('.reply-body')).toContainText('Примеров')
-  await expect(page.locator('.answer-panel .source').first()).toContainText('Приказ')
+  await expect(page.locator('.reply-body').last()).toContainText('Примеров')
+  await expect(page.getByTestId('chat-turn').last().locator('.source').first()).toContainText('Приказ')
   await page.keyboard.press('Escape')
   await ask(page, 'Какой у нас аванс по этому объекту?')
-  await expect(page.locator('.reply-body')).toContainText('15 %')
+  await expect(page.locator('.reply-body').last()).toContainText('15 %')
   await page.keyboard.press('Escape')
   const again = page.waitForEvent('download')
   await ask(page, 'Пришли файл')
@@ -73,6 +76,7 @@ test('Подсказка E5 для незнакомой метки требуе�
 test('Выбор бланка, координаты поля, мобильный вид', async ({ page }) => {
   await lab(page)
   await ask(page, 'Подготовь письмо заказчику по объекту Хандыга о переносе сроков')
+  await openChatDraft(page)
   await expect(page.locator('.paper')).toContainText('У-95')
   await expect(page.locator('.paper')).not.toContainText('приостанов')
   await expect(page.locator('.file-proof')).toBeVisible()
@@ -94,10 +98,10 @@ test('Комплектность, скачиваемая версия просм
   await expect(rail).toBeVisible()
   expect(await rail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
   await rail.getByText('Комплектность').click()
-  await expect(page.locator('.reply-body')).toContainText('схем')
+  await expect(page.locator('.reply-body').last()).toContainText('схем')
   await page.keyboard.press('Escape')
   await rail.getByText('Аванс').click()
-  await expect(page.locator('.reply-body')).toContainText('15 %')
+  await expect(page.locator('.reply-body').last()).toContainText('15 %')
   await page.keyboard.press('Escape')
   await page.locator('.phone .switch').click()
   const file = page.waitForEvent('download')
@@ -110,6 +114,7 @@ test('Комплектность, скачиваемая версия просм
 test('Хандыга · просмотр и внутренний комплект с проверенными оригиналами', async ({ page }) => {
   await lab(page)
   await page.getByText('АОСР', { exact: true }).click()
+  await openChatDraft(page)
   const proof = page.locator('.file-proof')
   await expect(proof).toBeVisible()
   const sheets = page.getByText('Посмотреть листы', { exact: true })
@@ -133,6 +138,7 @@ test('Хандыга · просмотр и внутренний комплек�
 test('Редактирование основания, память и пауза переживают обновление страницы', async ({ page }) => {
   await lab(page)
   await ask(page, 'Составь АОСР на армирование плиты по имеющимся документам')
+  await openChatDraft(page)
   await expect(page.locator('.file-proof')).toBeVisible()
   await page.getByText('Выбор для следующих поручений').click()
   await page.getByText('Запомнить бланк', { exact: true }).click()
@@ -143,8 +149,10 @@ test('Редактирование основания, память и пауз�
   await expect(page.getByText('Возобновить', { exact: true })).toBeVisible()
   await page.reload()
   await ask(page, 'Возобнови поручение')
+  await openChatDraft(page)
   await expect(page.locator('.file-proof')).toBeVisible()
   await ask(page, 'Исправь дату', true)
+  await openChatDraft(page)
   await expect(page.getByText(/Зависимые черновики/)).toBeVisible()
   await page.getByText('Добавить дату по выбранной записи').click()
   await page.getByLabel('Дата работ', { exact: true }).fill('18.04.2025')

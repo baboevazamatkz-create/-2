@@ -4,6 +4,9 @@ Never creates an Evidence record, confirmed fact, persisted embedding, grant or
 artifact dependency. Results quote the extractor's text, not interpreted facts.
 """
 import math
+from threading import Lock
+
+from fastapi import HTTPException
 
 from . import knowledge, matching
 from .documents import FORMS
@@ -111,3 +114,41 @@ def render(hits):
         "(автоматически распознано, не проверено; сверьте оригинал):\n"
         + "\n".join(f'«{h["text"]}» — {h["name"]}, {h["ref"]}. {h["warning"]}' for h in hits[:3])
     )
+
+
+# At most one best-effort upload-time warmup. The response is already sent;
+# a second concurrent uploader does not queue behind the model. On-demand
+# retrieval remains authoritative and can fill any missing lexical candidates.
+_WARMUP = Lock()
+
+
+def prewarm(owner, pid, key, revision):
+    from .storage import database, project
+
+    if not knowledge.semantic_enabled() or not _WARMUP.acquire(blocking=False):
+        return
+    try:
+        with database() as con:
+            p = project(con, owner, pid)
+            doc = next((d for d in p["docs"] if d["id"] == key
+                        and d["revision"] == revision and d["status"] == "review"), None)
+            if not doc or doc["kind"] in FORMS | {"archive"}:
+                return
+            snippets = []
+            for line in doc["lines"]:
+                raw = line["text"]
+                if not raw.strip() or any(marker in raw for marker in ("{{", "[[", "___")):
+                    continue
+                for start in range(0, len(raw), 500):
+                    snippets.append(knowledge.mask(raw[start:start+560]))
+                    if len(snippets) >= 192:
+                        break
+                if len(snippets) >= 192:
+                    break
+        if snippets:
+            knowledge.neural_scores(pid, "Содержание документа", snippets)
+    except (OSError, RuntimeError, ValueError, ImportError, HTTPException):
+        # Extraction is already durable. The normal lexical path is available.
+        pass
+    finally:
+        _WARMUP.release()

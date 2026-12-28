@@ -209,7 +209,7 @@ if __name__ == "__main__":
     unittest.main()
 
 class PlainStationery(unittest.TestCase):
-    def test_real_empty_body_requires_explicit_mapping_and_never_sample(self):
+    def test_real_empty_body_auto_mapping_and_optional_review_never_sample(self):
         c = session()
         p = project(c, "Учебное строительство")
         doc = Document()
@@ -223,14 +223,17 @@ class PlainStationery(unittest.TestCase):
                         "organization", "company", "letter_form", confirm=False)
         self.assertEqual(source["kind"], "letter_form")
         q = "Сделать письмо в адрес заказчика"
-        attempt = c.post(p + "/command", json={"query": q, "automatic": True}).raise_for_status().json()
-        self.assertEqual(attempt["result"]["kind"], "clarify")
-        self.assertFalse(attempt["project"]["drafts"])
         candidates = [s for s in source["slots"] if s.get("plainBody")]
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["key"], "")
         self.assertFalse(any(l["ref"] == candidates[0]["ref"] and l["text"] for l in source["lines"]))
         self.assertFalse(any(f["ref"] == candidates[0]["ref"] for f in source["facts"]))
+        attempt = c.post(p + "/command", json={"query": q, "automatic": True}).raise_for_status().json()
+        self.assertEqual(attempt["result"]["kind"], "draft")
+        self.assertEqual(attempt["project"]["drafts"][0]["activeTemplate"], source["id"])
+        source = c.get(p + "/docs/" + source["id"]).raise_for_status().json()
+        self.assertEqual(source["status"], "review")
+        # Explicit human review remains available, but no longer mandatory for drafts.
         c.post(p + "/docs/" + source["id"] + "/review", json={
             "kind":"letter_form", "scope":"organization", "status":"confirmed",
             "version":source["revision"], "mapping":{candidates[0]["id"]:"Текст письма"},

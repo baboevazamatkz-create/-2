@@ -33,10 +33,11 @@ import {
   type State,
   type Page,
   type Layer,
+  type ChatTurn,
   type Context,
   type UploadJob,
 } from './model'
-import { Canvas } from './Graph'
+import { Canvas, Composer } from './Graph'
 import { Panels } from './Panels'
 import { Documents, Orders, Specification } from './Pages'
 import '@fontsource-variable/inter'
@@ -131,6 +132,23 @@ function App({ initial }: { initial: State }) {
   const [layers, setLayers] = useState<Layer[]>([])
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(0)
+  const chatKey = 'bis.chat.v1'
+  const [chats, setChats] = useState<Record<string, ChatTurn[]>>(() => {
+    try { return JSON.parse(sessionStorage.getItem(chatKey) || '{}') } catch { return {} }
+  })
+  const chatRunning = useRef(false)
+  const [chatBusy,setChatBusy] = useState(false)
+  const privateChatProjects = useRef(new Set<string>())
+  useEffect(() => {
+    if (hasSharedSources(state)) privateChatProjects.current.add(state.project.id)
+    // History is local to this tab, bounded, and not persisted for shared-source projects.
+    try {
+      sessionStorage.setItem(chatKey, JSON.stringify(Object.fromEntries(Object.entries(chats)
+        .filter(([project]) => !privateChatProjects.current.has(project))
+        .slice(-12).map(([project, turns]) => [project, turns.slice(-30).map(t => t.pending
+          ? {...t, pending:false, error:'Выполнение было прервано. Повторите поручение при необходимости.'} : t)]))))
+    } catch { /* A full/disabled browser store does not prevent in-memory chat. */ }
+  }, [chats, state])
   const [toggle, setToggle] = useState(false)
   const [uploads, setUploads] = useState<UploadJob[]>([])
   const live = useRef(true)
@@ -295,30 +313,39 @@ function App({ initial }: { initial: State }) {
       tell((err as Error).message)
     }
   }
-  const command: Context['command'] = async (query, task, proposal, formChoice) => {
-    if (busy || !query.trim()) return
+  const command: Context['command'] = async (query, task, proposal, formChoice, stayInDraft = false) => {
+    if (busy || chatRunning.current || !query.trim()) return
+    chatRunning.current = true
+    setChatBusy(true)
+    const project = p.id
+    const id = crypto.randomUUID()
+    const issuedSession = sessionKey()
+    const append = (changes: Partial<ChatTurn>) => {
+      if (!live.current || sessionKey() !== issuedSession) return
+      setChats(old => {
+        const turns = old[project] || []
+        return {...old, [project]: (turns.some(t => t.id === id)
+          ? turns.map(t => t.id === id ? {...t, ...changes} : t)
+          : [...turns, {id,query,...changes}]).slice(-30)}
+      })
+    }
+    if (hasSharedSources(state)) privateChatProjects.current.add(project)
+    append({pending:true})
+    if (!stayInDraft) setLayers([])
+    try {
     const next = await save('/command', { query, task, proposal, formChoice, automatic: true, version: p.version })
     const result = next?.result
-    if (!next || !result) return
-    const draft = next.project.drafts.find((d) => d.id === result.draft)
-    if (result.kind === 'spec') return go('spec')
-    if (result.kind === 'search') return open({ type: 'search', query })
-    if (draft) {
-      if (result.kind === 'download' && draft.artifact.sha256)
-        await file('/orders/' + draft.id + '/word', 'Черновик · ' + draft.title + '.docx')
-      if (result.kind === 'package' && draft.artifact.sha256)
-        await file('/orders/' + draft.id + '/package', 'ПТО · ' + draft.title + '.zip')
-      if (result.answer) tell(result.answer)
-      const layers: Layer[] = [{ type: 'draft', id: draft.id }]
-      if (result.focus)
-        layers.push({
-          type: 'document',
-          id: result.focus.doc,
-          ref: result.focus.ref,
-          field: result.focus.field,
-        })
-      setLayers(layers)
-    } else open({ type: 'answer', query, outcome: result })
+    if (!next || !result) {
+      append({pending:false,error:'Не удалось выполнить поручение. Повторите попытку.'})
+      return
+    }
+    append({pending:false,result})
+    const draft = next.project.drafts.find(d => d.id === result.draft)
+    if (live.current && activeState.current.project.id === project && sessionKey() === issuedSession && draft?.artifact.sha256) {
+      if (result.kind === 'download') await file('/orders/' + draft.id + '/word', 'Черновик · ' + draft.title + '.docx')
+      if (result.kind === 'package') await file('/orders/' + draft.id + '/package', 'ПТО · ' + draft.title + '.zip')
+    }
+    } finally { chatRunning.current = false; if (live.current) setChatBusy(false) }
   }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
@@ -336,7 +363,7 @@ function App({ initial }: { initial: State }) {
   }, [])
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
-  const value = { connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
+  const value = { chat: chats[p.id] || [], chatBusy, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
@@ -385,6 +412,7 @@ function App({ initial }: { initial: State }) {
           ) : (
             <Documents key={page} />
           )}
+          {page !== 'canvas' && page !== 'orders' && <div className="workspace-chat"><Composer key={p.id}/></div>}
         </main>
       </div>
       {layers.map((l, i) => (
@@ -440,7 +468,7 @@ function LoginScreen({ notice = '' }: { notice?: string }) {
   </div>
 }
 const root = createRoot(document.getElementById('root')!)
-function showLogin(notice = '') { root.render(<LoginScreen key={notice} notice={notice} />) }
+function showLogin(notice = '') { try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ } root.render(<LoginScreen key={notice} notice={notice} />) }
 window.addEventListener('bis-auth-expired', () => showLogin('Сессия истекла или отозвана. Войдите заново.'))
 if (accountMode && !accountSession()) showLogin()
 else {

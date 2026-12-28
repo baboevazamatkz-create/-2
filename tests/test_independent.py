@@ -275,7 +275,11 @@ class Acceptance(unittest.TestCase):
             "organization",
             pending=True,
         )
-        self.assertNotIn("НОВЫЙ", str(self.search("Сертификат")))
+        matches = self.search("Сертификат")
+        candidate = next(h for h in matches if h["doc"] == later["id"] and "НОВЫЙ" in h["text"])
+        self.assertTrue(candidate["provisional"])
+        self.assertIn("не проверено", candidate["warning"])
+        self.assertNotIn("НОВЫЙ", self.ask("Какой паспорт качества у промывки контура К-8?")["result"]["answer"])
         later = self.review(later, replaces=self.proof["id"])
         self.assertNotIn(self.cert, str(self.search("Сертификат")))
         self.assertNotIn(self.proof["id"], self.c.get(self.url + "/index").json())
@@ -553,3 +557,56 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(set(d["missing"]), {"Сертификат", "Подписант"})
         self.assertEqual(self.draft(q + " Р-123 с пропусками")["stage"], "blocked")
         self.assertEqual(self.ask(q + " и подпиши")["result"]["intent"], "restricted")
+
+    def test_blank_order_routes_to_own_form(self):
+        self.new("Площадка")
+        def template(footer):
+            d = Document()
+            d.add_heading("Приказ о назначении", 1)
+            d.add_paragraph("{{Объект}}")
+            d.add_paragraph("{{Подписант}}")
+            d.sections[0].footer.paragraphs[0].text = footer
+            return save(d)
+        own = self.upload("Форма 16.docx", template("СОБСТВЕННАЯ ФОРМА"), "organization")
+        self.assertEqual(own["kind"], "custom_form")
+        self.upload("Общий приказ.docx", template("ЧУЖОЙ МАКЕТ"), "knowledge")
+        self.upload("Шаблон отчёта.docx", word("Отчёт", "{{Объект}}"), "organization")
+        draft = self.draft("Подготовь приказ о назначении для инспекции с пропусками")
+        self.assertEqual(draft["activeTemplate"], own["id"])
+        self.assertIn("Подписант", draft["missing"])
+        doc = Document(BytesIO(self.download(draft)))
+        self.assertEqual(doc.sections[0].footer.paragraphs[0].text, "СОБСТВЕННАЯ ФОРМА")
+        self.assertIn("⟦Подписант⟧", "\n".join(p.text for p in doc.paragraphs))
+        self.assertTrue(all(value is None for value in draft["fields"].values()))
+        # Two own forms with equal titles are not guessed.
+        self.upload("Форма 17.docx", template("ВТОРАЯ СОБСТВЕННАЯ"), "organization")
+        self.assertEqual(self.draft("Подготовь приказ о назначении для аудита с пропусками")["stage"], "blocked")
+
+    def test_subject_is_not_deliverable(self):
+        self.new("Площадка")
+        self.upload("Наряд.docx", word("Наряд", "{{Подписант}}"), "organization")
+        response = self.ask("Напиши отчёт о наряде")
+        self.assertNotEqual(response["result"]["intent"], "custom")
+        self.assertFalse(response["project"]["drafts"])
+
+
+    def test_native_pending_layout_is_not_evidence(self):
+        self.new("Площадка")
+        form = self.upload("Локальный.docx", word("Лист инспекции", "{{Объект}}", "{{Работы}}", "{{Подписант}}"),
+                           "organization", pending=True)
+        self.upload("Договор.txt", "Объект: Площадка\nДоговор: Д-17", "project")
+        d = self.draft("Создай лист инспекции")
+        self.assertEqual(d["activeTemplate"], form["id"])
+        self.assertTrue(d["layoutOnly"])
+        self.assertTrue(all(v is None for v in d["fields"].values()))
+        self.assertIn("⟦Работы⟧", "\n".join(p.text for p in Document(BytesIO(self.download(d))).paragraphs))
+        package = self.c.get(self.url + "/orders/" + d["id"] + "/package").raise_for_status()
+        with ZipFile(BytesIO(package.content)) as z:
+            manifest = json.loads(z.read("manifest.json"))
+            self.assertTrue(manifest["sources"][form["id"]]["layoutOnly"])
+            self.assertEqual(manifest["sources"][form["id"]]["reasons"], ["Бланк"])
+        stored = self.c.get(self.url + "/docs/" + form["id"]).json()
+        self.assertEqual(stored["status"], "review")
+        self.assertNotEqual(stored["status"], "confirmed")
+        self.review(stored, status="rejected")
+        self.assertEqual(self.c.get(self.url + "/orders/" + d["id"] + "/word").status_code, 409)

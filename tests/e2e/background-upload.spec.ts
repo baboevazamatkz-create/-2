@@ -43,10 +43,11 @@ test('Загрузка двух баз продолжается в фоне бе
     await expect(queue.getByText('Загружен',{exact:true})).toHaveCount(2)
     await page.keyboard.press('Escape')
     await page.locator('.base-launch').click()
-    await page.getByRole('button',{name:/База знаний/}).first().click()
+    const bases = page.getByRole('dialog', {name:'Три базы помощника'})
+    await bases.getByRole('button',{name:/^База знаний/}).click()
     await expect(page.locator('.base-file').filter({hasText:'регламент.txt'})).toBeVisible()
     await expect(page.locator('.base-file').filter({hasText:'реквизиты.txt'})).toHaveCount(0)
-    await page.getByRole('button',{name:/База организации/}).first().click()
+    await bases.getByRole('button',{name:/^База организации/}).click()
     await expect(page.locator('.base-file').filter({hasText:'реквизиты.txt'})).toBeVisible()
   } finally { release() }
 })

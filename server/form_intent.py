@@ -74,10 +74,11 @@ def wants(p, query, intent):
     ):
         return []
     # Preserve all exact approved form routes, including older unprofiled forms.
+    graph = Evidence(p, query)
     if any(
         d["kind"] == "custom_form" and matching.title_score(d, query)
-        for d in Evidence(p, query).docs
-    ):
+        for d in graph.docs
+    ) or matching.pending_layouts(graph):
         return []
     return candidates(p, query)
 

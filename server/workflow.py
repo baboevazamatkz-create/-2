@@ -550,10 +550,11 @@ def execute(
     if confirmed_form:
         intent, method = "custom", "Явно подтверждённая форма и карта полей"
     elif intent not in ("restricted", "correspondence") and matching.creation(q):
+        graph = Evidence(p, q)
         if any(
             d["kind"] == "custom_form" and matching.title_score(d, q)
-            for d in Evidence(p, q).docs
-        ):
+            for d in graph.docs
+        ) or matching.pending_layouts(graph):
             intent, method = "custom", "Заголовок подтверждённой формы и карта полей"
         elif intent == "partial" and matching.work_terms(q):
             return Result(
@@ -565,12 +566,12 @@ def execute(
         graph = Evidence(p, q)
         if not any(
             correspondence.eligible(graph, d) and current_document(p["id"], d)
-            for d in graph.docs
+            for d in graph.docs + correspondence.recognized_layouts(graph) + correspondence.derived_layouts(graph)
         ):
             return Result(
                 kind="clarify",
                 intent="purpose",
-                answer="Не найдено готового собственного бланка письма. Откройте документ базы организации, выберите назначение «Бланк письма», укажите в карте один абзац «Текст письма» и подтвердите редакцию. Учебный бланк не использован.",
+                answer="Не найдено единственного подходящего бланка письма с однозначным местом текста в базе собственной организации. Если загружены разные или заполненные письма без однозначной безопасной структуры, выберите нужный образец либо загрузите пустой бланк с местом текста. Учебный бланк не использован.",
             )
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:

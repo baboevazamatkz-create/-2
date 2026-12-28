@@ -64,6 +64,9 @@ class Provisional(unittest.TestCase):
     @unittest.skipUnless(knowledge.semantic_enabled() and find_spec("onnxruntime") and find_spec("tokenizers"), "Optional E5 weights/runtime not installed")
     def test_real_e5_provisional(self):
         d=self.upload(self.path,"Записка.txt","Рабочих доставляют автобусом на строительную площадку каждый понедельник.")
+        import hashlib
+        cache_key = (self.path.rsplit("/",1)[-1], hashlib.sha256(knowledge.mask(d["lines"][0]["text"]).encode()).digest())
+        self.assertIn(cache_key, knowledge.CACHE, "upload background should warm local RAM vector cache")
         hits=self.search("Транспорт сотрудников к месту работы")
         self.assertTrue(any(h["doc"]==d["id"] and h["ranking"]=="hybrid" and h["provisional"] for h in hits),hits)
         self.assertFalse(self.search("Транспорт сотрудников к месту работы",self.other))

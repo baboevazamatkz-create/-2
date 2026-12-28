@@ -505,7 +505,7 @@ export function DraftView({ id }: { id: string }) {
         <button
           className="source"
           disabled={busy}
-          onClick={() => command(d.stage === 'paused' ? 'Возобнови поручение' : 'Приостанови поручение', id)}
+          onClick={() => command(d.stage === 'paused' ? 'Возобнови поручение' : 'Приостанови поручение', id, undefined, undefined, true)}
         >
           {d.stage === 'paused' ? 'Возобновить' : 'Пауза'}
         </button>
@@ -782,7 +782,7 @@ export function DraftView({ id }: { id: string }) {
                   (d.type === 'aosr' || d.type === 'custom' || d.type === 'correspondence') && missing && !d.partial
                     ? 'Сделай из того, что есть'
                     : 'Повтори сборку',
-                  id,
+                  id, undefined, undefined, true,
                 )
               }
             >

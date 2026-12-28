@@ -1866,3 +1866,21 @@ td .source {
 .collaboration-line>span{display:grid;gap:4px;min-width:0}
 .collaboration-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .collaboration .registry-form{min-width:0;overflow-wrap:anywhere}
+
+/* Assistant stays in the workspace; document editors open only on request. */
+.chat-history {
+  width: 100%; max-height: min(43dvh, 360px); overflow: auto; overscroll-behavior: contain;
+  background: #fff; border: 1px solid #c6d8fc; border-radius: 16px;
+  padding: 12px; box-shadow: 0 5px 18px #253f741a; display: flex; flex-direction: column; gap: 14px;
+}
+.chat-turn { display: flex; flex-direction: column; gap: 8px; min-width: 0 }
+.chat-user, .chat-assistant { border-radius: 12px; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px }
+.chat-user { align-self: flex-end; background: #e6efff; max-width: 92% }
+.chat-assistant { background: #f5f7fb; align-self: flex-start; width: 100%; display:flex; flex-direction: column; gap: 8px }
+.chat-turn small { display: block; color: #586782; margin-bottom: 4px }
+.chat-draft { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:8px; background:#fff; border-radius:8px }
+.chat-sources { display:flex; flex-direction:column; gap:5px }
+.chat-sources .source { text-align:left; white-space:normal; overflow-wrap:anywhere }
+.chat-assistant .reply-body { padding:0; margin:0; white-space:pre-wrap; background:transparent }
+.workspace-chat { flex:none; margin: 8px auto 12px; width: min(630px,94%); }
+.workspace-chat .composer { width:100%; }

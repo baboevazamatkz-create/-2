@@ -1,4 +1,5 @@
 import { openUploadedReview } from './word-fixture'
+import { openChatDraft } from './chat-helper'
 import { test, expect, type Page } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
@@ -34,6 +35,7 @@ test('Карточки, связи, масштаб, позиция после п
 })
 test('Письмо, проверка, обновление черновика и выгрузка', async ({ page }) => {
   await btn(page, 'Составить письмо').click()
+  await openChatDraft(page)
   await expect(page.locator('.paper')).toContainText('⟦Основание⟧')
   await page.keyboard.press('Escape')
   await page.locator('nav').getByText('Документы').click()
@@ -49,6 +51,7 @@ test('Письмо, проверка, обновление черновика и
   expect((await download).suggestedFilename()).toContain('.docx')
   await page.keyboard.press('Escape')
   await btn(page, 'Подготовить акт').click()
+  await openChatDraft(page)
   await expect(page.locator('.paper')).toContainText('12.05.2026')
   await page
     .getByText(/Журнал работ.xlsx · Монтаж/)
@@ -67,6 +70,7 @@ test('Импорт, загрузка ведомости, сведение стр
   await btn(page, 'Подтвердить данные').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await btn(page, 'Собрать спецификацию').click()
+  await page.getByTestId('chat-turn').last().getByRole('button',{name:'Открыть спецификацию'}).click()
   await expect(page.getByText('29,75')).toBeVisible()
   await expect(page.locator('tbody tr')).toHaveCount(2)
   const download = page.waitForEvent('download')
@@ -127,6 +131,7 @@ test('Телефон — список и переход к схеме', async ({
 })
 test('Из поручения можно подтвердить предложенный источник без ручного поиска', async ({ page }) => {
   await btn(page, 'Составить письмо').click()
+  await openChatDraft(page)
   await page.getByRole('button', { name: /Проверить «Уведомление/ }).click()
   await btn(page, 'Подтвердить данные').click()
   await expect(page.locator('.paper')).toContainText('ожидание согласования новой схемы')

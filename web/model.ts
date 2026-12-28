@@ -313,7 +313,10 @@ export type UploadJob = {
   duplicate?: boolean
   error?: string
 }
+export type ChatTurn = { id: string; query: string; result?: Outcome; pending?: boolean; error?: string }
 export type Context = {
+  chat: ChatTurn[]
+  chatBusy: boolean
   state: State
   p: Project
   base: string
@@ -325,7 +328,7 @@ export type Context = {
   busy: boolean
   save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<void>
-  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice) => Promise<void>
+  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
   connected: (v: boolean) => void
   uploads: UploadJob[]
   enqueueUploads: (files: File[], block: string, scope: string) => void
@@ -398,6 +401,7 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
   if (!res.ok) {
     if (res.status === 401 && authStore.getItem(auth) === token) {
       authStore.removeItem(auth)
+      try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
       if (accountMode && path !== '/auth/login') window.dispatchEvent(new Event('bis-auth-expired'))
     }
     const body = await res.json().catch(() => null)
@@ -409,6 +413,7 @@ export async function start(): Promise<State> {
   if (authStore.getItem(auth)) return request('/workspace')
   if (accountMode) throw new Error('Войдите в аккаунт')
   const { token, ...state } = await request('/session', 'POST')
+  try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
   authStore.setItem(auth, token)
   return state
 }

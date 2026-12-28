@@ -11,7 +11,7 @@ from docx import Document
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, form_profiles, forms, shared_library
+from . import correspondence, form_profiles, forms, letter_sample, shared_library
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -128,7 +128,15 @@ def render(con, p, draft):
     else:
         source = find(p["docs"], selected)
         raw = shared_library.source_bytes(con, p, source)
-        if draft["type"] == "custom" and source.get("formProfile"):
+        if draft["type"] == "correspondence" and source.get("letterDerived"):
+            meta = source["letterDerived"]
+            derived = letter_sample.derive(raw, preserve_logo=meta["logoRetained"])
+            require(derived and derived["fingerprint"] == meta["fingerprint"]
+                    and derived["layout"] == meta["layout"] and derived["slots"] == meta["slots"]
+                    and derived["logoRetained"] == meta["logoRetained"],
+                    "Безопасная производная разметка письма изменилась", 409)
+            raw, slots = derived["raw"], derived["slots"]
+        elif draft["type"] == "custom" and source.get("formProfile"):
             slots = form_profiles.effective_slots(source)
             require(slots, "Профиль бланка устарел.", 409)
         else:
@@ -237,6 +245,7 @@ def ensure(con, p, order, *, retry=False):
         draft["type"] in ("aosr", "custom", "correspondence")
         and draft["missing"]
         and not order.get("partial")
+        and not draft.get("layoutOnly")
     ):
         event(
             order, "Проверка", "Не хватает сведений. Нужен выбор о неполном черновике."

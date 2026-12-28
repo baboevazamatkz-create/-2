@@ -27,6 +27,7 @@ from . import (
     auth,
     collaboration,
     collaboration_sources,
+    correspondence,
     correspondence_suggestion,
     decisions,
     dossier,
@@ -583,7 +584,7 @@ def connect(
 
 
 @app.post(BASE + "/upload")
-def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str = ""):
+def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks, block: str = "", scope: str = ""):
     require(not scope or scope in SCOPES, "Неизвестная база")
     with database() as con:
         project(con, owner, pid)
@@ -639,6 +640,8 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
         doc, created = add_document(p, name, data, parsed, blocks)
         if created:
             con.execute("INSERT INTO files VALUES (?,?,?)", (pid, doc["id"], data))
+    if created:
+        background.add_task(provisional.prewarm, owner, pid, doc["id"], doc["revision"])
     return dict(**snapshot_for(owner, p), uploaded=doc["id"], duplicate=not created)
 
 
@@ -945,6 +948,20 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 409,
             )
             confirmed_form = form_intent.confirmed(view, query, data.formChoice)
+        elif intent == "correspondence" and not data.task and not data.proposal:
+            recognized = correspondence.recognize_layout(workflow.Evidence(view, query))
+            if recognized:
+                native = find(p["docs"], recognized["id"])
+                native.update({k: recognized[k] for k in ("slots", "revision", "letterLayout")})
+                method = "Автоматически распознано место текста на бланке собственной организации"
+            else:
+                sample = correspondence.recognize_sample(
+                    workflow.Evidence(view, query),
+                    lambda doc: shared_library.source_bytes(con, p, doc),
+                )
+                if sample:
+                    find(p["docs"], sample["id"])["letterDerived"] = sample["letterDerived"]
+                    method = "Автоматическая производная разметка из письма собственной организации"
         if form_candidates:
             require(
                 form_intent.wants(view, query, intent) == form_candidates,
@@ -980,9 +997,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
             require(
-                result.kind == "answer"
-                and result.answer == rag.UNKNOWN
-                and not result.sources
+                ((result.kind == "answer" and result.answer == rag.UNKNOWN and not result.sources)
+                 or (result.method == provisional.METHOD and all(s.get("provisional") for s in result.sources)))
                 and excerpt_intent.candidates(con, live_graph) == excerpt_candidates,
                 "Основания для поиска изменились. Повторите поручение.",
                 409,

@@ -146,15 +146,18 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
   )
 }
 import { Voice } from './Voice'
+import { ChatHistory } from './Chat'
 const nodeTypes = { card: CardNode }
 export function Composer() {
-  const { open, command, busy, p, state } = useApp()
+  const { open, command, busy: saving, chatBusy, p, state } = useApp()
+  const busy = saving || chatBusy
   const blocked = sharedOutputBlocked(state)
   const hasShared = hasSharedSources(state)
   const hasActs = p.docs.some((d) => d.kind === 'aosr_form' && d.status === 'confirmed')
   const [text, setText] = useState('')
   return (
     <div className="composer">
+      <ChatHistory />
       {hasShared && (
         <div className="shared-composer-note">
           {blocked
@@ -235,10 +238,10 @@ export function Composer() {
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          if (text.trim()) {
+          if (text.trim() && !busy) {
             command(text.trim())
             setText('')
-          } else open({ type: 'search' })
+          } else if (!text.trim() && !busy) open({ type: 'search' })
         }}
       >
         <button type="button" title="Три базы помощника" onClick={() => open({ type: 'bases' })}>

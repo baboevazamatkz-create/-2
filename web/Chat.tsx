@@ -1,0 +1,42 @@
+import { useEffect, useRef } from 'react'
+import { useApp, sharedOutputBlocked, type Outcome, type FormChoice } from './model'
+
+type LetterheadSuggestion = FormChoice & { title: string; query: string; slot: string; ref: string; layoutOnly: true }
+
+export function ChatHistory() {
+  const { chat, p, open, go, command, busy, state } = useApp()
+  const last = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (last.current) last.current.scrollTop = last.current.scrollHeight }, [chat])
+  if (!chat.length) return null
+  return <div className="chat-history" ref={last} role="log" aria-label="Чат помощника" tabIndex={0}>
+    {chat.map(turn => {
+      const retained = turn.result
+      const stale = retained?.sources.some(s => !p.docs.some(d=>d.id===s.doc) && !state.sharedSources?.some(d=>d.id===s.doc && d.available))
+      const result = stale ? undefined : retained
+      const draft = p.drafts.find(d => d.id === result?.draft)
+      const suggestion = result?.intent.startsWith('suggest_') ? result.intent.slice(8) : ''
+      const form = result?.formSuggestion
+      const letterhead = (result as (Outcome & {letterheadSuggestion?: LetterheadSuggestion}) | undefined)?.letterheadSuggestion
+      const sources = result?.sources.filter((s,i,list) => list.findIndex(v=>v.doc===s.doc && v.ref===s.ref)===i)
+      return <article className="chat-turn" key={turn.id} data-testid="chat-turn">
+        <div className="chat-user"><small>Вы</small><div>{turn.query}</div></div>
+        <div className="chat-assistant"><small>Помощник</small>
+          {turn.pending ? <div role="status">Выполняю поручение…</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник больше недоступен.</div> : result && <>
+            <div className="reply-body">{result.answer}</div>
+            {draft && <div className="chat-draft"><b>{draft.title}</b><button className="btn" onClick={()=>{
+              open({type:'draft',id:draft.id})
+              if(result.focus) open({type:'document',id:result.focus.doc,ref:result.focus.ref,field:result.focus.field})
+            }}>Открыть</button></div>}
+            {result.draft && !draft && <small>Черновик больше недоступен.</small>}
+            {suggestion && <button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(turn.query,undefined,suggestion)}>Подготовить черновик</button>}
+            {form && <div><p>Поручение после уточнения: {form.query}</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(form.query,undefined,undefined,{id:form.id,revision:form.revision,digest:form.digest})}>Подтвердить форму и подготовить черновик</button></div>}
+            {letterhead && <div><p>{letterhead.title} · {letterhead.ref}. Только разметка, данные не подтверждаются.</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(letterhead.query,undefined,undefined,{id:letterhead.id,revision:letterhead.revision,digest:letterhead.digest,slot:letterhead.slot,layoutOnly:true} as FormChoice)}>Использовать этот бланк (только разметка)</button></div>}
+            {!!sources?.length && <div className="chat-sources"><b>Источники · {sources.length}</b>{sources.map(s=><button className="source" key={s.doc+s.ref} onClick={()=>open({type:'document',id:s.doc,ref:s.ref})}>{s.name} · версия {s.version} · {s.ref}{s.provisional && ' · Автоматически прочитано, не проверено'}</button>)}</div>}
+            {result.kind==='spec' && <button className="btn" onClick={()=>go('spec')}>Открыть спецификацию</button>}
+            {result.kind==='search' && <button className="btn" onClick={()=>open({type:'search',query:turn.query})}>Искать в документах</button>}
+          </>}
+        </div>
+      </article>
+    })}
+  </div>
+}
