@@ -143,6 +143,18 @@ def verify(data, draft, slots):
                 paragraph = forms.content(ps[slot["paragraph"] - 1])
                 require(norm(value["value"]) in norm(paragraph), "Не подтверждено точное место поля «" + hint["field"] + "»", 409)
 
+    appendix = mapped_plan.appendix_lines(draft.get("mappedPlan", {}))
+    if appendix:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            root = forms.xml(z.read("word/document.xml"))
+            body = root.find(forms.W + "body")
+            direct = [forms.content(p) for p in body if p.tag == forms.W + "p"]
+            expected_appendix = [mapped_plan.APPENDIX_TITLE, *appendix]
+            # The advisory is a distinct trailing body section, never in a
+            # signed/form assertion cell. Verify exact paragraph text and order.
+            require(len(direct) >= len(expected_appendix)
+                    and direct[-len(expected_appendix):] == expected_appendix,
+                    "Нет точного отдельного приложения о поручении и проекте", 409)
     for k, v in draft["fields"].items():
         if v and k in expected:
             require(
@@ -282,6 +294,20 @@ def render(con, p, draft):
             for name in before.namelist():
                 if name.startswith('word/media/'):
                     require(before.read(name) == after.read(name), 'Потеря изображения', 409)
+        data = result.getvalue()
+    appendix = mapped_plan.appendix_lines(draft.get("mappedPlan", {}))
+    if appendix:
+        marked = Document(io.BytesIO(data))
+        marked.add_page_break()
+        marked.add_paragraph(mapped_plan.APPENDIX_TITLE).runs[0].bold = True
+        for line in appendix:
+            marked.add_paragraph(line)
+        result = io.BytesIO()
+        marked.save(result)
+        with zipfile.ZipFile(io.BytesIO(data)) as before, zipfile.ZipFile(io.BytesIO(result.getvalue())) as after:
+            for name in before.namelist():
+                if name.startswith("word/media/"):
+                    require(before.read(name) == after.read(name), "Потеря изображения", 409)
         data = result.getvalue()
     require(0 < len(data) < 16 * 1024 * 1024, "Проверьте размер результата", 409)
     verify(data, draft, slots)

@@ -166,7 +166,7 @@ def _candidate(graph, template, wanted):
 
 
 def display_value(item):
-    prefix = "[ПОРУЧЕНИЕ] " if item["basisType"] == "request" else "[ПРОЕКТ · не факт] "
+    prefix = "[ПОРУЧЕНИЕ · НЕ ПОДТВЕРЖДЕНО] " if item["basisType"] == "request" else "[ПРОЕКТ · не факт] "
     return prefix + item["value"]
 
 
@@ -178,20 +178,97 @@ def _fits(hint, item, metrics):
     return mapped_provisional.fits(hint, padded, metrics)
 
 
+# Primary task descriptions have a narrow grammatical form. A caption
+# about the person who performed the work, subsequent permitted works, or
+# a combined works/constructions/networks field is not a work-name caption.
+# Do not select a work field merely because the parser tagged it "Работы".
+PRIMARY_WORK = re.compile(
+    r"(?:наименовани[ея]|вид(?:ы)?|перечень|описание|предмет)\s+"
+    r"(?:(?:скрыт\w*|освидетельствуем\w*|контролируем\w*|проектн\w*|"
+    r"предусмотренн\w*|заданн\w*|планируем\w*)\s+)?работ(?:ы)?"
+    r"(?:\s+(?:по проекту|по поручению|для контроля))?"
+)
+SECONDARY_WORK = re.compile(
+    r"\b(?:последующ\w*|дальнейш\w*|смежн\w*|очередн\w*)\b"
+    r"|\bразреш(?:ается|ены)\b.{0,65}\bработ\w*"
+)
+APPENDIX_TITLE = "ПРИЛОЖЕНИЕ К ЧЕРНОВИКУ · ПОДГОТОВКА, НЕ ПОДТВЕРЖДЕНИЕ ВЫПОЛНЕНИЯ"
+
+
+def _label_text(label):
+    return re.sub(r"^\d{1,2}[.)]\s+", "", norm(label)).strip(" :.,()")
+
+
+def _section_before(hint, other):
+    """A preceding caption in the same physical grid range, not another column."""
+    target, prior = hint.get("labelCoordinate", {}), other.get("labelCoordinate", {})
+    if "table" in target and "table" in prior and target["table"] == prior["table"]:
+        if prior["row"] >= target["row"]:
+            return None
+        if min(target["column"] + target["span"], prior["column"] + prior["span"]) <= max(
+                target["column"], prior["column"]):
+            return None
+        return prior["row"]
+    if target.get("part") == prior.get("part") == "word/document.xml":
+        if prior["paragraph"] < target["paragraph"]:
+            return prior["paragraph"]
+    return None
+
+
+def _work_name_score(hint, hints):
+    label = _label_text(hint["label"])
+    if hint.get("sourceRole") == "actual" or SECONDARY_WORK.search(label):
+        return 0
+    if label not in {"работы", "работа"} and not PRIMARY_WORK.fullmatch(label):
+        return 0
+    # A preceding secondary-work instruction can qualify an otherwise
+    # generic caption. Respect only physical context, never old row values.
+    contexts = []
+    for other in hints:
+        rank = _section_before(hint, other)
+        if rank is None:
+            continue
+        other_label = _label_text(other["label"])
+        if SECONDARY_WORK.search(other_label):
+            contexts.append((rank, True))
+        elif (other.get("canonical") == "Работы"
+              and PRIMARY_WORK.fullmatch(other_label)
+              and re.search(r"\b(?:скрыт|освидетельствуем|контролируем)\w*", other_label)):
+            contexts.append((rank, False))
+    if contexts and any(secondary for rank, secondary in contexts
+                        if rank == max(i for i, _ in contexts)):
+        return 0
+    # Explicit work-type caption outranks a bare, generic "Работы". Equal
+    # meanings stay ambiguous, even if one cell happens to be wider.
+    return 2 if re.search(r"\b(?:скрыт|освидетельствуем|контролируем|проектн|предусмотренн|заданн|планируем)\w*", label) else 1
+
+
 def _slot(hints, key, fields, earlier):
     options = [h for h in hints if h.get("canonical") == key
-               and not fields.get(h["field"]) and h["field"] not in earlier
                and h.get("confidence") in {"exact", "semantic"}
                and len(h.get("choices", [])) == 1 and h.get("placement") != "label_cell"
                and not h.get("participantRoles") and h.get("outputSlot")]
     if key == "Объём":
         # Never place a design quantity in the unspecified or actual column.
         options = [h for h in options if h["sourceRole"] == "planned"]
-    elif key != "Работы":
+    elif key == "Работы":
+        scored = [(h, _work_name_score(h, hints)) for h in options]
+        best = max((score for _, score in scored), default=0)
+        options = [h for h, score in scored if score and score == best]
+    else:
         # A printed statement of performance is not a project requirement.
         options = [h for h in options if h["sourceRole"] != "actual"
                    and not re.search(r"\b(?:выполнен\w*|проведен\w*|применен\w*|использован\w*)\b", norm(h["label"]))]
-    return options[0] if len(options) == 1 else None
+    # Determine semantic uniqueness *before* excluding filled fields. A
+    # populated primary field cannot make a less appropriate duplicate safe.
+    if len(options) != 1 or fields.get(options[0]["field"]) or options[0]["field"] in earlier:
+        return None
+    return options[0]
+
+
+def appendix_lines(plan):
+    """Visible in Word, never in an actual field or in Evidence."""
+    return plan.get("appendix", [])
 
 
 def resolve(graph, template, fields, earlier, jobs):
@@ -250,7 +327,20 @@ def resolve(graph, template, fields, earlier, jobs):
         if hint and _fits(hint, item, template["tableDerived"].get("fieldFit", {}).get(hint["field"], {})):
             slots[hint["field"]] = dict(item, valueCoordinate=hint["valueCoordinate"],
                                        outputSlot=hint["outputSlot"], inCell=True)
-    return {"context": context, "slots": slots, "notes": notes}
+    placed = {(item["key"], item["value"], item["basisType"]) for item in slots.values()}
+    appendix = []
+    for item in context:
+        if (item["key"], item["value"], item["basisType"]) in placed:
+            continue
+        if item["basisType"] == "request":
+            appendix.append("Предмет поручения / НЕ ПОДТВЕРЖДЕНО: " + item["value"])
+        else:
+            appendix.append(item["key"] + " · " + display_value(item)
+                            + " · основание: " + (item["name"] if acceptable(item["name"]) else "см. реестр источников")
+                            + ", " + item["ref"])
+    if appendix:
+        notes.append("Сведения без однозначной безопасной ячейки помещены в отдельное приложение Word, не в фактические поля формы.")
+    return {"context": context, "slots": slots, "notes": notes, "appendix": appendix}
 
 
 def verify(con, p, draft):
