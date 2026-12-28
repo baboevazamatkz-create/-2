@@ -179,7 +179,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
     set((old) => old.map((f, j) => (j === i ? { ...f, ...patch } : f)))
   const startReading = async () => {
     if (!doc || dirty || readingBusy || jobActive) return
-    if (!window.confirm('Повторное чтение сохранит оригинал и историю, но снимет прежнее подтверждение данных и отзовёт ссылки на старую редакцию. Продолжить?')) return
+    if (!window.confirm('Повторное чтение сохранит оригинал и историю. Если появится новая редакция, прежние подтверждения данных и ссылки на старую редакцию будут отозваны. Продолжить?')) return
     setReadingBusy(true)
     try {
       const next = await request(base+'/docs/'+id+'/reread','POST',{revision:doc.revision})
@@ -263,10 +263,10 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
       </div>
       {reading && (
         <div className="notice">
-          {jobActive ? (reading.total ? `Повторное чтение: ${reading.processed} из ${reading.total} страниц. ` : 'Повторное чтение в очереди или выполняется. ') + 'Можно закрыть это окно; прежняя редакция действует до успешного завершения.'
-            : reading.state === 'completed' ? 'Повторное чтение завершено. Новые выдержки доступны; прежние подтверждения не перенесены.'
+          {jobActive ? (reading.total ? `Повторное чтение: ${reading.processed} из ${reading.total} страниц (запланировано к проверке). ` : 'Повторное чтение в очереди или выполняется. ') + 'Можно закрыть это окно; прежняя редакция действует до успешного завершения.'
+            : reading.state === 'completed' ? 'Повторное чтение завершено. ' + (reading.total ? `Проверено ${reading.processed} из ${reading.total} запланированных страниц. ` : '') + 'Новые выдержки доступны; прежние подтверждения не перенесены.'
             : reading.state === 'cancelled' ? 'Повторное чтение отменено. Прежняя редакция сохранена.'
-            : reading.error || 'Повторное чтение не завершено. Прежняя редакция сохранена.'}
+            : (reading.error || 'Повторное чтение не завершено. Прежняя редакция сохранена.') + (reading.total ? ` Проверено ${reading.processed} из ${reading.total} запланированных страниц.` : '')}
         </div>
       )}
       {nativeRevision && readingHistory.length > 0 && (
