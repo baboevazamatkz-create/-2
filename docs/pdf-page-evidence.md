@@ -93,3 +93,33 @@ geometry is 34 seconds and the isolated-process wall timeout remains 40 seconds.
 An expired budget or ambiguous grid can still leave a source unread. No automatic
 mark-to-physical-page selection, semantic material/quantity association or verified
 volume calculation is implemented by this reader.
+
+### Automatic page-targeted visual search in chat
+
+For a technical question explicitly naming a structural mark (distinct exact
+letter/digit spellings; no fuzzy Cyrillic/Latin glyph substitution), BIS can
+select a **candidate** physical PDF page within the current authorized project
+and source type. Exact mark plus specification/statement title in the same
+extracted line has priority over general mark mentions. Only one eligible
+source/page may be read automatically. Multiple matching title pages or marks,
+missing exact spelling, ambiguous object or source, or a scan budget limit must
+produce clarification rather than a guessed page. A user-supplied physical
+page can narrow the scope; printed drawing-sheet numbers are not physical pages.
+
+The read-only search uses only current native project design/estimate sources
+(or journal/scheme/protocol for an explicitly actual-work question); a pending
+native file can yield provisional OCR but never a confirmed fact. Confirmed
+structured quantity answers and conflicts retain priority over this fallback,
+unless the question explicitly requests visual table inspection. A request to
+create an AOSR, estimate or other draft is not silently converted to a search.
+
+The bounded one-page worker runs without holding a database writer transaction.
+Before results are returned, the project version, selected source and its
+placement/revision/digest, authorization and exact original bytes are checked
+again. A changed source blocks the result. Chat shows distinct provisional
+regions and raw first/alternate OCR lines. Nearby alternate readings can be
+surfaced by visible vertical-band overlap but are **not** joined to a material,
+unit, table or actual quantity. A mark on the selected page is not proof that a
+neighboring table belongs to that mark. The result never confirms fields,
+updates indexing, fills a draft or becomes an approved contextual source.
+A confirmed source does not make its fresh visual OCR confirmed data.
