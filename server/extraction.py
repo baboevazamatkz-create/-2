@@ -241,6 +241,7 @@ class Reader:
         self.ocr_calls = 0
         self.ocr_budget_hit = False
         self.pdf_coverage = None
+        self.native_estimate = None
         # Bound the total OCR budget as well as each external call.
         self.ocr_deadline = time.monotonic() + 32
 
@@ -297,7 +298,7 @@ class Reader:
                 )
             )
 
-    def table(self, rows, prefix, strict_pairs=False):
+    def table(self, rows, prefix, strict_pairs=False, estimate_scan=None):
         currency = {}
         header = {}
         columns = {}
@@ -307,6 +308,14 @@ class Reader:
                 raise ValueError("Разделите таблицу на части до 5000 строк.")
             values = [cell(v) for v in row]
             ref = f"{prefix} · строка {n}"
+            if estimate_scan is not None and estimate_scan.handled_row == n:
+                # Keep each visible physical estimate row one source link.
+                # Specialized records retain the exact original cell strings;
+                # never interpret numeric cost subheaders as quantities/facts.
+                self.line(ref, " | ".join(" ".join(v.split()) for v in values).strip(" |"),
+                          extract_pairs=False)
+                columns, header, currency, pair_group = {}, {}, {}, ""
+                continue
             labels = [v.lower().strip(" .:") for v in values]
             keys = {i: k for i, k in enumerate(labels) if k in ALIASES}
             money = {
@@ -750,7 +759,12 @@ class Reader:
                         self.warnings.add(ref + " · текст не распознан")
         elif ext == "xlsx":
             from openpyxl import load_workbook
+            from hashlib import sha256
+            from .estimate_grid import Scanner, POLICY, MAX_RECORDS, CURRENCY_FORMAT
 
+            estimate_recognized = False
+            estimate_incomplete = False
+            estimate_records = []
             for name in zipfile.ZipFile(io.BytesIO(data)).namelist():
                 if name.startswith("xl/media/"):
                     self.warnings.add("Встроенная графика Excel не прочитана.")
@@ -767,6 +781,7 @@ class Reader:
                     formula_rows = set()
                     missing_formula = False
                     hidden_format = False
+                    estimate_scan = Scanner(sheet.title)
 
                     def visible_rows():
                         nonlocal missing_formula, hidden_format
@@ -774,25 +789,44 @@ class Reader:
                             values_only=False, max_col=min(120, sheet.max_column or 120)
                         ), 1):
                             if r in hidden_rows or (default_hidden and r not in explicit):
+                                estimate_scan.feed(r, [])
                                 yield []  # Keep the real physical row number.
                                 continue
                             values = []
+                            opaque = set()
                             for c, value in enumerate(row, 1):
                                 if c in hidden_cols:
+                                    opaque.add(c-1)
                                     values.append(None)
                                     continue
-                                if str(getattr(value,"number_format","")).replace(" ","") == ";;;":
+                                number_format=str(getattr(value,"number_format",""))
+                                if CURRENCY_FORMAT.search(number_format):
+                                    # Price/percent display formatting is not
+                                    # a literal physical quantity if it
+                                    # mistakenly occupies an essential cell.
+                                    opaque.add(c-1)
+                                if number_format.replace(" ","") == ";;;":
                                     hidden_format = True
+                                    opaque.add(c-1)
                                     values.append(None)
                                     continue
                                 if (r,c) in formulas:
+                                    opaque.add(c-1)
                                     formula_rows.add(r)
                                     if value.value is None:
                                         missing_formula = True
                                 values.append(value.value)
+                            estimate_scan.feed(r, values, opaque)
                             yield values
                     before = len(self.lines)
-                    self.table(visible_rows(), sheet.title, strict_pairs=True)
+                    self.table(visible_rows(), sheet.title, strict_pairs=True, estimate_scan=estimate_scan)
+                    if estimate_scan.recognized:
+                        estimate_recognized = True
+                        estimate_incomplete |= estimate_scan.incomplete
+                        if len(estimate_records) + len(estimate_scan.records) > MAX_RECORDS:
+                            estimate_incomplete=True
+                        else:
+                            estimate_records.extend(estimate_scan.records)
                     if hidden_format:
                         self.warnings.add(sheet.title + " · ячейки со скрывающим форматом исключены из поиска")
                     if formula_rows:
@@ -804,6 +838,12 @@ class Reader:
                     if (sheet.max_column or 0) > 120:
                         self.warnings.add("Прочитаны первые 120 столбцов.")
             wb.close()
+            if estimate_recognized:
+                self.native_estimate = {
+                    "policy": POLICY,"digest":sha256(data).hexdigest(),
+                    "complete":not estimate_incomplete,
+                    "records":estimate_records if not estimate_incomplete else [],
+                }
         elif ext == "pdf":
             import pdfplumber
             import pypdfium2 as pdf
@@ -921,6 +961,7 @@ class Reader:
             uncertain=self.uncertain,
             warnings=sorted(self.warnings),
             **({"pdf_coverage": self.pdf_coverage} if self.pdf_coverage else {}),
+            **({"native_estimate": self.native_estimate} if self.native_estimate else {}),
         )
 
 

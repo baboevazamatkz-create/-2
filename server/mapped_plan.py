@@ -5,9 +5,13 @@ It uses exact, uniquely scoped records, not a ranked excerpt or a guessed
 quantity. Never substitutes a plan into an actual-volume cell.
 """
 import re
+import json
+from collections import OrderedDict
+from hashlib import sha256
+from threading import Lock
 
-from . import draft_suggestions, mapped_fields, mapped_provisional, matching, provisional
-from .documents import series
+from . import estimate_grid, draft_suggestions, mapped_fields, mapped_provisional, matching, provisional
+from .documents import is_original_fact, series
 from .evidence import acceptable, current_document, norm, ref
 from .quantities import show, volume
 
@@ -80,7 +84,7 @@ def _groups(doc):
         groups.setdefault(f.get("group", ""), []).append(f)
     common = groups.get("", [])
     if len(groups) <= 1:
-        return [common] if common else []
+        return list(groups.values())
     return [group + [f for f in common if f["key"] not in set(SCOPE_KEYS) | set(PLAN_KEYS) | {"Единица"}]
             for name, group in groups.items() if name] + ([common] if any(f["key"] == "Работы" for f in common) else [])
 
@@ -106,6 +110,31 @@ def _reference(doc, fact):
                 sourceDigest=doc["digest"], sourceState=doc["status"])
 
 
+def _native_matches(row, wanted):
+    # A literal marked section and requested work words must coincide.
+    # A material line, price adjustment or neighboring section never
+    # competes as the same work. Unknown code can veto but not populate.
+    ids = {estimate_grid.mark(t) for t in wanted if estimate_grid.MARK.fullmatch(t)}
+    if len(ids) != 1 or row["section"]["mark"] not in ids or row["rowType"] in {"resource","adjustment"}:
+        return False
+    names = wanted - {t for t in wanted if estimate_grid.MARK.fullmatch(t)}
+    work = mapped_provisional.terms(row["workName"])
+    return len(names) >= 2 and names <= work
+
+
+def _native_eligible(row, wanted):
+    name = row["workName"]
+    if (row["rowType"] != "work" or not row["literalIdentity"] or not 0 < len(name) <= 240
+            or not acceptable(name) or not name.isprintable() or UNSAFE.search(norm(name))):
+        return False
+    # A combined item can have one amount covering several elements. Do
+    # not reduce it to only one of the named operations or constructions.
+    subjects = wanted - {t for t in wanted if estimate_grid.MARK.fullmatch(t)}
+    if re.search(r"\b(?:и|или|либо)\b|[;/]", norm(name)) and mapped_provisional.terms(name) != subjects:
+        return False
+    return True
+
+
 def _candidate(graph, template, wanted):
     if not wanted or graph.conflicts or graph.blocked:
         return None
@@ -118,15 +147,30 @@ def _candidate(graph, template, wanted):
         if doc["id"] in replaced:
             continue
         # A duplicate series or ambiguous order of revisions cannot qualify.
-        duplicates = [d for d in current.values() if d["id"] not in replaced
+        # Include confirmed estimates excluded by the graph's latest-series
+        # convenience projection; a hidden competing revision is not unique.
+        duplicates = [d for d in graph.p["docs"] if d["id"] not in replaced
+                      and d["status"] in {"review","confirmed"}
                       and series(graph.p, d) == series(graph.p, doc)]
+        unique_revision = len(duplicates) == 1
+        proof = doc.get("native_estimate")
+        if proof:
+            # Native estimate rows are separate advisory records, never
+            # approved Evidence. If a source cannot be read completely,
+            # do not infer unique quantity by ignoring its missing rows.
+            if (proof.get("policy") != estimate_grid.POLICY or proof.get("digest") != doc["digest"]
+                    or not proof.get("complete")):
+                return None
+            for row in proof["records"]:
+                if _native_matches(row, wanted):
+                    records.append((doc, [], unique_revision, row))
         for group in _groups(doc):
             if not _possible(group, wanted):
                 continue
-            records.append((doc, group, len(duplicates) == 1))
+            records.append((doc, group, unique_revision, None))
     if len(records) != 1:
         return None
-    doc, group, unique_revision = records[0]
+    doc, group, unique_revision, native = records[0]
     # A local plan need not be materialised from the shared master. Still
     # include shared candidates in uniqueness checks so they can veto it.
     site = graph.blocks.get(graph.site) or next(
@@ -134,9 +178,21 @@ def _candidate(graph, template, wanted):
     if (not unique_revision or doc.get("shared") or not site
             or any(f["key"] == "Объект" and norm(f["value"]) != norm(site["name"])
                    for f in doc["facts"])
-            or not _exact_subject(_pair_values(group), wanted)
-            or doc.get("warnings") or doc.get("ocr") or doc.get("uncertain")
             or not current_document(graph.p["id"], doc)):
+        return None
+    if native is not None:
+        # The native grid proof tracks the actual code/name/unit/count cells
+        # separately from price formula cells. Non-quantity formula or
+        # subheader warnings must not hide an unambiguous literal work item.
+        if (not _native_eligible(native, wanted) or doc.get("ocr")
+                or any(f["key"] in set(SCOPE_KEYS) | set(PLAN_KEYS) | {"Единица"}
+                       and (f["ref"] in {native["ref"],native["section"]["ref"],"Вручную"})
+                       and (f["state"] == "rejected" or not is_original_fact(doc,i,f))
+                       for i,f in enumerate(doc["facts"]))):
+            return None
+        return doc, [], native
+    if (not _exact_subject(_pair_values(group), wanted)
+            or doc.get("warnings") or doc.get("ocr") or doc.get("uncertain")):
         return None
     # Require that every field determining the match is a direct, visible
     # source value. For confirmed tables/PDF this uses the approved original
@@ -162,7 +218,80 @@ def _candidate(graph, template, wanted):
     if any(not acceptable(f["value"]) or not f["value"].isprintable() or len(f["value"]) > 240
            for f in relevant):
         return None
-    return doc, relevant
+    return doc, relevant, None
+
+
+def _native_context(doc, native, context, notes):
+    fields = native["raw"]
+    section = native["section"]
+    header = native["header"]
+    roles = {"number":"Номер позиции","code":"Обоснование","name":"Наименование",
+             "unit":"Исходная единица","qty":"Исходное количество"}
+
+    def source(key, value, location, col):
+        return dict(**ref(doc, location), key=key, value=value, column=col,
+                    sourceDigest=doc["digest"], sourceState=doc["status"],
+                    proofPolicy=estimate_grid.POLICY)
+
+    references = [source("Раздел сметы", section["raw"], section["ref"], section["column"])]
+    references += [source("Заголовок · "+roles[k], header["labels"][k],
+                          header["ref"], col)
+                   for k,col in header["columns"].items()]
+    references += [source(roles[k], fields[k], native["ref"], col)
+                   for k,col in header["columns"].items()]
+
+    def append(key, value, loc, **extra):
+        context.append(dict(**ref(doc, loc), key=key, value=value, basisType="plan",
+                            references=references, sourceDigest=doc["digest"], **extra))
+
+    safe_section = " ".join(section["raw"].split())
+    # The scope marker is a literal source label, not a verified construction.
+    if acceptable(safe_section) and safe_section.isprintable():
+        append("Раздел сметы", safe_section, section["ref"])
+    append("Работы проекта", native["workName"], native["ref"])
+    qty = estimate_grid.scaled_amount(fields["qty"], fields["unit"]) if native["literalQuantity"] else None
+    if native["allowance"]:
+        notes.append("Количественное значение сметной позиции не перенесено: указан запас, резерв или отходы. Сверьте оригинал.")
+    elif qty:
+        amount, unit, factor = qty
+        normalized = show((amount.normalize(),unit))
+        append("Объём", normalized, native["ref"],
+               calculation={"rawQuantity":fields["qty"],"rawUnit":fields["unit"],
+                            "factor":factor,"normalized":normalized})
+    elif not native["literalQuantity"]:
+        notes.append("Сметная позиция найдена, но количество или единица не являются буквальной видимой ячейкой; объём не перенесён.")
+    else:
+        notes.append("Исходное количество или единица сметной позиции не позволяет безопасно вычислить проектный объём.")
+
+
+_native_verified = OrderedDict()
+_native_lock = Lock()
+
+
+def _verify_native(doc, raw):
+    """Re-read private original in bounded parser once per exact proof hash."""
+    from .extraction import extract
+    from .projects import require
+    from fastapi import HTTPException
+
+    proof = doc.get("native_estimate")
+    require(proof and proof["policy"] == estimate_grid.POLICY
+            and proof["digest"] == doc["digest"] and proof["complete"],
+            "Не подтверждена структура исходной сметы.",409)
+    key = (doc["digest"], sha256(json.dumps(proof,ensure_ascii=False,sort_keys=True).encode()).hexdigest())
+    with _native_lock:
+        if key in _native_verified:
+            _native_verified.move_to_end(key)
+            return
+    try:
+        parsed = extract(doc["name"], raw)
+    except (ValueError, HTTPException) as exc:
+        raise HTTPException(409,"Не удалось перепроверить исходную смету.") from exc
+    require(parsed.get("native_estimate")==proof,"Изменилась карта источника сметы.",409)
+    with _native_lock:
+        _native_verified[key]=True
+        while len(_native_verified)>128:
+            _native_verified.popitem(last=False)
 
 
 def display_value(item):
@@ -286,8 +415,10 @@ def resolve(graph, template, fields, earlier, jobs):
                 "name": "Поручение", "ref": "Предмет поручения", "references": []}]
     result = _candidate(graph, template, mapped_provisional.terms(phrase))
     notes = []
-    if result:
-        doc, facts = result
+    if result and result[2] is not None:
+        _native_context(result[0], result[2], context, notes)
+    elif result:
+        doc, facts, _ = result
         vals = _pair_values(facts)
         scope = [f for f in facts if f["key"] in SCOPE_KEYS]
         def append(key, value, values):
@@ -338,6 +469,12 @@ def resolve(graph, template, fields, earlier, jobs):
             appendix.append(item["key"] + " · " + display_value(item)
                             + " · основание: " + (item["name"] if acceptable(item["name"]) else "см. реестр источников")
                             + ", " + item["ref"])
+    for item in context:
+        calc = item.get("calculation")
+        if calc:
+            appendix.append("Расчёт проектного количества · не факт: " + calc["rawQuantity"]
+                            + " × " + str(calc["factor"]) + " = " + calc["normalized"]
+                            + " (исходная единица: " + calc["rawUnit"] + ")")
     if appendix:
         notes.append("Сведения без однозначной безопасной ячейки помещены в отдельное приложение Word, не в фактические поля формы.")
     return {"context": context, "slots": slots, "notes": notes, "appendix": appendix}
@@ -360,13 +497,17 @@ def verify(con, p, draft):
     require(plan == fresh, "Проектное основание изменилось. Обновите черновик.", 409)
     refs = [r for item in plan["context"] for r in item["references"]]
     docs = {d["id"]:d for d in p["docs"]}
-    pending, checked = {}, set()
+    pending, checked, native_checked = {}, set(), set()
     for item in refs:
         doc = docs.get(item["doc"])
         require(doc and not doc.get("shared") and doc["revision"] == item["revision"]
                 and doc["digest"] == item["sourceDigest"] and doc["status"] == item["sourceState"],
                 "Проектный источник изменился.", 409)
-        if doc["status"] == "review":
+        if item.get("proofPolicy") == estimate_grid.POLICY:
+            if doc["id"] not in native_checked:
+                _verify_native(doc, shared_library.source_bytes(con, p, doc))
+                native_checked.add(doc["id"])
+        elif doc["status"] == "review":
             pending[(item["doc"], item["ref"], item["key"])] = item
         elif doc["id"] not in checked:
             shared_library.source_bytes(con, p, doc)
