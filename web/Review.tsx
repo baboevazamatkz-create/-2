@@ -524,8 +524,13 @@ export function DraftView({ id }: { id: string }) {
           )}
           {type === 'correspondence' && <div className="stack map-panel">
             <b>Бланк: {d.templates.find(t => t.id === d.activeTemplate)?.name || 'не выбран'}</b>
-            {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без темы помощник не придумывает содержание.</p>}
-            <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить формулировку локальной моделью'}</button>
+            {d.autoDraft && <p role="status" className="notice">{d.autoDraft.edited
+              ? 'Текст изменён после автоматического составления.'
+              : 'Локальная модель автоматически составила черновик по вашему поручению.'} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
+              {!!d.autoDraft.sources.length && <span> Выдержки для сверки: {d.autoDraft.sources.map(source => source.name + ' · ' + source.location).join('; ')}.</span>}
+            </p>}
+            {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без проверяемой формулировки помощник не придумывает содержание.</p>}
+            <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить нейтральную формулировку'}</button>
             {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
             {wordingError && <p role="alert" className="notice issue">{wordingError}</p>}
             {wording && <div className="stack registry-form">
@@ -535,7 +540,7 @@ export function DraftView({ id }: { id: string }) {
               <button className="btn" disabled={busy||suggesting||dirtyBody} onClick={()=>{setCorrespondenceText(wording.text);setWording(undefined)}}>Перенести предложенный текст в редактор</button>
               <button className="btn" onClick={()=>setWording(undefined)}>Отклонить предложение</button>
             </div>}
-            <label>Текст письма (ввод пользователя, не подтверждённые факты)
+            <label>Текст письма (черновик, не подтверждённые факты)
               <textarea rows={8} maxLength={6000} disabled={busy || suggesting || d.stage === 'paused'} value={correspondenceText} onChange={e=>setCorrespondenceText(e.target.value)}/>
             </label>
             <small>Текст будет вставлен в подтверждённый бланк с отметкой черновика. Проверьте все утверждения самостоятельно; подпись и отправка не выполняются.</small>
