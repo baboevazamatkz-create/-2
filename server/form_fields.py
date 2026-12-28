@@ -14,7 +14,7 @@ W = forms.W
 SAFE_ACRONYMS = {"ИНН","КПП","ОГРН","ОГРНИП","СРО","ФИО","РФ","БИН","ИИН","АОСР","СП","ГОСТ","НТД","РД","ПД","ИД"}
 PRIVATE = re.compile(r"\b(?:ООО|АО|ИП|ТОО|мы|нами|уже|выполнили|передали|поставили|составили)\b|[«»@]|\d|https?://", re.I)
 PERSON = re.compile(r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:ович|евич|овна|евна)\b|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+|\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.")
-LABEL_START = re.compile(r"^(?:наименован|номер|дат|сведени|перечен|вид|место|характеристик|результат|документ|фамили|должност|подпис|реквизит|об[ъь][её]м|количеств|единиц|адрес|шифр|основани|период|срок|участок|объект|материал|представител|лицо|застройщик|заказчик|подрядчик|генподрядчик|субподрядчик|проектировщик|поставщик|начало|окончание|категори|услови|описани|примечани|проектн|фактическ|планов|расч[её]тн|сметн|договорн|к\s+освидетельствовани)\w*", re.I)
+LABEL_START = re.compile(r"^(?:наименован|номер|дат|сведени|перечен|вид|место|характеристик|результат|документ|фамили|ф\s*\.?\s*и\s*\.?\s*о|должност|подпис|реквизит|об[ъь][её]м|количеств|единиц|адрес|шифр|основани|период|срок|участок|объект|материал|представител|лицо|застройщик|заказчик|подрядчик|генподрядчик|субподрядчик|проектировщик|поставщик|начало|окончание|категори|услови|описани|примечани|проектн|фактическ|планов|расч[её]тн|сметн|договорн|к\s+освидетельствовани)\w*", re.I)
 ASSERTION = re.compile(r"\b(?:завершен[аыо]?|завершён[аыо]?|передан[аыо]?|выполнен[аыо]?|применен[аыо]?|использован[аыо]?|согласован[аыо]?|получен[аыо]?)\b",re.I)
 CUE = re.compile(r"\b(?:наименован|указыва|указать|сведени|перечен|следующ|представител|лицо|место|характеристик|результат|документ|номер|фамили|должност|дата|подпис|реквизит|объем|объём|количеств|единиц|работ|материал|организаци|адрес|шифр|основани|период|срок|участок|проект|чертеж|чертёж|сертификат|паспорт|протокол)\w*", re.I)
 
@@ -89,7 +89,8 @@ def safe_label(raw,explicit=False):
         return ""
     if not re.fullmatch(r"[\w\s.,():№/─–—-]+",core):
         return ""
-    words=re.findall(r"[^\W_]+",core)
+    normalized_acronyms=re.sub(r"\bФ\s*\.\s*И\s*\.\s*О\s*\.?", "ФИО", core, flags=re.I)
+    words=re.findall(r"[^\W_]+",normalized_acronyms)
     if not core.isupper() and any(w[:1].isupper() and w not in SAFE_ACRONYMS for w in words[1:]):
         return ""
     if not explicit and not CUE.search(core) and core.strip(" :.,").casefold() not in ALIASES:
@@ -337,22 +338,41 @@ class Planner:
                     continue
                 known[c]=[] if c.continuation else labels(cell_text(c.node))
                 rendered[c.node]=""
+        # Participant contexts follow grid ranges, not the whole row.
+        # Two side-by-side owner/contractor sections must never borrow each
+        # other's name or role. Blank spacer rows do not age a context.
         contexts={}
-        latest=[]
-        last=-100
-        for i,row in enumerate(grid):
-            roles=list(dict.fromkeys(r for c in row for l in known.get(c,[]) for r in l.roles))
-            if roles:
-                latest=roles;last=i
-            if i-last<=5:
-                contexts[i]=latest
+        anchors=[]
+        epoch=0
+        for row in grid:
+            if any(known.get(c) for c in row):
+                epoch+=1
+            anchors=[a for a in anchors if epoch-a[0]<=5]
+            for j,c in enumerate(row):
+                roles=list(dict.fromkeys(r for l in known.get(c,[]) for r in l.roles))
+                if not roles:
+                    continue
+                end=c.col+c.span
+                right=row[j+1] if j+1<len(row) else None
+                if right and not known.get(right) and not right.continuation and right.node not in title_parts:
+                    end=right.col+right.span
+                anchors.append((epoch,c.col,end,roles))
+            for c in row:
+                overlaps=[]
+                for age,start,end,roles in anchors:
+                    overlap=max(0,min(c.col+c.span,end)-max(c.col,start))
+                    if overlap:
+                        overlaps.append((age,overlap,roles))
+                if overlaps:
+                    score=max((a,o) for a,o,_ in overlaps)
+                    contexts[c]=list(dict.fromkeys(r for a,o,roles in overlaps if (a,o)==score for r in roles))
         occupied=set()
         for i,row in enumerate(grid):
             for c in row:
                 ls=known.get(c,[])
                 if not ls or ls[0].mode not in {"explicit","inline","caption_inline"}:
                     continue
-                ss=[self.assign(l,c,c,l.mode,contexts.get(i,[])) for l in ls]
+                ss=[self.assign(l,c,c,l.mode,contexts.get(c,[])) for l in ls]
                 ss=[s for s in ss if s]
                 if ss:
                     text=" ".join(ss)
@@ -370,11 +390,11 @@ class Planner:
                 target=_same_span(grid,c,i-1)
                 rendered[c.node]="("+label.text+")"
                 if target and target not in occupied and not known.get(target) and target.node not in title_parts:
-                    slot=self.assign(label,c,target,"caption_above",contexts.get(i,[]))
+                    slot=self.assign(label,c,target,"caption_above",contexts.get(c,[]))
                     if slot:
                         rendered[target.node]=slot;occupied.add(target)
                 else:
-                    slot=self.assign(label,c,c,"label_cell",contexts.get(i,[]))
+                    slot=self.assign(label,c,c,"label_cell",contexts.get(c,[]))
                     if slot:
                         rendered[c.node]=slot+" ("+label.text+")";occupied.add(c)
         for i,row in enumerate(grid):
@@ -387,10 +407,13 @@ class Planner:
                 below=_same_span(grid,c,i+1)
                 # A role-only spanning heading can be local context rather
                 # than a second value field when the next row has fields.
-                if (label.roles and set(label.keys) <= ({"Подписант"} | ORG_FIELDS)
-                        and j==len(row)-1 and i+1<len(grid) and any(known.get(x) for x in grid[i+1])):
-                    continue
                 right=row[j+1] if j+1<len(row) else None
+                next_labels=any(known.get(x) and max(c.col,x.col)<min(c.col+c.span,x.col+x.span)
+                                for next_row in grid[i+1:i+4] for x in next_row)
+                if (label.roles and set(label.keys) <= ({"Подписант"} | ORG_FIELDS)
+                        and (right is None or known.get(right)) and next_labels
+                        and not (below and cell_text(below.node).strip() and not known.get(below))):
+                    continue
                 target=None;placement="label_cell"
                 if right and not right.continuation and right not in occupied and not known.get(right) and right.node not in title_parts:
                     extra=row[j+2] if j+2<len(row) else None
@@ -399,7 +422,7 @@ class Planner:
                 if target is None and (label.mode=="above" or label.roles) and below and below not in occupied and not known.get(below) and below.node not in title_parts and not right:
                     target=below;placement="below"
                 target=target or c
-                slot=self.assign(label,c,target,placement,contexts.get(i,[]))
+                slot=self.assign(label,c,target,placement,contexts.get(c,[]))
                 if slot:
                     rendered[target.node]=(rendered[c.node]+" "+slot) if target is c else slot
                     occupied.add(target)
