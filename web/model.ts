@@ -56,6 +56,7 @@ export const nav = {
 } satisfies Record<string, [string, LucideIcon]>
 export type Page = keyof typeof nav
 export type Doc = {
+  demoSource?: boolean
   id: string
   name: string
   status: 'confirmed' | 'review' | 'rejected'
@@ -185,6 +186,7 @@ export type Project = {
 }
 export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
+  context?: string | null
   formSuggestion?: (FormChoice & { title: string; query: string }) | null
   kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'package' | 'clarify'
   intent: string

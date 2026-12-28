@@ -217,8 +217,10 @@ def _sample_candidates(graph):
 
 def _named_sample(graph, docs):
     from .evidence import mentioned
-    # Exact filename, not fuzzy title or another project's document.
-    found = [d for d in docs if mentioned(d["name"], graph.query)]
+    from .matching import form_reference, named_form
+    # Explicit cues use exact filename; a casual mention can be ambiguous.
+    found = [d for d in docs if (named_form(d, graph.query) if form_reference(graph.query)
+                                  else mentioned(d["name"], graph.query))]
     return found[0] if len(found) == 1 else None
 
 

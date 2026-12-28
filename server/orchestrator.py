@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, form_profiles, matching
+from . import correspondence, decisions, form_profiles, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -135,8 +135,12 @@ def select_form(graph, order):
     kind = order["type"]
     choices = FORM_KINDS[kind]
     ranked = []
-    pending = (correspondence.recognized_layouts(graph, order["template"]) + correspondence.derived_layouts(graph, order["template"])) if kind == "correspondence" else matching.pending_layouts(graph) if kind == "custom" else []
-    for d in graph.docs + pending:
+    reference = matching.form_reference(order["query"])
+    pending = (correspondence.recognized_layouts(graph, order["template"]) + correspondence.derived_layouts(graph, order["template"])) if kind == "correspondence" else matching.pending_layouts(graph) + table_sample.derived_layouts(graph,order["template"]) if kind == "custom" else []
+    derived_ids={d["id"] for d in pending if d.get("derivedTable")}
+    for d in [d for d in graph.docs if d["id"] not in derived_ids] + pending:
+        if reference and not matching.named_form(d, order["query"]):
+            continue
         if d["kind"] not in choices or not current_document(graph.p["id"], d):
             continue
         if kind == "correspondence" and not correspondence.eligible(graph, d):
@@ -149,8 +153,8 @@ def select_form(graph, order):
                 continue
             if d["kind"] == "letter_form" and not correspondence.eligible(graph, d):
                 continue
-        score = matching.title_score(d, order["query"]) if kind == "custom" else 0
-        if kind == "custom" and not score:
+        score = (1 if d.get("derivedTable") else matching.title_score(d, order["query"])) if kind == "custom" else 0
+        if kind == "custom" and not score and not reference:
             # Explicit selection of an approved profile is not a guessed form.
             if not (d.get("formProfile") and order["template"] == d["id"]):
                 continue
@@ -175,8 +179,10 @@ def select_form(graph, order):
             ).index(d["scope"]),
         )
         org_priority = 0 if (
-            d["scope"] == "organization"
-            and (graph.p.get("own") or graph.company) in d["blocks"]
+            correspondence.own_scope_document(graph, d) or (
+                d["scope"] == "organization"
+                and (graph.p.get("own") or graph.company) in d["blocks"]
+            )
         ) else 1
         ranked.append(((-score, org_priority) if kind == "custom" else priority, d))
     ranked.sort(key=lambda pair: pair[0])
@@ -192,6 +198,11 @@ def select_form(graph, order):
             error = "Найдено несколько подходящих форм. Выберите одну."
         else:
             selected = ranked[0][1]
+    if reference and (
+        not selected or supplied == "builtin" or len(ranked) != 1
+        or len(re.findall(r"\.docx\b", reference, re.I)) != 1
+    ):
+        error = "Указанный бланк недоступен, не соответствует виду документа или неоднозначен. Встроенный образец не использован."
     if kind == "correspondence":
         if supplied == "builtin" or not selected and not error:
             error = "Нужен действующий подтверждённый бланк письма собственной организации с одним полем текста письма."
@@ -201,10 +212,25 @@ def select_form(graph, order):
             and selected["revision"] != order["templateRevision"]
         ):
             error = "Редакция бланка письма изменилась. Явно выберите новую редакцию."
-    if kind in {"letter", "delay"} and graph.p.get("own") and not selected and not error and supplied != "builtin":
-        error = "Не найдено готового собственного бланка письма. Подтвердите бланк организации и карту полей или явно выберите встроенный образец."
+    if (kind in {"letter", "delay"} and not selected and not error and (
+        graph.p.get("own") or correspondence.prefer_native_stationery(graph, kind)
+    )):
+        # Apply at assembly/download boundary, not only natural-language
+        # routing. Old orders selecting builtin must also fail closed.
+        error = "Не найден совместимый действующий бланк письма организации. Выберите реальный бланк; встроенный образец не использован."
     if kind == "custom" and not selected and not error:
         error = "Нужен подтверждённый бланк с подходящим заголовком."
+    # Real user uploads in a form/knowledge base must not be silently
+    # substituted with a training artifact when classification is uncertain.
+    # Keep explicitly created teaching examples separate from user projects.
+    if not selected and not error and not (graph.p.get("sample") in {"orbit", "terminal", "handyga"} and graph.p["docs"] and all(d.get("demoSource") for d in graph.p["docs"])) and any(
+        not d.get("shared") and d["scope"] in {"knowledge", "organization"}
+        and d["status"] in {"review", "confirmed"}
+        and d["name"].lower().endswith(".docx")
+        and (d.get("scopeExplicit") or ("scopeExplicit" not in d and len(graph.blocks) == 1))
+        for d in graph.p["docs"]
+    ):
+        error = "Есть загруженные документы в базе, но совместимый бланк не распознан. Уточните форму или вид документа. Учебный образец не использован."
     if graph.blocked:
         error = "Уточните область поручения"
     if (
@@ -229,7 +255,10 @@ def select_form(graph, order):
         else:
             text = "\n".join(l["text"] for l in selected["lines"])
         if kind == "offer" and not slots:
-            text += "\n" + OFFER
+            # Completed offers can contain old recipient, prices, prose,
+            # signature/stamp media. Never append a new offer to that package.
+            error = "В коммерческом предложении не найдено места заполнения. Загрузите чистый бланк с полем текста или работ; старые данные и подписи не перенесены."
+            text = ""
         if (
             not selected["name"].lower().endswith(".docx")
             or not TAG.findall(text)
@@ -271,7 +300,7 @@ def assemble(p, order):
     fields = {}
     values = {}
     title = (
-        matching.heading(template) if kind == "custom" and template else TITLES[kind]
+        (template["tableDerived"]["title"] if template.get("derivedTable") else matching.heading(template)) if kind == "custom" and template else TITLES[kind]
     )
     layout_only = kind == "custom" and bool(template and template["status"] == "review")
     profiled = kind == "custom" and bool(template and template.get("formProfile"))
@@ -551,7 +580,9 @@ def assemble(p, order):
         if keys:
             pending.append({"id": d["id"], "name": d["name"], "keys": keys})
     warning = list(dict.fromkeys(graph.issues))
-    if layout_only:
+    if template and template.get("derivedTable"):
+        warning.append("Производная разметка заполненного образца: сохранена геометрия таблиц, перенесены только распознанные названия полей. Прежние значения, подписи, изображения и нераспознанное содержание удалены; уточните пустые ячейки.")
+    elif layout_only:
         warning.append("Автоматически распознан пустой бланк собственной организации. Значения полей и смысл назначения не подтверждены; создан только незаполненный черновик.")
     if template:
         # An existing printed value survives XML substitution. Reviewing the extracted
@@ -616,7 +647,7 @@ def assemble(p, order):
     if not authorities and (kind != "custom" or "Подписант" in tags):
         warning.append("Нет однозначно подтверждённых полномочий подписанта.")
     candidates = list(dict.fromkeys(graph.conflicts))
-    if kind in ("custom", "correspondence") and candidates and not error:
+    if kind in ("custom", "correspondence") and candidates and not error and not (template and template.get("derivedTable")):
         error = "Устраните противоречия в источниках."
     if error:
         warning.insert(0, error)
@@ -636,6 +667,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
+            *([template["tableDerived"]["fingerprint"]] if template and template.get("derivedTable") else []),
             *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"], template["letterDerived"].get("brandRetained"), template["letterDerived"].get("companyName")] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             *([profile, profile_evidence, values] if profiled else []),
@@ -854,7 +886,7 @@ def specification(p):
             qty = quantity(accepted["Объём"])
             if not name or not unit or not qty:
                 continue
-            key = (" ".join(name.casefold().split()), unit.strip())
+            key = (" ".join(name.casefold().split()), unit.strip(), d["kind"])
             item = grouped.setdefault(
                 key, dict(name=name, unit=unit, qty=Decimal(0), sources=[])
             )
@@ -862,7 +894,13 @@ def specification(p):
             corrected = any(not is_original_fact(d, i, f) for i, f in source_facts)
             loc = row["ref"] + (MANUAL_REFERENCE if corrected else "")
             item["sources"].append(dict(**ref(d, loc), qty=qty))
-    return [{**v, "qty": format(v["qty"], "f")} for v in grouped.values()]
+    collisions = Counter(key[:2] for key in grouped)
+    basis = {"estimate":"смета", "design":"рабочая документация"}
+    return [
+        {**v, "name": v["name"] + (" · " + basis[key[2]] if collisions[key[:2]] > 1 else ""),
+         "qty": format(v["qty"], "f")}
+        for key,v in grouped.items()
+    ]
 
 
 def spreadsheet(p):

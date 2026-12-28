@@ -197,7 +197,9 @@ def run():
     form = Document()
     header = form.sections[0].header
     header.paragraphs[0].text = "СЕВЕР • 41"
-    header.add_paragraph().add_run().add_picture(io.BytesIO(pic.getvalue()))
+    logo = io.BytesIO()
+    Image.new("RGB", (180, 60), "#38536b").save(logo, "PNG")
+    header.add_paragraph().add_run().add_picture(io.BytesIO(logo.getvalue()))
     form.add_paragraph(
         "Фирменный бланк письма\n{{Заказчик}}\n{{Объект}}\n{{Договор}}\n{{Текст письма}}\n{{Подписант}}"
     )

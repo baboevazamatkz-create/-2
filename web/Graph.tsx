@@ -173,7 +173,7 @@ export function Composer() {
         </div>
       )}
       <div className="shortcuts">
-        {p.sample === 'terminal' ? (
+        {p.sample === 'terminal' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? (
           <>
             <button
               disabled={busy}
@@ -200,13 +200,13 @@ export function Composer() {
           </>
         ) : hasActs ? (
           <>
-            <button disabled={blocked || busy} onClick={() => command('Подготовь АОСР')}>
+            <button disabled={blocked || busy} onClick={() => p.sample && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовь АОСР') : prefill('Подготовь АОСР на ')}>
               <FileText />
               АОСР
             </button>
             <button
               disabled={blocked || busy}
-              onClick={() => p.sample === "orbit" ? command('Подготовь письмо заказчику о переносе сроков') : prefill("Составь письмо ")}
+              onClick={() => p.sample === "orbit" && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовь письмо заказчику о переносе сроков') : prefill("Составь письмо ")}
             >
               <Mail />
               Составить письмо
@@ -222,15 +222,15 @@ export function Composer() {
           </>
         ) : (
           <>
-            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' ? command('Составить письмо о приостановлении работ') : prefill('Составь письмо ')}>
+            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Составить письмо о приостановлении работ') : prefill('Составь письмо ')}>
               <Mail />
               Составить письмо
             </button>
-            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' ? command('Подготовить акт монтажа опоры') : prefill('Подготовь акт ')}>
+            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовить акт монтажа опоры') : prefill('Подготовь акт ')}>
               <ScrollText />
               Подготовить акт
             </button>
-            <button disabled={blocked || busy} onClick={() => command('Подготовь АОСР')}>
+            <button disabled={blocked || busy} onClick={() => p.sample && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовь АОСР') : prefill('Подготовь АОСР на ')}>
               <FileText />
               АОСР
             </button>

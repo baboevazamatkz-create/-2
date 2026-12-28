@@ -37,3 +37,9 @@ class Grounding(unittest.TestCase):
         self.assertEqual(d["fields"]["Дата работ"]["value"],"10.02.2026")
         self.assertIsNone(d["fields"].get("Исполнительная схема"))
         self.assertIsNone(d["fields"].get("Подписант"))
+
+    def test_inventory_question_does_not_become_construction_checklist(self):
+        from server.workflow import classify
+        self.assertNotEqual(classify("Какого оборудования не хватает на складе?"),"checklist")
+        self.assertNotEqual(classify("Составь список недостающих материалов"),"checklist")
+        self.assertEqual(classify("Каких документов не хватает для сдачи?"),"checklist")

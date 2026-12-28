@@ -85,3 +85,18 @@ class ImplicitOrganizationBase(unittest.TestCase):
         self.assertFalse(c.get(q+"/docs/"+key).json()["scopeExplicit"])
         r=self.ask(c,q,"Составь письмо о доступе к оборудованию")
         self.assertEqual(r["result"]["kind"],"clarify")
+
+    def test_completed_knowledge_example_never_silently_falls_to_training_act(self):
+        c=session();p=self.fresh(c)
+        f=Document()
+        t=f.add_table(rows=3,cols=3)
+        t.cell(0,0).merge(t.cell(0,2)).text="Акт осмотра выполненных работ"
+        t.cell(1,0).text="Работы:";t.cell(1,1).text="Монтаж кабеля";t.cell(1,2).text="Завершено"
+        t.cell(2,0).text="Подпись";t.cell(2,1).text="Старый подписант"
+        out=io.BytesIO();f.save(out)
+        self.put(c,p,"Пример акта.docx",out.getvalue(),"knowledge")
+        r=c.post(p+"/orders",json={"type":"act","query":"Подготовить акт монтажа опоры","template":"builtin","partial":True}).raise_for_status().json()
+        d=r["project"]["drafts"][0]
+        self.assertFalse(d.get("artifact"))
+        self.assertNotEqual(d["activeTemplate"],"builtin")
+        self.assertEqual(c.get(p+"/orders/"+d["id"]+"/word").status_code,409)

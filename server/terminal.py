@@ -157,6 +157,7 @@ def terminal():
                 "organization": "company",
             }[scope]
             d, _ = add_document(p, path.name, raw, parsed, [block])
+            d["demoSource"] = True
             d.update(status="confirmed", reviewer="Учебные данные", checked=d["added"])
             for f in d["facts"]:
                 f["state"] = "confirmed"

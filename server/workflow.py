@@ -33,6 +33,7 @@ class Command(Model):
     version: int | None = None
     proposal: str | None = Field(default=None, max_length=32)
     formChoice: form_intent.Choice | None = None
+    context: Key | None = None
 
 
 class Result(Model):
@@ -44,6 +45,7 @@ class Result(Model):
     focus: dict[str, str] | None = None
     method: str = "локально"
     formSuggestion: form_intent.Suggestion | None = None
+    context: str | None = None
 
 
 @dataclass(frozen=True)
@@ -167,21 +169,37 @@ def classify(query):
         text,
     ):
         return "restricted"
-    # Explicit drafting precedes questions about missing documents/costs.
-    # "Письмо заказчику о ..." is a document task, not a checklist.
-    explicit_letter = re.search(
-        r"^(?:пожалуйста[, ]+)?(?:подготов|состав|оформ|сдела|созда|напиш|сформир)\w*\b",
-        text,
-    ) and re.search(
-        r"\b(?:письм\w*|уведомлени\w*)\b|\bзапрос\w*\b(?:\s+\w+){0,3}\s+(?:о|об|по|на|для|с)\s+\S+",
-        text,
-    )
-    if explicit_letter:
-        if re.search("перенос|продлен|продли|сдви|изменен.*срок", text):
-            return "delay"
-        if "приостанов" in text:
-            return "letter"
-        return "correspondence"
+    # Classify an explicit *deliverable*, not an incidental word in its subject.
+    # A report about letters is not an outgoing letter; a register of acts
+    # is not an act. Unknown creation requests retain exact-form lookup.
+    tail = matching.delivery_tail(query)
+    if tail:
+        if re.match(r"(?:письм\w*|уведомлени\w*|запрос\w*)\b", tail):
+            if re.search("перенос|продлен|продли|сдви|изменен.*срок", tail):
+                return "delay"
+            if "приостанов" in tail:
+                return "letter"
+            return "correspondence"
+        if re.match(r"(?:коммерческ\w*\s+предложени\w*|кп)\b", tail):
+            return "offer"
+        if re.match(r"(?:аоср\b|акт\w*\s+(?:освидетельствован\w*\s+)?скрыт\w*\s+работ)", tail):
+            return "aosr"
+        if re.match(r"акт\w*\b", tail) and "опор" in tail and "монтаж" in tail:
+            return "act"
+        if re.match(r"спецификац\w*\b", tail):
+            return "spec"
+        if re.match(r"(?:комплект|архив|пакет|zip)\b", tail) and re.search("собер", text):
+            return "package"
+        if re.match(r"(?:из того|по имеющимся|с пропусками|как есть|пустым)\b", tail) or re.search(
+            r"с пропусками|неполны|остальное.*допиш|без дат",tail
+        ):
+            return "partial"
+        if (re.match(r"(?:перечень|список)\b", tail) and re.search(r"недоста|не хват|не доста", tail)
+                and re.search(r"документ|основан|комплект|аоср|исполнительн|сдач|акт\b", tail)):
+            return "checklist"
+        # Keep the model available for selecting an approved custom form.
+        # No generic fixed-document choice from words in the work description.
+        return "search"
     if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
         return "advance"
     if re.search("готовы ли.*к сдаче|полнот.*документ", text):
@@ -204,10 +222,11 @@ def classify(query):
         r"не хват|не доста|\bнедоста(?:ет|ют|ющ\w*|вать|вал\w*)\b|"
         r"недостаточно\s+(?:документ|основан)|комплектн|чего нет|готовност.*документ",
         text,
-    ):
+    ) and re.search(r"документ|основан|комплект|аоср|исполнительн|сдач|акт\b", text):
         return "checklist"
-    if re.search(r"\b(?:комплект|архив|пакет|zip)\b", text) and re.search(
-        "пришли|скача|дай|собери|выгрузи", text
+    if re.fullmatch(
+        r"(?:пришли|скачай|дай|собери|выгрузи)\s+(?:мне\s+)?(?:готовый\s+)?"
+        r"(?:комплект|архив|пакет|zip)(?:\s+пто)?(?:\s+(?:по объекту|для)\s+.+)?", text
     ):
         return "package"
     if re.search("аван[сш]|предоплат", text) and not re.search("письм|уведом", text):
@@ -216,8 +235,14 @@ def classify(query):
         return "edit"
     if re.search("подпис|подпиш|полномочи", text):
         return "signers"
-    if re.search("скача|пришли|дай файл|выдай файл|покажи файл|дай ссылк", text):
+    if re.fullmatch(
+        r"(?:пришли|скачай|скачать|дай|выдай|покажи)\s+(?:мне\s+)?(?:готовый\s+)?"
+        r"(?:файл|черновик|документ|ссылку|word)(?:\s+(?:по объекту|для)\s+.+)?", text
+    ):
         return "download"
+    if re.match(r"^(?:пришли|скачай|скачать|дай|выдай|покажи)\b", text):
+        # Named sources are not follow-ups to an unrelated active draft.
+        return "search"
     if text in {
         "да",
         "давай",
@@ -500,7 +525,8 @@ def search_result(con, graph, principal, model_proposal=()):
         graph, principal=principal, model_proposal=model_proposal
     )
     if planned is not None:
-        if planned.get("kind") == "clarify" and not planned["sources"] and not graph.docs:
+        if (planned.get("kind") == "clarify" and not planned["sources"]
+                and not graph.blocked and not graph.conflicts):
             pending = provisional.retrieve(graph)
             if pending:
                 return Result(kind="clarify", intent="search",
@@ -531,7 +557,7 @@ def search_result(con, graph, principal, model_proposal=()):
 
 
 def execute(
-    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form="", correspondence_template=""
+    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form="", correspondence_template="", table_template=""
 ):
     tic = monotonic()
     q = cmd.query.strip()
@@ -547,15 +573,22 @@ def execute(
     require(not cmd.task or active, "Неизвестное поручение", 404)
     if cmd.task:
         p["activeTask"] = cmd.task
-    if confirmed_form:
+    if table_template:
+        intent, method = "custom", "Производная разметка заполненной формы · только черновик"
+    elif confirmed_form:
         intent, method = "custom", "Явно подтверждённая форма и карта полей"
-    elif intent not in ("restricted", "correspondence") and matching.creation(q):
+    elif intent != "restricted" and matching.creation(q):
         graph = Evidence(p, q)
         if any(
-            d["kind"] == "custom_form" and matching.title_score(d, q)
+            d["kind"] == "custom_form" and (
+                matching.named_form(d, q) if matching.form_reference(q) else matching.title_score(d, q)
+            )
             for d in graph.docs
         ) or matching.pending_layouts(graph):
             intent, method = "custom", "Заголовок подтверждённой формы и карта полей"
+        elif intent == "search" and matching.form_reference(q):
+            return Result(kind="clarify", intent="search",
+                          answer="Указанная форма не найдена среди доступных подходящих бланков. Выберите точный файл; встроенный образец не использован.")
         elif intent == "partial" and matching.work_terms(q):
             return Result(
                 kind="clarify",
@@ -595,7 +628,7 @@ def execute(
             not active
             or active["type"] != intent
             or norm(active["query"]) != norm(q)
-            or ((confirmed_form or correspondence_template) and active.get("template") != (confirmed_form or correspondence_template))
+            or ((confirmed_form or correspondence_template or table_template) and active.get("template") != (confirmed_form or correspondence_template or table_template))
         ):
             partial = bool(
                 re.search(
@@ -603,7 +636,7 @@ def execute(
                     norm(q),
                 )
             )
-            partial = partial or (
+            partial = partial or bool(table_template) or (
                 cmd.automatic
                 and intent == "aosr"
                 and not re.search(
@@ -611,7 +644,7 @@ def execute(
                 )
             )
             active = save_order(
-                p, Order(type=intent, query=q, partial=partial, template=confirmed_form or correspondence_template)
+                p, Order(type=intent, query=q, partial=partial, template=confirmed_form or correspondence_template or table_template)
             )
             artifacts.event(
                 active,
@@ -642,6 +675,24 @@ def execute(
                 intent=intent,
                 answer="Объект или генподрядчик не совпадает с поручением. Проверьте название и откройте нужный черновик.",
             )
+        # A generic «Да» (or «сделай из того, что есть») must never
+        # authorize an unrelated old active draft after an informational answer,
+        # another clarification, or a project edit. The editor can explicitly
+        # identify its own task. An idempotent repeat on an already allowed
+        # partial draft does not grant any new permission.
+        grants_partial = (
+            not active.get("paused")
+            and not active.get("partial")
+            and (intent == "partial" or intent == "confirm" and active.get("awaiting") == "partial")
+        )
+        if grants_partial and not cmd.task:
+            last = p.get("lastCommand", {})
+            if (last.get("draft") != active["id"] or last.get("kind") != "draft"
+                    or not last.get("awaitingPartial") or last.get("version") != p["version"]):
+                return Result(
+                    kind="clarify", intent=intent,
+                    answer="Уточните, какой черновик разрешаете собрать с пропусками. Откройте нужное поручение и подтвердите это решение явно.",
+                )
         if intent in {"suspend", "resume"}:
             active["paused"] = intent == "suspend"
             artifacts.event(
@@ -698,7 +749,7 @@ def execute(
             result = question(graph, intent, linked)
             result.method = method
         if (intent in ("advance", "cost") and not result.sources
-                and not graph.docs and not graph.conflicts):
+                and not graph.blocked and not graph.conflicts):
             pending = provisional.retrieve(graph)
             if pending:
                 result.kind = "clarify"

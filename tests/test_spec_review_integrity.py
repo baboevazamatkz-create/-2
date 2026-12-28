@@ -37,3 +37,16 @@ class SpecificationIntegrity(unittest.TestCase):
         values = list(book.active.values)[1:]
         self.assertEqual(set(values),{("Кабель тестовый","м",17),("Анкер тестовый","компл.",30)})
         self.assertTrue(all("ручное уточнение" in r[4] for r in list(book["Источники"].values)[1:]))
+
+    def test_estimate_and_design_are_not_added_together(self):
+        c=session()
+        base=project(c,"Смешанные основания")
+        one="Наименование;Ед. изм.;Количество\nКабель тестовый;м;10\n".encode()
+        two="Наименование;Ед. изм.;Количество\nКабель тестовый;м;12\n".encode()
+        upload(c,base,"Смета.csv",one,"project","site","estimate",confirm=True)
+        upload(c,base,"Проект.csv",two,"project","site","design",confirm=True)
+        wb=load_workbook(io.BytesIO(c.get(base+"/specification").raise_for_status().content))
+        self.assertEqual(set(list(wb.active.values)[1:]),{
+            ("Кабель тестовый · смета","м",10),
+            ("Кабель тестовый · рабочая документация","м",12)
+        })

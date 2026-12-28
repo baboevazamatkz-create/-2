@@ -38,12 +38,12 @@ d.save(sys.argv[-1])
   }
   await upload('База проекта', 'Журнал.txt', 'Работы: Балансировка ротора')
   await upload(
-    'База организации',
+    'База проекта',
     'Протокол испытаний.txt',
     'Работы: Балансировка ротора\nПротокол: П-' + marker,
   )
   await upload('База знаний', 'Регламент.txt', 'Работы: Балансировка ротора\nТребуется: контроль вибрации')
-  await upload('База знаний', '37.docx', form)
+  await upload('База организации', '37.docx', form)
   await page.getByText('К помощнику').click()
   const ask = async (q: string) => {
     const input = page.getByLabel('Поручение', { exact: true }).last()

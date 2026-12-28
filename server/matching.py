@@ -9,6 +9,42 @@ from .forms import SLOT
 CREATE = re.compile(
     r"\b(?:заполн|состав|оформ|сформир|подготов|сдела|созда|собер|сгенерир|напиш)\w*\b"
 )
+FORM_REFERENCE = re.compile(
+    r"\b(?:по\s+(?:образцу|бланку|форме|шаблону)|на\s+бланке|"
+    r"используй(?:те)?\s+(?:бланк|образец|форму|шаблон))\s+(.+)",
+    re.I,
+)
+
+
+def form_reference(query):
+    found = FORM_REFERENCE.search(query)
+    return found[1].strip() if found and re.search(r"\.(?:docx|doc|pdf|xlsx|xls|txt|csv|png|jpg|jpeg)\b", found[1], re.I) else ""
+
+
+def named_form(doc, query):
+    reference = form_reference(query)
+    if not reference:
+        return False
+    # Exact filename from an explicit cue, not a substring of another file.
+    match = re.match(r'^(?:файл\s+)?[«"„]?(.+?\.(?:docx|doc|pdf|xlsx|xls|txt|csv|png|jpg|jpeg))\b', reference, re.I)
+    return bool(match and norm(match[1].strip()) == norm(doc["name"]))
+
+
+
+def delivery_tail(query):
+    text = norm(query).strip(".!?, ")
+    found = CREATE.match(re.sub(r"^(?:пожалуйста[, ]+)", "", text))
+    if not found:
+        return ""
+    clean = re.sub(r"^(?:пожалуйста[, ]+)", "", text)
+    tail = clean[found.end():].strip()
+    return re.sub(
+        r"^(?:(?:черновик|бланк|форму|проект|новый|новое|новую|"
+        r"заказчику|подрядчику|генподрядчику|субподрядчику)\s+){1,3}",
+        "", tail,
+    )
+
+
 WORD = re.compile(r"[^\W_]+(?:[-‑–./][^\W_]+)*")
 JOB_FIELDS = {
     "Работы",
@@ -182,9 +218,8 @@ def pending_layouts(graph):
     """
     if graph.blocked or graph.conflicts or not creation(graph.query):
         return []
-    own = graph.p.get("own")
-    if not own or graph.company != own:
-        return []
+    from .correspondence import own_scope_document
+    from .evidence import current_document
     replaced = {d.get("replaces") for d in graph.p["docs"]}
     result = []
     for doc in graph.pending:
@@ -196,11 +231,12 @@ def pending_layouts(graph):
             or doc["kind"] != "custom_form"
             or doc["scope"] != "organization"
             or not doc["name"].lower().endswith(".docx")
-            or set(doc["blocks"]) != {own}
+            or not own_scope_document(graph, doc)
+            or not current_document(graph.p["id"], doc)
             or doc["facts"]
             or doc.get("formProfile")
             or len(slots) < 2
-            or not title_score(doc, graph.query)
+            or not (title_score(doc, graph.query) or named_form(doc, graph.query))
             or any(
                 s.get("plainBody")
                 or not s["key"]

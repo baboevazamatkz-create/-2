@@ -150,7 +150,7 @@ function App({ initial }: { initial: State }) {
       sessionStorage.setItem(chatKey, JSON.stringify(Object.fromEntries(Object.entries(chats)
         .filter(([project]) => !privateChatProjects.current.has(project))
         .slice(-12).map(([project, turns]) => [project, turns.slice(-30).map(t => t.pending
-          ? {...t, pending:false, error:'Выполнение было прервано. Повторите поручение при необходимости.'} : t)]))))
+          ? {...t, pending:false, error:'Ответ не получен. Проверьте список поручений перед повторной отправкой.'} : t)]))))
     } catch { /* A full/disabled browser store does not prevent in-memory chat. */ }
   }, [chats, state])
   const [toggle, setToggle] = useState(false)
@@ -252,7 +252,7 @@ function App({ initial }: { initial: State }) {
     }
   }
   const markUpload = (id: number, changes: Partial<UploadJob>) => {
-    if (live.current) setUploads(old => old.map(job => job.id === id ? { ...job, ...changes } : job))
+    if (live.current) setUploads(old => old.map(job => job.id === id ? { ...job, ...changes, ...(changes.processed !== undefined ? {processed: Math.max(job.processed || 0, changes.processed)} : {}) } : job))
   }
   // Queue entries belong to their captured project/base, not the currently visible modal.
   // Uploads use the server's existing independent transaction, never the global save spinner.
@@ -349,7 +349,8 @@ function App({ initial }: { initial: State }) {
     if (!stayInDraft) setLayers([])
     try {
     let failure = 'Не удалось выполнить поручение. Повторите попытку.'
-    const next = await save('/command', { query, task, proposal, formChoice, automatic: true, version: p.version }, 'POST', (message) => {failure=message})
+    const previous = chats[project]?.at(-1)?.result?.context
+    const next = await save('/command', { query, task, proposal, formChoice, context: previous || undefined, automatic: true, version: p.version }, 'POST', (message) => {failure=message})
     const result = next?.result
     if (!next || !result) {
       append({pending:false,error:failure})

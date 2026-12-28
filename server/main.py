@@ -28,6 +28,7 @@ from . import (
     collaboration,
     collaboration_sources,
     correspondence,
+    conversation,
     correspondence_suggestion,
     decisions,
     dossier,
@@ -36,6 +37,7 @@ from . import (
     form_profiles,
     knowledge,
     local_intent,
+    matching,
     organizations,
     preview,
     projections,
@@ -43,6 +45,7 @@ from . import (
     rag,
     semantic_lookup,
     shared_library,
+    table_sample,
     voice,
     upload_progress,
     workflow,
@@ -242,7 +245,7 @@ def snapshot(con, owner, p=None):
     view = shared_library.project_view(con, owner, p, strict=False)
     ready = rag.indexed(con, view)
     compact = {
-        **p,
+        **{k: v for k, v in p.items() if k not in {"lastCommand", "chatReceipts"}},
         "vectors": ready,
         "docs": [
             {
@@ -840,8 +843,25 @@ def set_local_setting(pid, data, owner, request, key):
 
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
-    intent, method = workflow.interpret(data.query, data.proposal)
     query = data.query.strip()
+    if conversation.requested(query):
+        # Explicit contextual references cannot fall through to a broad search,
+        # draft action or model. Revalidate the exact owner-local source receipt.
+        with edit(owner, pid) as (con, p):
+            require(data.version is None or p["version"] == data.version,
+                    "Проект изменился. Обновите страницу.", 409)
+            view = shared_library.project_view(con, owner, p)
+            result, graph = conversation.resolve(con, owner, p, view, data)
+            if graph is not None:
+                conversation.mint(con, owner, p, graph, result)
+                used = {source.get("doc") for source in result.sources}
+                if any(d["id"] in used and d.get("warnings") for d in view["docs"]):
+                    result.answer += "\nВнимание: есть предупреждения чтения. Проверьте оригинал."
+            # A contextual answer is not a request for partial draft approval.
+            p["lastCommand"] = {"kind": result.kind, "draft": None,
+                                "awaitingPartial": False, "version": p["version"]+1}
+        return dict(**snapshot_for(owner, p), result=result.model_dump())
+    intent, method = workflow.interpret(data.query, data.proposal)
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
@@ -961,6 +981,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             )
         confirmed_form = ""
         correspondence_template = ""
+        table_template = ""
         if data.formChoice:
             require(
                 not data.task and not data.proposal and intent != "restricted",
@@ -985,6 +1006,23 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                     find(p["docs"], sample["id"])["letterDerived"] = sample["letterDerived"]
                     method = "Автоматическая производная разметка из письма собственной организации"
                 correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
+        elif (not data.task and not data.proposal and not form_candidates
+              and intent not in {"restricted","correspondence","offer","spec"}
+              and matching.creation(query)):
+            specimen_graph=workflow.Evidence(view,query)
+            direct=any(
+                (d.get("formProfile") or (d.get("slots") and not d.get("facts")))
+                and (
+                    (d["kind"]=="custom_form" and (matching.named_form(d,query) if matching.form_reference(query) else matching.title_score(d,query)))
+                    or (intent in {"aosr","act"} and d["kind"]==intent+"_form" and not matching.form_reference(query))
+                )
+                for d in specimen_graph.docs
+            ) or matching.pending_layouts(specimen_graph)
+            if not direct:
+                specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc))
+                if specimen:
+                    find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
+                    table_template=specimen["id"]
         if form_candidates:
             require(
                 form_intent.wants(view, query, intent) == form_candidates,
@@ -1017,6 +1055,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 model_proposal=proposal,
                 confirmed_form=confirmed_form,
                 correspondence_template=correspondence_template,
+                table_template=table_template,
             )
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
@@ -1065,6 +1104,17 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )
         shared_library.save_view(p, view)
+        if result.kind in ("answer", "clarify") and result.sources:
+            conversation.mint(con, owner, p, workflow.search_graph(view, query, data.task), result)
+        # Record EVERY completed command outcome, even branches which don't
+        # append a journey event. The next bare approval can apply only to the
+        # immediately preceding partial-draft proposal in this exact version.
+        last_draft = next((d for d in p["drafts"] if d["id"] == result.draft), None)
+        p["lastCommand"] = {
+            "kind": result.kind, "draft": result.draft,
+            "awaitingPartial": bool(last_draft and last_draft.get("awaiting") == "partial"),
+            "version": p["version"] + 1,
+        }
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 

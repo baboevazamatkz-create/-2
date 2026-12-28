@@ -310,7 +310,7 @@ class Acceptance(unittest.TestCase):
         self.upload(
             "Протокол испытаний.txt",
             "Работы: Балансировка ротора\nПротокол: ЯНТАРЬ-94",
-            "organization",
+            "project",
         )
         self.upload(
             "Регламент.txt",

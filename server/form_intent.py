@@ -68,7 +68,7 @@ def candidates(p, query):
 
 
 def wants(p, query, intent):
-    if not matching.creation(query) or not (
+    if matching.form_reference(query) or not matching.creation(query) or not (
         intent in {"search", "purpose", "partial", "cost"}
         or intent.startswith("suggest_")
     ):

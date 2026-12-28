@@ -310,7 +310,7 @@ export function DraftStatus({ draft: d, unsaved = false }: { draft: Draft; unsav
         <div className="file-proof">
           <ShieldCheck />
           <div>
-            <b>Черновик Word проверен</b>
+            <b>Файл Word собран · содержимое не утверждено</b>
             <small>
               {Math.ceil((d.artifact.size || 0) / 1024)} КБ · SHA-256 {d.artifact.sha256.slice(0, 12)}…
             </small>

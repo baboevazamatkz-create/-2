@@ -110,20 +110,25 @@ def classify(d):
                 return "custom_form"
             return "archive"
         if slots:
-            source = head
-        if re.search("коммерческ.{0,10}предложени", source):
+            # Direct native title, rather than generic words anywhere in the
+            # content/field labels. E.g. "Реестр писем" is not correspondence.
+            title = next((l["text"].strip().lower() for l in d.get("layout", [])
+                          if l["ref"].startswith("Абзац") and "ячейка" not in l["ref"]
+                          and l["text"].strip() and not re.search(r"\{\{|\[\[|_{3,}", l["text"])
+                          and not re.match(r"^\s*(?:ооо|тоо|ао|оао|пао|ип)\b", l["text"], re.I)), "")
+            source = title or head
+        if re.match(r"^коммерческ.{0,10}предложени", source) or any(s["key"] == "Текст предложения" for s in slots):
             return "offer_form"
-        if re.search("аоср|освидетельствовани.{0,10}скрыт", source):
+        if re.match(r"^(?:аоср\b|акт\w*\s+(?:освидетельствовани\w*\s+)?скрыт\w*)", source):
             return "aosr_form"
-        if "опор" in source and ("монтаж" in source or "{{опора" in text):
+        if re.match(r"^акт\w*\b", source) and "опор" in source and ("монтаж" in source or "{{опора" in text):
             return "act_form"
-        if "приостанов" in source:
+        is_letter = bool(re.match(r"^(?:письм\w*|уведомлени\w*|исходящая корреспонденция|бланк(?: письма)?|текст обращения)\b", source))
+        if is_letter and "приостанов" in source:
             return "pause_form"
-        if "перенос" in source and "срок" in source:
+        if is_letter and "перенос" in source and "срок" in source:
             return "delay_form"
-        if re.search(r"письм|уведомлени|текст обращения|исходящая корреспонденция", source) or re.match(
-            r"^бланк\s*(?:\n|$)", source
-        ):
+        if is_letter or any(s["key"] == "Текст письма" for s in slots):
             return "letter_form"
         if ordinary_stationery(d):
             return "letter_form"
@@ -228,6 +233,7 @@ def attach(p, doc, ids):
     if set(doc.get("blocks", [])) != set(ids):
         doc.pop("letterLayout", None)
         doc.pop("letterDerived", None)
+        doc.pop("tableDerived", None)
     doc["blocks"] = list(dict.fromkeys(ids))
 
 
@@ -465,6 +471,7 @@ def review(p, key, decision, role):
     doc.setdefault("history", []).append(previous)
     doc.pop("letterLayout", None)
     doc.pop("letterDerived", None)
+    doc.pop("tableDerived", None)
     doc.update(status=decision.status, revision=uid(), checked=now(), reviewer=role)
 
 
