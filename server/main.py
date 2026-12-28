@@ -40,6 +40,7 @@ from . import (
     letter_drafting,
     local_intent,
     matching,
+    mapped_participants,
     organizations,
     preview,
     projections,
@@ -1092,6 +1093,18 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 if specimen:
                     find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
                     table_template=specimen["id"]
+                # Own-base proof is independent of the old act. Re-use the
+                # vetted stationery engine only when a unique mapped AOSR
+                # and an explicitly scoped own base lack current identity.
+                mapped_forms=table_sample.derived_layouts(specimen_graph,table_template)
+                if (len(mapped_forms)==1 and mapped_participants.aosr_title(mapped_forms[0]["tableDerived"]["title"])
+                        and mapped_participants.can_prepare(specimen_graph)):
+                    own_sample=correspondence.recognize_sample(
+                        specimen_graph, lambda doc: shared_library.source_bytes(con,p,doc),
+                        identity_only=True,
+                    )
+                    if own_sample:
+                        find(p["docs"],own_sample["id"])["letterDerived"]=own_sample["letterDerived"]
         if form_candidates:
             require(
                 form_intent.wants(view, query, intent) == form_candidates,

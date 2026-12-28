@@ -276,14 +276,17 @@ def derived_layouts(graph, selected=""):
     return result
 
 
-def recognize_sample(graph, load_original):
+def recognize_sample(graph, load_original, *, identity_only=False):
     from . import letter_sample
 
     docs = _sample_candidates(graph)
-    named = _named_sample(graph, docs)
-    if not named and (_native_candidates(graph) or any(eligible(graph,d) for d in graph.docs)):
+    # AOSR identity preparation may use the same vetted own stationery,
+    # but cannot choose an old letter by a name mentioned in an act request.
+    named = None if identity_only else _named_sample(graph, docs)
+    if not identity_only and not named and (_native_candidates(graph) or any(eligible(graph,d) for d in graph.docs)):
         return None
-    existing=derived_layouts(graph)
+    existing=[d for d in derived_layouts(graph)
+              if not identity_only or not d["letterDerived"].get("explicit")]
     if existing:
         # A transient missing OCR runtime (including a launcher without its
         # OCR PATH) must not permanently cache the missing recipient. Retry
@@ -291,7 +294,7 @@ def recognize_sample(graph, load_original):
         from . import letter_drafting, party_names
         asked,_=party_names.recipient_prefix(letter_drafting.tail_from(graph.query))
         meta=existing[0].get("letterDerived",{}) if len(existing)==1 else {}
-        if not (asked and not meta.get("brandIdentity") and not meta.get("brandImageProof")
+        if not ((asked or identity_only) and not meta.get("brandIdentity") and not meta.get("brandImageProof")
                 and meta.get("brandImageStatus") in {"ocr-worker-failed","ocr-not-performed","ocr-warnings"}):
             return None
     if not 1 <= len(docs) <= 12 and not named:

@@ -6,7 +6,7 @@ from hashlib import sha256
 from html import escape
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from . import mapped_plan, artifacts, correspondence, draft_privacy, matching, shared_library, table_sample
+from . import mapped_participants, mapped_plan, artifacts, correspondence, draft_privacy, matching, shared_library, table_sample
 from .documents import KINDS, confirmed
 from .evidence import Evidence
 from .projects import require
@@ -112,6 +112,11 @@ def html_report(info):
     for key, field in info["fields"].items():
         if not field:
             suggestion = info.get("mappedProvisionalSuggestions", {}).get(key)
+            party = info.get("mappedParticipants", {}).get("slots", {}).get(key)
+            if party:
+                table.append(f"<tr><td>{esc(key)}</td><td class='gap'>{esc(mapped_participants.display_value(party))} (в предварительном Word)</td>"
+                             f"<td>{esc(party['formalRole'])} по договору · {esc(party['name'])} · {esc(party['ref'])}</td></tr>")
+                continue
             if key=="Адресат" and info.get("letterAddressee",{}).get("provisional"):
                 suggestion=info["letterAddressee"]["provisional"]
                 table.append(f"<tr><td>{esc(key)}</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(suggestion['value'])} ({esc(suggestion['formalRole'])} по договору)</td>"
@@ -137,6 +142,17 @@ def html_report(info):
         table.append(
             f'<tr><td>{esc(key)}</td><td>{esc(field["value"])}</td><td>{name} · версия {doc["version"]} · {esc(field["ref"])}</td></tr>'
         )
+    parties = info.get("mappedParticipants") or {}
+    party_rows = "".join(
+        f"<tr><td>{esc(v['formalRole'])} по договору</td><td class='gap'>{esc(mapped_participants.display_value(v))} "
+        f"({'в поле Word' if any(s['formalRole']==v['formalRole'] for s in parties.get('slots',{}).values()) else 'в отдельном приложении Word'})</td>"
+        f"<td>{esc(v['name'])} · {esc(v['ref'])} · редакция {esc(v['revision'])}</td></tr>"
+        for v in parties.get("context",[])
+    )
+    if party_rows:
+        own = parties["own"]
+        party_rows += (f"<tr><td>Основание собственной организации</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(own['short'])}</td>"
+                       f"<td>{esc(own['name'])} · {esc(own['ref'])} · редакция {esc(own['revision'])}</td></tr>")
     plan = info.get("mappedPlan") or {}
     planned = "".join(
         f"<tr><td>{esc(v['key'])}</td><td class='gap'>{esc(mapped_plan.display_value(v))}</td>"
@@ -172,6 +188,7 @@ def html_report(info):
         + "<h2>Сведения и источники</h2><table><thead><tr><th>Поле</th><th>Значение</th><th>Основание</th></tr></thead><tbody>"
         + "".join(table)
         + "</tbody></table>"
+        + (f"<h2>Предварительные стороны договора (не подтверждение участия в работах)</h2><table><tbody>{party_rows}</tbody></table>" if party_rows else "")
         + (f"<h2>Проектная подготовка (не подтверждение выполнения)</h2><table><tbody>{planned}</tbody></table>" if planned else "")
         + "<h2>Приложения</h2><ul>"
         + "".join(docs)
@@ -195,6 +212,7 @@ def assemble_zip(con, p, draft):
         formFieldMap=draft.get("formFieldMap", []),
         missing=draft["missing"],
         provisionalSuggestions=draft.get("provisionalSuggestions", {}) if draft.get("partial") else {},
+        mappedParticipants=draft.get("mappedParticipants",{}),
         mappedPlan=draft.get('mappedPlan', {}),
         mappedProvisionalSuggestions=draft.get("mappedProvisionalSuggestions", {}),
         letterAddressee=draft.get("letterAddressee",{}),
