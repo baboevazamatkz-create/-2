@@ -544,6 +544,7 @@ export function DraftView({ id }: { id: string }) {
             {!!d.correspondenceText && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>{setCorrespondenceText('');void update({correspondenceText:''})}}>Очистить сохранённый текст</button>}
           </div>}
           <h3>Источники данных</h3>
+          {!!Object.keys(d.provisionalSuggestions || {}).length && !d.partial && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>void update({partial:true})}>Добавить предварительные значения в приложение к черновику</button>}
           {missing > 0 && (
             <div className="notice">
               Проверьте документы или выберите источник для выделенных полей. Пропуски сохранятся в черновике.
@@ -722,6 +723,11 @@ export function DraftView({ id }: { id: string }) {
               ) : (
                 <span className="orange">Нет подтверждённых данных</span>
               )}
+              {!v && d.provisionalSuggestions?.[k] && <div className="notice" data-testid="provisional-field">
+                <b>Возможное значение · не проверено</b>
+                <span>{d.provisionalSuggestions[k].value}</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.provisionalSuggestions![k].doc,ref:d.provisionalSuggestions![k].ref})}>{d.provisionalSuggestions[k].name} · {d.provisionalSuggestions[k].ref}</button>
+              </div>}
               {v?.confirmed && (
                 <small>
                   {v.original

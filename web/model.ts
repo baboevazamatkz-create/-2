@@ -158,6 +158,7 @@ export type Draft = Order & {
   artifact: { sha256?: string; size?: number }
   events?: { time: string; action: string; detail: string }[]
   pending?: (Named & { keys: string[] })[]
+  provisionalSuggestions?: Record<string, Source & { value: string }>
   id: string
   body: string
   created: string

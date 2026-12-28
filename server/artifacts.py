@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, form_profiles, forms, letter_sample, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_sample, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -213,6 +213,20 @@ def render(con, p, draft):
         )
         data = raw if draft["type"]=="custom" and source.get("tableDerived") and not slots else forms.render(raw, values, slots)
     data = mark_document_draft(data)
+    if draft.get('partial') and draft.get('provisionalSuggestions'):
+        draft_suggestions.verify_originals(con, p, draft)
+        marked = Document(io.BytesIO(data))
+        marked.add_page_break()
+        marked.add_paragraph('ПРИЛОЖЕНИЕ К ЧЕРНОВИКУ · НЕПРОВЕРЕННЫЕ ПРЕДЛОЖЕНИЯ').runs[0].bold = True
+        for note in draft_suggestions.notes(draft['provisionalSuggestions']):
+            marked.add_paragraph(note)
+        result = io.BytesIO()
+        marked.save(result)
+        with zipfile.ZipFile(io.BytesIO(data)) as before, zipfile.ZipFile(io.BytesIO(result.getvalue())) as after:
+            for name in before.namelist():
+                if name.startswith('word/media/'):
+                    require(before.read(name) == after.read(name), 'Потеря изображения', 409)
+        data = result.getvalue()
     require(0 < len(data) < 16 * 1024 * 1024, "Проверьте размер результата", 409)
     verify(data, draft, slots)
     return data
@@ -254,6 +268,8 @@ def read(con, p, draft):
     from .dossier import delivery_index
 
     docs = {d["id"]: d for d in p["docs"]}
+    if draft.get('partial'):
+        draft_suggestions.verify_originals(con, p, draft)
     for key in delivery_index(p, draft):
         doc = docs[key]
         if not doc.get("shared"):

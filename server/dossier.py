@@ -156,6 +156,7 @@ def assemble_zip(con, p, draft):
         sharedDependencies=draft.get("sharedDependencies", []),
         fields=draft["fields"],
         missing=draft["missing"],
+        provisionalSuggestions=draft.get("provisionalSuggestions", {}) if draft.get("partial") else {},
         linkEvidence=draft.get("linkEvidence", []),
         profilePurpose=draft.get("profilePurpose"),
         requirements=draft.get("requirements", []),

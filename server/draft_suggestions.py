@@ -136,6 +136,7 @@ def verify_originals(con, p, draft):
             text = raw.decode("cp1251")
         require(any(f["ref"] == suggestion["ref"] and f["value"] == suggestion["value"]
                     and f["key"] == suggestion["key"] for f in original_pairs(doc))
-                and any((m := PAIR.fullmatch(line.strip())) and m[2] == suggestion["value"]
-                        for line in text.splitlines()),
+                and any((f'Текст · {i}' if '\n' in text else 'Текст') == suggestion['ref']
+                        and (m := PAIR.fullmatch(' '.join(line.split()))) and m[2] == suggestion['value']
+                        for i, line in enumerate(text.splitlines(), 1)),
                 "Предложение больше не соответствует оригиналу.", 409)

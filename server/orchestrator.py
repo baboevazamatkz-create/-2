@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, form_profiles, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -661,6 +661,9 @@ def assemble(p, order):
     if shared_invalid:
         error = "Общее основание недоступно или отозвано. Создайте новое поручение."
         warning.insert(0, error)
+    suggestions = draft_suggestions.suggestions(graph, missing, values) if not error and not profiled and not (template and template.get('derivedTable')) else {}
+    if suggestions:
+        warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
         [
             kind,
@@ -678,6 +681,7 @@ def assemble(p, order):
             requirements,
             error,
             *([shared_context] if shared_context else []),
+            *([suggestions, bool(order.get('partial'))] if suggestions else []),
         ],
         ensure_ascii=False,
         sort_keys=True,
@@ -697,6 +701,7 @@ def assemble(p, order):
         "artifact": artifact,
         "basis": basis,
         "pending": pending,
+        "provisionalSuggestions": suggestions,
         "body": body,
         "title": title,
         "fields": fields,
