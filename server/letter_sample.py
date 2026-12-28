@@ -35,19 +35,38 @@ def possible(doc):
     name = doc["name"]
     if not name.lower().endswith(".docx") or FORBID.search(name) or INCOMING.search(name):
         return False
-    if doc["kind"] not in {"other", "record", "letter_form", "archive", "custom_form"} and not re.search(r"\bписьм\w*|исходящ", name, re.I):
-        return False
-    rows = [r["text"].strip() for r in doc.get("layout", [])
+    # This is only a broad, bounded-read prefilter. A coarse kind can be
+    # "offer_form" because of the subject, and layout text may join runs
+    # across breaks (or be dropped when there are no map slots). Do not demand
+    # a signature in that lossy projection. The original is authoritative.
+    rows = [r["text"].strip() for r in doc.get("layout", []) + doc.get("lines", [])
             if r["ref"].startswith("Абзац") and "ячейка" not in r["ref"]]
+    return any(SALUTE.match(t) for t in rows)
+
+
+def raw_letter_state(raw):
+    """Classify failure to inspect, without treating an unreadable letter as absent.
+
+    A greet/sign fragment without substantive body is a definite non-target.
+    A substantial possible letter whose signature/geometry cannot be resolved
+    remains ambiguous and needs clarification, not silent exclusion.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            forms.verify_passive(z)
+        doc=Document(io.BytesIO(raw))
+        rows=[p.text.strip() for p in doc.paragraphs]
+    except (ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile, HTTPException):
+        return "ambiguous"
     greetings=[i for i,t in enumerate(rows) if SALUTE.match(t)]
     if not greetings:
-        return False
+        # A broad extracted salutation may be the result of lost formatting.
+        # Never infer a letter layout without a genuine direct paragraph.
+        return "nonletter"
     greeting=greetings[0]
     signers=[i for i,t in enumerate(rows) if i>greeting and SIGN.match(t)]
-    # A fragment or non-letter with only greeting/signature has no letter
-    # content to derive. A readable but genuinely ambiguous letter remains a
-    # candidate and will force clarification if structural inspection fails.
-    return bool(signers and any(len(t)>=30 for t in rows[greeting+1:signers[0]]))
+    end=signers[0] if signers else len(rows)
+    return "ambiguous" if any(len(t)>=30 for t in rows[greeting+1:end]) else "nonletter"
 
 
 def _paragraph_style(paragraph):
@@ -98,6 +117,8 @@ def _leading_logo(doc):
     position=None
     if anchor:
         v=container.find(WP+"positionV")
+        if v is None and container.get("simplePos") not in {"1","true"}:
+            return None
         align=v.findtext(WP+"align") if v is not None else None
         relative=v.get("relativeFrom") if v is not None else ""
         if relative in {"bottomMargin","outsideMargin"} or align in {"bottom","outside"} or (align=="center" and relative in {"page","margin"}):
@@ -294,6 +315,8 @@ def _brand_line(text, company_name):
 
 
 def _clean_logo(blob):
+    if not 0<len(blob)<=4*1024*1024:
+        return None
     try:
         with Image.open(io.BytesIO(blob)) as image:
             if not 0 < image.width * image.height <= 4_000_000:

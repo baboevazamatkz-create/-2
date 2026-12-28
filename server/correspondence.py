@@ -229,8 +229,12 @@ def recognize_sample(graph, load_original):
         raw = load_original(d)
         sample = letter_sample.safe_inspect(raw)
         if sample is None:
-            return None
+            if named or letter_sample.raw_letter_state(raw) != "nonletter":
+                return None
+            continue
         inspected.append((d,raw,sample))
+    if not inspected:
+        return None
     company_name=graph.blocks[graph.p["own"]]["name"]
     if len({letter_sample.equivalence(s,company_name) for _,_,s in inspected}) != 1:
         return None

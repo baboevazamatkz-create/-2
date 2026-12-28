@@ -137,7 +137,7 @@ def cell(value):
 PDF_MAX_PAGES = 300
 PDF_BATCH_PAGES = 8
 PDF_NATIVE_BATCH_PAGES = 40
-PDF_GLOBAL_SECONDS = 600
+PDF_GLOBAL_SECONDS = 1200
 # Aggregate bounds are distinct from the smaller isolated-worker budgets.
 PDF_TOTAL_TEXT_CHARS = 1_200_000
 PDF_TOTAL_TEXT_LINES = 20_000
@@ -461,9 +461,29 @@ class Reader:
             doc = Document(stream)
             from PIL import Image
 
-            from .forms import inspect_word
+            from fastapi import HTTPException
+            from .forms import PART, inspect_word, visible_text_styles, xml
 
             self.layout, self.slots = inspect_word(data, ALIASES)
+            # A reviewed upload may still contain Word-hidden native text,
+            # including styles inherited from used ancestors. Do not index any
+            # text, facts, table context or OCR from that ambiguous document.
+            # Retain form coordinates only so the existing passive-render
+            # validation can explain why its original layout cannot be used.
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                try:
+                    visible_text_styles(
+                        z, [xml(z.read(path)) for path in z.namelist() if PART.fullmatch(path)]
+                    )
+                except HTTPException:
+                    self.warnings.add(
+                        "Word содержит скрытый текст или скрытый используемый стиль. "
+                        "Текст, таблицы и факты не включены в поиск; загрузите копию без скрытия текста."
+                    )
+                    return dict(
+                        lines=[], layout=self.layout if self.slots else [], slots=self.slots,
+                        facts=[], items=[], ocr=False, uncertain=[], warnings=sorted(self.warnings),
+                    )
             for line in self.layout:
                 if " · ячейка" not in line["ref"]:
                     self.line(line["ref"], line["text"])

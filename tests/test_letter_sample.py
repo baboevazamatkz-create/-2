@@ -161,6 +161,50 @@ class SampleLetter(unittest.TestCase):
             self.assertEqual(len(media),1)
         self.assertEqual(len(Document(io.BytesIO(raw)).inline_shapes),1)
 
+    def test_lossy_layout_sign_and_offer_kind_do_not_block_raw_letter(self):
+        from server.letter_sample import SIGN, safe_inspect
+        c=session();p=project(c,"Проверка неполного представления")
+        raw=letter("Котов","ПРЕЖНЕЕ")
+        d=Document(io.BytesIO(raw))
+        sign=next(para for para in d.paragraphs if SIGN.match(para.text))
+        sign.text="С уважением"
+        sign.add_run().add_break()
+        sign.add_run("Котов")
+        buf=io.BytesIO();d.save(buf);raw=buf.getvalue()
+        doc=self.upload(c,p,"Коммерческое предложение-7.docx",raw)
+        self.assertEqual(doc["kind"],"offer_form")
+        self.assertFalse(any(SIGN.match(r["text"]) for r in doc["layout"] if r["ref"].startswith("Абзац")))
+        self.assertIsNotNone(safe_inspect(raw))
+        q="Составь письмо заказчику о новом въезде"
+        r=c.post(p+"/command",json={"query":q,"automatic":True}).raise_for_status().json()
+        self.assertEqual(r["result"]["kind"],"draft",r["result"])
+        draft=r["project"]["drafts"][0]
+        self.assertEqual(draft["activeTemplate"],doc["id"])
+        self.assertEqual(c.get(p+"/docs/"+doc["id"]).json()["status"],"review")
+        result=c.post(p+"/orders",params={"key":draft["id"],"version":r["project"]["version"]},
+                      json={"type":"correspondence","query":q,"template":doc["id"],"templateRevision":doc["revision"],
+                            "partial":True,"correspondenceText":"Просим согласовать новый въезд."}).raise_for_status().json()
+        draft=result["project"]["drafts"][0]
+        self.assertEqual(draft["stage"],"verified",(draft["warnings"],draft.get("failure")))
+        out=c.get(p+"/orders/"+draft["id"]+"/word").raise_for_status().content
+        with ZipFile(io.BytesIO(out)) as z:
+            xml=z.read("word/document.xml").decode()
+            self.assertIn("Просим согласовать новый въезд.",xml)
+            self.assertNotIn("Котов",xml)
+            self.assertNotIn("ПРЕЖНЕЕ",xml)
+
+    def test_first_paragraph_anchor_positioned_low_is_not_logo(self):
+        from server.letter_sample import derive
+        source=Document(io.BytesIO(letter("Орлов","СТАРОЕ",anchored=True)))
+        anchor=next(source.paragraphs[0]._p.iter(qn("wp:anchor")))
+        anchor.find(qn("wp:positionV")).find(qn("wp:posOffset")).text="6500000"
+        buf=io.BytesIO();source.save(buf)
+        derived=derive(buf.getvalue(),preserve_logo=True,company_name="Фиктивный Маяк")
+        self.assertIsNotNone(derived)
+        self.assertFalse(derived["logoRetained"])
+        with ZipFile(io.BytesIO(derived["raw"])) as z:
+            self.assertFalse(any(n.startswith("word/media/") for n in z.namelist()))
+
     def test_differing_layouts_ask_no_sample(self):
         c=session();p=project(c,"Неоднозначная канцелярия")
         self.upload(c,p,"Письмо первое.docx",letter("А","ПЕРВОЕ"))
