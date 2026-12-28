@@ -1,6 +1,7 @@
 from copy import deepcopy
-from functools import lru_cache
+from functools import lru_cache, wraps
 from io import BytesIO
+from threading import RLock
 
 from docx import Document
 from openpyxl import Workbook
@@ -11,13 +12,19 @@ from .orchestrator import ACT, LETTER
 from .projects import Import, new_project
 
 
+# Only in-process synthetic demo/field-lab fixtures use this lock. The
+# actual user document worker and strict source parser are unchanged.
+_FIXTURE_CACHE_LOCK = RLock()
+
+
 def word(text):
-    doc = Document()
-    for l in text.splitlines():
-        doc.add_paragraph(l)
-    out = BytesIO()
-    doc.save(out)
-    return out.getvalue()
+    with _FIXTURE_CACHE_LOCK:
+        doc = Document()
+        for l in text.splitlines():
+            doc.add_paragraph(l)
+        out = BytesIO()
+        doc.save(out)
+        return out.getvalue()
 
 
 def excel(title, rows):
@@ -33,7 +40,28 @@ def excel(title, rows):
     return out.getvalue()
 
 
-@lru_cache(maxsize=1)
+# The lru_cache itself is thread-safe, but simultaneous first misses may
+# execute the factory more than once. Serialize the cold synthetic fixture
+# build and parse together; parsed_examples calls examples under the same
+# reentrant lock. Session projects still receive separate deep copies.
+def _fixture_once(factory):
+    cached = lru_cache(maxsize=1)(factory)
+
+    @wraps(factory)
+    def load():
+        with _FIXTURE_CACHE_LOCK:
+            return cached()
+
+    def clear():
+        with _FIXTURE_CACHE_LOCK:
+            cached.cache_clear()
+
+    load.cache_clear = clear
+    load.cache_info = cached.cache_info
+    return load
+
+
+@_fixture_once
 def examples():
     return [
         (
@@ -125,7 +153,7 @@ def examples():
     ]
 
 
-@lru_cache(maxsize=1)
+@_fixture_once
 def parsed_examples():
     # Only the bundled fixtures are shared. Each browser gets new project and
     # document IDs, plus its own copy of fields, edits and review decisions.
@@ -303,10 +331,12 @@ def field_lab():
     ]
     binaries = []
     for title, blocks, source in demos:
-        data = word(source)
-        doc, _ = add_document(
-            p, title + ".docx", data, Reader().read("docx", data), blocks
-        )
+        # A field lab is deliberately rebuilt per session. Keep its synthetic
+        # Word build and parse mutually exclusive with other fixture loads.
+        with _FIXTURE_CACHE_LOCK:
+            data = word(source)
+            parsed = Reader().read("docx", data)
+        doc, _ = add_document(p, title + ".docx", data, parsed, blocks)
         doc.update(status="confirmed", reviewer="Учебные данные", checked=doc["added"], demoSource=True)
         for f in doc["facts"]:
             f["state"] = "confirmed"

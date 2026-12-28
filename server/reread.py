@@ -9,18 +9,18 @@ from hashlib import sha256
 
 from fastapi import HTTPException
 
-from . import collaboration_sources, knowledge, provisional, rag, shared_library
+from . import collaboration_sources, documents, knowledge, pdf_reread, provisional, rag, shared_library
 from .extraction import extract
 from .projects import Key, Model, find, now, require, uid
 from .storage import database, project
 
-READER_VERSION = "reread-v1"
+READER_VERSION = "reread-v2"
 MAX_HISTORY = 20
 MAX_HISTORY_BYTES = 100 * 1024 * 1024
 MAX_ACTIVE_OWNER = 4
 MAX_ACTIVE_GLOBAL = 12
-PARSED_KEYS = {"lines", "layout", "slots", "facts", "items", "ocr", "uncertain", "warnings", "pdf_coverage", "provisional_visibility"}
-RESET_KEYS = {"checked", "reviewer", "formProfile", "letterLayout", "letterDerived", "history"} | PARSED_KEYS
+PARSED_KEYS = {"lines", "layout", "slots", "facts", "items", "ocr", "uncertain", "warnings", "pdf_coverage", "provisional_visibility", "native_estimate"}
+RESET_KEYS = {"checked", "reviewer", "formProfile", "letterLayout", "letterDerived", "tableDerived", "history"} | PARSED_KEYS
 
 
 class Start(Model):
@@ -29,6 +29,34 @@ class Start(Model):
 
 class Cancelled(Exception):
     pass
+
+
+def auto_corrected_kind(old, parsed):
+    """Correct an untouched old automatic contract classification, never a choice.
+
+    An explicit title on physical PDF page one is stronger than an agreement
+    number in the filename. Do not interpret an incomplete page or an
+    incidental mention, and preserve every previously reviewed/assigned type.
+    """
+    kind = old.get("kind")
+    if (kind not in {"contract", "subcontract"} or old.get("scope") != "project"
+            or old.get("status") != "review" or not old["name"].lower().endswith(".pdf")
+            or old.get("history") or old.get("previousReading") or old.get("rereadAt")
+            or "checked" in old or "reviewer" in old or old.get("formProfile")
+            or any(f.get("state") != "pending" or f.get("raw") != f.get("value")
+                   for f in old.get("facts", []))):
+        return kind
+    coverage = parsed.get("pdf_coverage") or {}
+    completed, total, missing = (coverage.get(k) for k in ("completed", "total", "incomplete"))
+    if (type(coverage.get("first")) is not int or coverage["first"] != 1
+            or type(completed) is not int or type(total) is not int
+            or not 1 <= completed <= total or not isinstance(missing, list)
+            or any(type(n) is not int or not 1 <= n <= total for n in missing)
+            or 1 in missing):
+        return kind
+    if documents.design_cover({**old, "lines": parsed.get("lines", [])}):
+        return "design"
+    return kind
 
 
 def fingerprint(d):
@@ -163,7 +191,16 @@ def run(owner,pid,key,jid,workers,edit):
                 original = shared_library.source_bytes(con,{"id":pid},d)
                 con.execute("UPDATE reread_jobs SET state='running',updated=? WHERE id=?",(now(),jid))
                 name = d["name"]
-            parsed = extract(name,original,progress=lambda n,total: progress(owner,pid,key,jid,n,total))
+                previous_attempts = con.execute(
+                    """SELECT coalesce(sum(processed),0) FROM reread_jobs
+                       WHERE owner=? AND project=? AND doc=? AND revision=? AND fingerprint=?
+                         AND state='failed' AND error=?""",
+                    (owner,pid,key,row["revision"],row["fingerprint"],pdf_reread.NO_IMPROVEMENT_MESSAGE),
+                ).fetchone()[0]
+            checkpoint = lambda n,total: progress(owner,pid,key,jid,n,total)
+            parsed = pdf_reread.retry(d, original, progress=checkpoint, previous_attempts=previous_attempts)
+            if parsed is None:
+                parsed = extract(name,original,progress=checkpoint)
         with edit(owner,pid) as (con,p):
             row = job(con,owner,pid,key,jid)
             if row["state"] != "running":
@@ -175,6 +212,7 @@ def run(owner,pid,key,jid,workers,edit):
             archived = json.dumps(d,ensure_ascii=False)
             history_limit(con,owner,pid,key,len(archived.encode()))
             old_revision = d["revision"]
+            fresh_kind = auto_corrected_kind(d, parsed)
             stamp = now()
             con.execute("INSERT INTO reading_history VALUES (?,?,?,?,?,?)",
                         (owner,pid,key,old_revision,stamp,archived))
@@ -183,6 +221,8 @@ def run(owner,pid,key,jid,workers,edit):
             for field in RESET_KEYS:
                 d.pop(field,None)
             d.update({k:v for k,v in parsed.items() if k in PARSED_KEYS})
+            if fresh_kind is not None:
+                d["kind"] = fresh_kind
             new_revision = uid()
             d.update(status="review",revision=new_revision,readerVersion=READER_VERSION,
                      rereadAt=stamp,previousReading=old_revision)
@@ -196,6 +236,9 @@ def run(owner,pid,key,jid,workers,edit):
             # Do not regenerate or edit active drafts: their basis checks use the
             # new revision and reject stale artifacts until explicitly rebuilt.
     except Cancelled:
+        return
+    except pdf_reread.NoImprovement:
+        fail(owner,pid,key,jid,pdf_reread.NO_IMPROVEMENT_MESSAGE)
         return
     except HTTPException as exc:
         detail = str(exc.detail)

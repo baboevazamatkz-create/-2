@@ -107,10 +107,11 @@ def prefer_native_stationery(graph, intent):
     ))
 
 
-def assertion(value, automatic=False, edited=False, neutral=False):
+def assertion(value, automatic=False, edited=False, neutral=False, literal=False):
     label = (
         "Текст изменён пользователем после автоматического предложения" if edited else
         "Нейтральный текст составлен по точной теме поручения" if neutral else
+        "Текст составлен из дословной просьбы пользователя" if literal else
         "Текст автоматически предложен локальной моделью" if automatic else
         "Текст принят пользователем"
     )
@@ -246,6 +247,7 @@ def _member_list(docs):
 
 
 def derived_layouts(graph, selected=""):
+    from .letter_sample import LAYOUT_VERSION
     docs = _sample_candidates(graph)
     members = [list(x) for x in _member_list(docs)]
     named = _named_sample(graph, docs)
@@ -257,10 +259,11 @@ def derived_layouts(graph, selected=""):
             continue
         meta = d.get("letterDerived")
         if not meta or (
-            meta["revision"] != d["revision"] or meta["digest"] != d["digest"]
+            meta.get("layoutVersion") != LAYOUT_VERSION
+            or meta["revision"] != d["revision"] or meta["digest"] != d["digest"]
             or meta["own"] != own_scope_identity(graph) or meta["blocks"] != sorted(d["blocks"])
             or meta.get("companyName","") != own_scope_name(graph)
-            or not selected and meta["members"] != members
+            or (not selected or meta.get("classSelection")) and meta["members"] != members
             or not selected and meta.get("explicit") and (
                 not _named_sample(graph,docs) or _named_sample(graph,docs)["id"] != d["id"]
             )
@@ -273,15 +276,27 @@ def derived_layouts(graph, selected=""):
     return result
 
 
-def recognize_sample(graph, load_original):
+def recognize_sample(graph, load_original, *, identity_only=False):
     from . import letter_sample
 
     docs = _sample_candidates(graph)
-    named = _named_sample(graph, docs)
-    if not named and (_native_candidates(graph) or any(eligible(graph,d) for d in graph.docs)):
+    # AOSR identity preparation may use the same vetted own stationery,
+    # but cannot choose an old letter by a name mentioned in an act request.
+    named = None if identity_only else _named_sample(graph, docs)
+    if not identity_only and not named and (_native_candidates(graph) or any(eligible(graph,d) for d in graph.docs)):
         return None
-    if derived_layouts(graph):
-        return None
+    existing=[d for d in derived_layouts(graph)
+              if not identity_only or not d["letterDerived"].get("explicit")]
+    if existing:
+        # A transient missing OCR runtime (including a launcher without its
+        # OCR PATH) must not permanently cache the missing recipient. Retry
+        # only a new explicitly addressed letter after such a failure.
+        from . import letter_drafting, party_names
+        asked,_=party_names.recipient_prefix(letter_drafting.tail_from(graph.query))
+        meta=existing[0].get("letterDerived",{}) if len(existing)==1 else {}
+        if not ((asked or identity_only) and not meta.get("brandIdentity") and not meta.get("brandImageProof")
+                and meta.get("brandImageStatus") in {"ocr-worker-failed","ocr-not-performed","ocr-warnings"}):
+            return None
     if not 1 <= len(docs) <= 12 and not named:
         return None
     chosen = [named] if named else docs
@@ -299,19 +314,52 @@ def recognize_sample(graph, load_original):
     if not inspected:
         return None
     company_name=own_scope_name(graph)
+    class_selection=None
+    inspected_ids={d["id"] for d,_,_ in inspected}
+    upload_order=[d["id"] for d in graph.p["docs"] if d["id"] in inspected_ids]
+    upload_rank={doc:-i for i,doc in enumerate(upload_order)}
     if len({letter_sample.equivalence(s,company_name) for _,_,s in inspected}) != 1:
-        return None
-    # Identical stationery geometry/branding (including any top image hash) permit
-    # use of a representative; never select based on its old content.
-    doc, raw, sample = min(inspected,key=lambda x:x[0]["id"])
-    derived = letter_sample.derive(raw, preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))), company_name=company_name)
+        # Differently rasterized/positioned letters may represent one
+        # physical class only with independent exact identity and anatomy.
+        from . import letter_layout_class
+        result=letter_layout_class.select(inspected,company_name,upload_order)
+        if not result:
+            return None
+        (doc,raw,sample,derived),class_selection=result
+    else:
+        brands=[letter_sample.root_brand(s) for _,_,s in inspected]
+        if not company_name:
+            if len({b["short"] if b else "" for b in brands}) != 1:
+                return None
+        elif any(brands):
+            # Even an identical stationery class must not override a
+            # conflicting independently readable company name.
+            from . import letter_layout_class
+            pairs=[letter_layout_class.own_pair(b) for b in brands if b]
+            if any(not pair or not letter_layout_class.known_company(pair,company_name) for pair in pairs):
+                return None
+        # Identical stationery class: choose newest server upload; the old
+        # outgoing date or body matter neither to class nor representative.
+        doc,raw,sample=max(inspected,key=lambda x:(x[0].get("added",""),upload_rank[x[0]["id"]],x[0]["id"]))
+        derived=letter_sample.derive(raw,preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))),company_name=company_name)
     if not derived:
         return None
+    brand_image=None
+    brand_image_status="not-applicable"
+    if not company_name and not derived["brandIdentity"] and derived["logoRetained"]:
+        if class_selection:
+            member=next(m for m in class_selection["members"] if m["doc"]==doc["id"])
+            brand_image=member["identity"].get("imageProof")
+            brand_image_status="ok" if brand_image else "not-applicable"
+        else:
+            from . import letter_image_brand
+            brand_image,brand_image_status=letter_image_brand.derive_gate(doc,sample)
     doc["letterDerived"] = dict(
         revision=doc["revision"], digest=doc["digest"], own=own_scope_identity(graph),
         blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
         fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
         brandRetained=derived["brandRetained"], companyName=company_name,
+        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, brandImageStatus=brand_image_status, classSelection=class_selection, layoutVersion=letter_sample.LAYOUT_VERSION,
         explicit=bool(named),
         layout=derived["layout"], slots=derived["slots"],
     )

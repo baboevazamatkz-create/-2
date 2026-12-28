@@ -17,9 +17,10 @@ from docx.oxml.ns import qn
 from docx.shared import Emu
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from fastapi import HTTPException
+from lxml.etree import XMLSyntaxError
 from PIL import Image
 
-from . import forms
+from . import forms, party_names
 from .extraction import ALIASES
 
 SALUTE = re.compile(r"^(?:уважаем(?:ый|ая|ые)|добрый день|здравствуйте)\b", re.I)
@@ -29,6 +30,10 @@ INCOMING = re.compile(r"\b(?:входящ(?:ее|ий|ая)|архивн(?:ое|
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+LAYOUT_VERSION = 5
+LETTER_KEYS = {"Адресат", "Дата", "Исходящий номер", "Тема", "Обращение",
+               "Подписант", "Реквизиты организации", "Текст письма"}
+LETTER_ALIASES = {**ALIASES, **{key.casefold(): key for key in LETTER_KEYS}}
 
 
 def possible(doc):
@@ -56,7 +61,7 @@ def raw_letter_state(raw):
             forms.verify_passive(z)
         doc=Document(io.BytesIO(raw))
         rows=[p.text.strip() for p in doc.paragraphs]
-    except (ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile, HTTPException):
+    except (ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile, HTTPException, XMLSyntaxError):
         return "ambiguous"
     greetings=[i for i,t in enumerate(rows) if SALUTE.match(t)]
     if not greetings:
@@ -178,7 +183,7 @@ def _leading_logo(doc):
                     return None
             except (KeyError,AttributeError):
                 continue
-    return dict(blob=clean, digest=digest, width=w, height=h, anchored=anchor,
+    return dict(blob=clean, digest=digest, originalDigest=sha256(blob).hexdigest(), width=w, height=h, anchored=anchor,
                 position=position, named=bool(re.search(r"\b(?:logo|логотип)\b", descriptions, re.I)))
 
 
@@ -314,6 +319,59 @@ def _brand_line(text, company_name):
     return ""
 
 
+def _visible_brand_paragraph(p):
+    # The letter's leading graphic is not itself a text identity. Examine
+    # only ordinary direct paragraphs beneath it, not drawing/OCR content,
+    # old recipient labels, hidden properties or an arbitrary table cell.
+    w = forms.W
+    if p._p.getparent().tag != w+"body":
+        return False
+    if any(n.tag in {w+t for t in ("drawing","pict","object","fldChar","instrText","ins","del","vanish","webHidden","specVanish")}
+           for n in p._p.iter()):
+        return False
+    fonts = [p.style.font] if p.style is not None else []
+    for run in p.runs:
+        fonts.append(run.font)
+        style = run.style
+        visited = set()
+        while style is not None and style.style_id not in visited:
+            visited.add(style.style_id); fonts.append(style.font)
+            style = style.base_style
+    style=p.style
+    visited=set()
+    while style is not None and style.style_id not in visited:
+        visited.add(style.style_id); fonts.append(style.font); style=style.base_style
+    for font in fonts:
+        if font.hidden or font.size is not None and font.size.pt < 8:
+            return False
+        color=font.color
+        if color.rgb is not None and str(color.rgb).upper() in {"FFFFFF","FEFEFE"}:
+            return False
+        if color.theme_color is not None and str(color.theme_color).startswith(("BACKGROUND_","LIGHT_")):
+            return False
+    return True
+
+
+def root_brand(found):
+    """An own-base example needs redundant full/short names under its logo.
+
+    No identity from old addressee, filename, body, or logo pixels alone.
+    Keep exact paragraph positions and strings for regeneration verification.
+    """
+    if not found["logo"]:
+        return None
+    ps=found["doc"].paragraphs
+    early=[(i,p) for i,p in enumerate(ps[1:found["greeting"]],1) if p.text.strip()][:2]
+    for count in (1,2):
+        group=early[:count]
+        if len(group)!=count or not all(_visible_brand_paragraph(p) for _,p in group):
+            continue
+        pair=party_names.brand_pair(" ".join(p.text for _,p in group))
+        if pair:
+            return {**pair,"paragraphs":[{"index":i+1,"text":p.text} for i,p in group]}
+    return None
+
+
 def _clean_logo(blob):
     if not 0<len(blob)<=4*1024*1024:
         return None
@@ -352,7 +410,17 @@ def derive(raw, preserve_logo=False, company_name=""):
         elif "offset" in pos:
             p.paragraph_format.left_indent=Emu(pos["offset"])
         p.add_run().add_picture(io.BytesIO(clean_logo), width=Emu(logo["width"]),height=Emu(logo["height"]))
-    brand_retained = False
+    identity = root_brand(found)
+    # A peer's old stationery cannot override an explicit company card.
+    if identity and company_name and not (
+        party_names.equal_identity(identity["short"],company_name)
+        or _brand_line(identity["short"],company_name)
+    ):
+        identity=None
+    brand_retained = bool(identity)
+    if identity:
+        brand=out.add_paragraph(identity["full"]+"\n"+identity["short"])
+        _apply_style(brand,old.paragraphs[identity["paragraphs"][0]["index"]-1])
     for t in found["tables"]:
         fresh=out.add_table(rows=len(t.rows), cols=len(t.columns))
         fresh.alignment=t.alignment
@@ -378,32 +446,33 @@ def derive(raw, preserve_logo=False, company_name=""):
             # Keep geometry and formatting, not any previous table text.
             brand = "" if brand_retained else _brand_line(cell.text, company_name)
             brand_retained = brand_retained or bool(brand)
-            dest.text=brand or ("⟦Реквизиты организации⟧" if i==0 and j==0 else "")
+            dest.text=brand or ("{{Реквизиты организации}}" if not brand_retained and i==0 and j==0 else "")
             if cell.paragraphs:
                 _apply_style(dest.paragraphs[0],cell.paragraphs[0])
     ps=old.paragraphs
-    p=out.add_paragraph("⟦Адресат⟧")
+    p=out.add_paragraph("{{Адресат}}")
     if found["greeting"] > 0:
         _apply_style(p,ps[found["greeting"]-1])
-    out.add_paragraph("⟦Дата / исходящий номер⟧")
-    out.add_paragraph("⟦Тема⟧")
-    p=out.add_paragraph("⟦Обращение⟧")
+    out.add_paragraph("{{Дата}}")
+    out.add_paragraph("{{Исходящий номер}}")
+    out.add_paragraph("{{Тема}}")
+    p=out.add_paragraph("{{Обращение}}")
     _apply_style(p,ps[found["greeting"]])
     p=out.add_paragraph("{{Текст письма}}")
     _apply_style(p,ps[found["body"]])
-    p=out.add_paragraph("⟦Подписант⟧")
+    p=out.add_paragraph("{{Подписант}}")
     _apply_style(p,ps[found["signer"]])
     out.sections[0].header.paragraphs[0].text="ЧЕРНОВИК · производная разметка письма"
     buf=io.BytesIO()
     out.save(buf)
     clean=buf.getvalue()
-    layout,slots=forms.inspect_word(clean,ALIASES)
+    layout,slots=forms.inspect_word(clean,LETTER_ALIASES)
     return dict(raw=clean,layout=layout,slots=slots,fingerprint=found["fingerprint"],
-                logoRetained=bool(clean_logo),brandRetained=brand_retained)
+                logoRetained=bool(clean_logo),brandRetained=brand_retained,brandIdentity=identity)
 
 
 def safe_inspect(raw):
     try:
         return inspect(raw)
-    except (ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile, HTTPException):
+    except (ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile, HTTPException, XMLSyntaxError):
         return None

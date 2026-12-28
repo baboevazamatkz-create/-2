@@ -204,7 +204,10 @@ def promote(con, owner, p, key, data):
     metadata = deepcopy(d)
     for i, f in enumerate(metadata["facts"]):
         f["source_key"] = original_key(d, i, d["facts"][i])
-    for name in ("blocks", "history", "replaces", "id", "revision"):
+    # The original, approved form may be shared. A local derived-letter
+    # nomination also records alternative specimens and their identities;
+    # those separate originals were not granted to the destination project.
+    for name in ("blocks", "history", "replaces", "id", "revision", "letterDerived"):
         metadata.pop(name, None)
     keyid = uid()
     con.execute(
@@ -294,6 +297,8 @@ def resolve(con, owner, p, key):
 def document(con, owner, p, key):
     g, r = resolve(con, owner, p, key)
     d = json.loads(r["metadata"])
+    # Older published metadata must not expose project-local sample groups.
+    d.pop("letterDerived", None)
     d.update(
         id=g["id"],
         revision=r["id"],

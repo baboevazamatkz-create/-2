@@ -107,10 +107,18 @@ def title_score(doc, query):
         purpose = re.split(r"\s+(?:для|по|на|согласно|в отношении|о|об)\s+", tail, maxsplit=1)[0]
         # Some headings themselves contain a purpose separator. Permit
         # the exact heading at the start, but never a title in the subject.
-        if tokens and tokens <= terms(tail) and tokens <= terms(purpose):
+        # A named act subtype is an exact deliverable. A shorter title
+        # "Акт освидетельствования работ" cannot capture a request for
+        # demolition/hidden/other specifically identified works.
+        named_act = bool(re.match(r"акт\w*\b",delivery_tail(query)))
+        if tokens and tokens <= terms(tail) and (
+            tokens == terms(purpose) if named_act else tokens <= terms(purpose)
+        ):
             return len(tokens)
         title = norm(heading(doc))
-        if title and re.match(re.escape(title) + r"(?!\w)", tail):
+        if title and re.match(re.escape(title) + (
+            r"(?:$|\s+(?:для|по|на|согласно|в отношении|о|об|с пропусками)\b)"
+            if named_act else r"(?!\w)"), tail):
             return len(tokens)
         return 0
     return 0

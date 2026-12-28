@@ -161,8 +161,43 @@ class SampleLetter(unittest.TestCase):
             self.assertEqual(len(media),1)
         self.assertEqual(len(Document(io.BytesIO(raw)).inline_shapes),1)
 
+    def test_request_for_offer_is_not_commercial_proposal_template(self):
+        c=session();p=project(c,"Учебная переписка")
+        doc=Document(io.BytesIO(letter("Тестов","ПРЕЖНЕЕ")))
+        # A subject and a substantive request for a quote must not classify
+        # the completed letter as a reusable offer even with an offer filename.
+        paragraphs=doc.paragraphs
+        greeting=next(i for i,para in enumerate(paragraphs) if para.text.startswith("Уважаем"))
+        paragraphs[greeting-1].text="О запросе коммерческого предложения"
+        paragraphs[greeting+1].text="Просим предоставить коммерческое предложение на поставку учебных деталей."
+        b=io.BytesIO();doc.save(b)
+        rfq=self.upload(c,p,"О запросе коммерческого предложения.docx",b.getvalue())
+        self.assertEqual(rfq["kind"],"other")
+        from server.letter_sample import possible,safe_inspect
+        self.assertTrue(possible(rfq))
+        self.assertIsNotNone(safe_inspect(b.getvalue()))
+        # A genuine native title remains available as a proposal form.
+        d=Document();d.add_paragraph("Коммерческое предложение");d.add_paragraph("{{Текст предложения}}")
+        b=io.BytesIO();d.save(b)
+        true=self.upload(c,p,"Новый бланк.docx",b.getvalue())
+        self.assertEqual(true["kind"],"offer_form")
+        # A genuine offer asking for an answer to that offer is not asking
+        # its addressee to create a commercial offer.
+        d=Document();d.add_paragraph("Коммерческое предложение")
+        d.add_paragraph("Уважаемый коллега!")
+        d.add_paragraph("Просим предоставить ответ по коммерческому предложению.")
+        b=io.BytesIO();d.save(b)
+        proposal=self.upload(c,p,"Готовое предложение.docx",b.getvalue())
+        self.assertEqual(proposal["kind"],"offer_form")
+        d=Document();d.add_paragraph("Договор")
+        d.add_paragraph("О запросе коммерческого предложения")
+        d.add_paragraph("Просим предоставить коммерческое предложение.")
+        b=io.BytesIO();d.save(b)
+        agreement=self.upload(c,p,"Договор условный.docx",b.getvalue())
+        self.assertEqual(agreement["kind"],"contract")
+
     def test_lossy_layout_sign_and_offer_kind_do_not_block_raw_letter(self):
-        from server.letter_sample import SIGN, safe_inspect
+        from server.letter_sample import SIGN, safe_inspect, possible
         c=session();p=project(c,"Проверка неполного представления")
         raw=letter("Котов","ПРЕЖНЕЕ")
         d=Document(io.BytesIO(raw))
@@ -172,7 +207,8 @@ class SampleLetter(unittest.TestCase):
         sign.add_run("Котов")
         buf=io.BytesIO();d.save(buf);raw=buf.getvalue()
         doc=self.upload(c,p,"Коммерческое предложение-7.docx",raw)
-        self.assertEqual(doc["kind"],"offer_form")
+        self.assertNotEqual(doc["kind"],"offer_form")
+        self.assertTrue(possible(dict(doc,kind="offer_form")))  # legacy stored type
         self.assertFalse(any(SIGN.match(r["text"]) for r in doc["layout"] if r["ref"].startswith("Абзац")))
         self.assertIsNotNone(safe_inspect(raw))
         q="Составь письмо заказчику о новом въезде"

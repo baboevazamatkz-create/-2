@@ -93,9 +93,11 @@ class DerivedGrounding(unittest.TestCase):
                     self.assertIn(expected[h["field"]][0], forms.content(ps[h["outputSlot"]["paragraph"]-1]))
             for old in ("СТАРЫЕ ДАННЫЕ", "НЕ-БРАТЬ", "02.12.2026"):
                 self.assertNotIn(old,text)
-            self.assertIn("⟦Дата работ⟧",text)
-            self.assertIn("⟦Подписант",text)
-            self.assertIn("⟦Участок",text)
+            self.assertGreaterEqual(text.count("[уточнить]"),3)
+            self.assertNotIn("⟦",text)
+            self.assertIn("Дата работ",draft["missing"])
+            self.assertIn("Подписант",draft["missing"])
+            self.assertTrue(any(k.startswith("Участок") for k in draft["missing"]))
         with ZipFile(io.BytesIO(self.c.get(url+"/package").raise_for_status().content)) as z:
             manifest = json.loads(z.read("manifest.json"))
             self.assertEqual({k:(v["value"],v["doc"]) for k,v in manifest["fields"].items() if v},expected)

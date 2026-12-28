@@ -9,6 +9,41 @@ import re
 from . import forms
 
 W = forms.W
+# Visibility proof only, not extraction aliases or confirmed facts. The
+# mapped participant resolver may use these exact labels solely in the
+# current explicitly scoped organization card.
+CARD_IDENTITY_LABELS = {
+    "полное наименование": "full",
+    "полное наименование организации": "full",
+    "полное наименование юридического лица": "full",
+    "сокращенное наименование": "short",
+    "сокращенное наименование организации": "short",
+    "сокращенное наименование юридического лица": "short",
+    "наименование": "name",
+    "наименование организации": "name",
+    "наименование юридического лица": "name",
+    "организация": "name",
+    "наименование предприятия": "name",
+    "наименование компании": "name",
+    "краткое наименование": "short",
+}
+
+
+def card_identity_label(value):
+    return CARD_IDENTITY_LABELS.get(card_label(value))
+
+
+def card_label(value):
+    return " ".join(value.casefold().replace("ё", "е").strip(" .:").split())
+
+
+def card_pair(text):
+    pair = re.fullmatch(r"(.{1,55}?)\s*[:=|]\s*(.+)", text)
+    if pair is None:
+        # A literal executive title with a dash is also a one-row printed
+        # label. Do not interpret arbitrary prose as a title/name pair.
+        pair = re.fullmatch(r"(генеральный директор)\s+[—–-]\s+(.+)", text, re.I)
+    return pair
 
 
 def plain_paragraph(p, safe_properties):
@@ -134,8 +169,8 @@ def manifest(data, aliases):
     rows = {}
     for location, raw in sorted(visible):
         text = " ".join(raw.split())
-        pair = re.fullmatch(r"(.{1,45}?)\s*[:=|]\s*(.+)", text)
-        if pair and pair[1].lower().strip(" .:") in aliases and pair[2].isprintable():
+        pair = card_pair(text)
+        if pair and (pair[1].lower().strip(" .:") in aliases or card_identity_label(pair[1])) and pair[2].isprintable():
             rows[location] = proof_digest(text)
         if len(rows) > 250:
             # No partially authoritative coverage.
