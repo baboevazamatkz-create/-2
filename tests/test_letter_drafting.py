@@ -283,6 +283,34 @@ class LetterDrafting(unittest.TestCase):
                 self.assertNotIn("Просим прекратить",d["correspondenceText"])
                 self.assertTrue(d["artifact"],d["warnings"])
 
+    def test_nominal_opt_in_empty_candidates_skips_worker_word_and_zip(self):
+        self.toggle()
+        query = "Подготовь письмо поставщику по вопросу проверочной маркировки оборудования"
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=AssertionError("no useful inference")
+        ) as complete:
+            draft = self.draft(self.command(query))
+            complete.assert_not_called()
+        self.assertEqual(draft["autoDraft"]["method"], ld.NEUTRAL_METHOD)
+        self.assertEqual(draft["autoDraft"]["sources"], [])
+        body = "\n\n".join(ld.neutral_plan(query)["requests"])
+        self.assertEqual(draft["correspondenceText"], body)
+        url = self.p + "/orders/" + draft["id"]
+        word = self.c.get(url + "/word").raise_for_status().content
+        text = "\n".join(p.text for p in Document(io.BytesIO(word)).paragraphs)
+        for sentence in ld.neutral_plan(query)["requests"]:
+            self.assertIn(sentence, text)
+        with ZipFile(io.BytesIO(self.c.get(url + "/package").raise_for_status().content)) as z:
+            self.assertEqual(z.read("draft.docx"), word)
+        # A permitted nonempty candidate list must still reach the model so
+        # its exact selection is not discarded in favor of an empty plan.
+        from types import SimpleNamespace
+        item = SimpleNamespace(text=QUOTE)
+        with patch.object(local_intent, "complete", return_value="invalid") as complete:
+            self.assertEqual(ld.propose(query, [item]), ld.neutral_plan(query))
+            complete.assert_called_once()
+            self.assertIn(QUOTE, complete.call_args.args[0])
+
     def test_nominal_does_not_fallback_to_unverified_factual_notice(self):
         query="Подготовь письмо о том что работы прекращены"
         self.assertFalse(ld.nominal_topic(query))

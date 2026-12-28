@@ -105,6 +105,12 @@ def html_report(info):
     table = []
     for key, field in info["fields"].items():
         if not field:
+            suggestion = info.get("mappedProvisionalSuggestions", {}).get(key)
+            if suggestion:
+                location = "в ячейке Word" if suggestion.get("inCell") else "только в реестре"
+                table.append(f"<tr><td>{esc(key)}</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(suggestion['value'])} ({location})</td>"
+                             f"<td>{esc(suggestion['name'])} · {esc(suggestion['ref'])} · редакция {esc(suggestion['revision'])}</td></tr>")
+                continue
             table.append(
                 f"<tr><td>{esc(key)}</td><td colspan='2' class='gap'>Требуется подтверждение</td></tr>"
             )
@@ -170,6 +176,7 @@ def assemble_zip(con, p, draft):
         formFieldMap=draft.get("formFieldMap", []),
         missing=draft["missing"],
         provisionalSuggestions=draft.get("provisionalSuggestions", {}) if draft.get("partial") else {},
+        mappedProvisionalSuggestions=draft.get("mappedProvisionalSuggestions", {}),
         linkEvidence=draft.get("linkEvidence", []),
         profilePurpose=draft.get("profilePurpose"),
         requirements=draft.get("requirements", []),

@@ -822,6 +822,11 @@ export function DraftView({ id }: { id: string }) {
                 <span>{d.provisionalSuggestions[k].value}</span>
                 <button className="source" onClick={()=>open({type:'document',id:d.provisionalSuggestions![k].doc,ref:d.provisionalSuggestions![k].ref})}>{d.provisionalSuggestions[k].name} · {d.provisionalSuggestions[k].ref}</button>
               </div>}
+              {!v && d.mappedProvisionalSuggestions?.[k] && <div className="notice" data-testid="mapped-provisional-field">
+                <b>{d.mappedProvisionalSuggestions[k].inCell ? "Вставлено в черновик" : "Отдельное предложение (ячейка остаётся пустой)"} · НЕ ПРОВЕРЕНО</b>
+                <span>{d.mappedProvisionalSuggestions[k].value}</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.mappedProvisionalSuggestions![k].doc,ref:d.mappedProvisionalSuggestions![k].ref})}>{d.mappedProvisionalSuggestions[k].name} · {d.mappedProvisionalSuggestions[k].ref}</button>
+              </div>}
               {v?.confirmed && (
                 <small>
                   {v.original

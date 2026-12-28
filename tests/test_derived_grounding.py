@@ -173,7 +173,7 @@ class DerivedGrounding(unittest.TestCase):
         with ZipFile(io.BytesIO(word)) as z:
             ps=list(forms.xml(z.read("word/document.xml")).iter(forms.W+"p"))
             text=" ".join(forms.content(p) for p in ps)
-            self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),"⟦уточнить⟧")
+            self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),"[уточнить]")
             self.assertIn(label,text)
             self.assertNotIn(hint["field"],text)
             self.assertNotIn("СТАРОЕ ИМЯ",text)

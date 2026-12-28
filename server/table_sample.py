@@ -349,7 +349,7 @@ def derive(raw,query,named=False):
     with zipfile.ZipFile(io.BytesIO(clean)) as z:
         fingerprint=sha256(z.read("word/document.xml")).hexdigest()
     return dict(raw=clean,title=title,layout=layout,slots=slots,
-                fieldMap=planner.map,fingerprint=fingerprint,removed=removed)
+                fieldMap=planner.map,fieldFit=planner.fieldFit,fingerprint=fingerprint,removed=removed)
 
 
 def recognize(graph,load_original):
@@ -379,7 +379,7 @@ def recognize(graph,load_original):
     d["tableDerived"]=dict(revision=d["revision"],digest=d["digest"],blocks=sorted(d["blocks"]),
                            scope=d["scope"],query=graph.query,title=result["title"],
                            layout=result["layout"],slots=result["slots"],
-                           fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named),fieldMap=result["fieldMap"])
+                           fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named),fieldMap=result["fieldMap"],fieldFit=result["fieldFit"])
     return d
 
 

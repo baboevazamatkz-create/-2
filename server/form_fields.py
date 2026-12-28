@@ -248,6 +248,29 @@ class Cell:
     continuation:bool
     origin:object=None
 
+    def fit(self):
+        """Conservative original geometry; absent/unknown means no auto placement."""
+        try:
+            row=self.node.getparent()
+            table=row.getparent()
+            grid=table.findall(W+"tblGrid/"+W+"gridCol")
+            widths=[int(g.get(W+"w","0")) for g in grid[self.col-1:self.col-1+self.span]]
+            grid_width=sum(widths) if len(widths)==self.span and min(widths)>0 else 0
+            cell_width=self.node.find(W+"tcPr/"+W+"tcW")
+            width=int(cell_width.get(W+"w","0")) if cell_width is not None and cell_width.get(W+"type")=="dxa" else 0
+            width=min(width,grid_width) if width and grid_width else (width or grid_width)
+            if width<=0:
+                return {}
+            # Exact height, unlike minimum height, cannot grow to show a
+            # wrapped candidate. Be conservative for narrow fixed rows.
+            height=row.find(W+"trPr/"+W+"trHeight")
+            exact_height=int(height.get(W+"val","0")) if height is not None and height.get(W+"hRule")=="exact" else None
+            sizes=[int(n.get(W+"val","0")) for n in self.node.iter(W+"sz") if n.get(W+"val")]
+            return {"widthTwips":width,"exactHeightTwips":exact_height,
+                    "fontHalfPoints":max([22]+sizes)}
+        except (TypeError,ValueError,IndexError,AttributeError):
+            return {}
+
     def coordinate(self):
         return {"table":self.table,"row":self.row,"cell":self.physical,
                 "column":self.col,"span":self.span,
@@ -293,6 +316,8 @@ def _same_span(rows,cell,index):
 @dataclass
 class Paragraph:
     index:int
+    def fit(self):
+        return {"flow":True}
     def coordinate(self):
         return {"part":"word/document.xml","paragraph":self.index,
                 "ref":f"Абзац {self.index}"}
@@ -302,6 +327,7 @@ class Planner:
     def __init__(self):
         self.map=[]
         self.names={}
+        self.fieldFit={}
 
     def _key(self,label,roles):
         canonical=label.keys[0] if len(label.keys)==1 else ""
@@ -326,6 +352,7 @@ class Planner:
         roles=label.roles or (roles if set(label.keys) & (PERSON_FIELDS | ORG_FIELDS) else [])
         canonical=label.keys[0] if len(label.keys)==1 else None
         key=self._key(label,roles)
+        self.fieldFit[key]=target.fit()
         choices=[]
         for candidate in label.keys[:5]:
             for party in roles[:3] or [""]:

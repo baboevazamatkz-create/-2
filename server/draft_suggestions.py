@@ -50,14 +50,14 @@ def original_pairs(doc):
             yield fact
 
 
-def suggestions(graph, missing, options):
+def suggestions(graph, missing, options, *, excluded=(), candidate_filter=None):
     if graph.blocked or graph.conflicts:
         return {}
     needed = {key for key in missing if not options.get(key)}
     if not needed:
         return {}
     docs = [d for d in provisional.candidates(graph)
-            if native(d) and not d["warnings"]
+            if d["id"] not in excluded and native(d) and not d["warnings"]
             and not d["ocr"] and not d["uncertain"]]
     p = graph.p
     own = p.get("own") or graph.company
@@ -117,7 +117,7 @@ def suggestions(graph, missing, options):
                 allowed = len(roles[key]) == 1 and norm(roles[key][0]["name"]) == norm(value)
             if allowed and key == "Объект":
                 allowed = bool(graph.site and norm(graph.blocks[graph.site]["name"]) == norm(value))
-            if not allowed:
+            if not allowed or (candidate_filter is not None and not candidate_filter(d, f, pairs)):
                 continue
             result.setdefault(key, []).append(dict(**ref(d, f["ref"]), key=key,
                                                   value=value, provisional=True,
@@ -154,7 +154,8 @@ def verify_originals(con, p, draft):
     for suggestion in draft.get("provisionalSuggestions", {}).values():
         doc = docs.get(suggestion["doc"])
         require(doc and not doc.get("shared") and doc["status"] == "review"
-                and doc["revision"] == suggestion["revision"] and native(doc),
+                and doc["revision"] == suggestion["revision"] and native(doc)
+                and ("sourceDigest" not in suggestion or doc["digest"] == suggestion["sourceDigest"]),
                 "Предложенный источник изменился. Обновите черновик.", 409)
         if doc["id"] not in originals:
             raw = shared_library.source_bytes(con, p, doc)
@@ -176,3 +177,9 @@ def verify_originals(con, p, draft):
                     and f["key"] == suggestion["key"] for f in original_pairs(doc))
                 and pair and pair[2] == suggestion["value"],
                 "Предложение больше не соответствует видимому оригиналу.", 409)
+
+
+
+def in_cell_value(suggestion):
+    """Never present a candidate as an ordinary completed/legal field value."""
+    return "[НЕ ПРОВЕРЕНО] " + suggestion["value"]
