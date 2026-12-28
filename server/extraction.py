@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -139,6 +140,17 @@ PDF_MAX_PAGES = 300
 PDF_BATCH_PAGES = 8
 PDF_NATIVE_BATCH_PAGES = 40
 PDF_GLOBAL_SECONDS = 1200
+# A fresh bounded worker can recover an OCR call that inherited the previous
+# batch's depleted budget. Retry only already visited incomplete pages; never
+# extend the existing global deadline or re-read the full document.
+PDF_RETRY_MAX_PAGES = 6
+PDF_RETRY_SECONDS = 90
+PDF_RETRY_WORKER_SECONDS = 45
+PDF_INCOMPLETE_MARKERS = (
+    "не выполнено OCR", "OCR не завершено", "не распознан",
+    "графика не прочитана", "OCR ограничено",
+)
+PDF_PAGE_KEYS = ("lines", "facts", "items", "uncertain")
 # Aggregate bounds are distinct from the smaller isolated-worker budgets.
 PDF_TOTAL_TEXT_CHARS = 1_200_000
 PDF_TOTAL_TEXT_LINES = 20_000
@@ -856,7 +868,7 @@ class Reader:
                                 # Retry this page in a fresh process, not a partial merge.
                                 raise TextBudgetExceeded("Лимит OCR текущей части")
                             if len(self.lines) == before or any(
-                                any(mark in w for mark in ("не выполнено OCR", "OCR не завершено", "не распознан", "графика не прочитана", "OCR ограничено"))
+                                any(mark in w for mark in PDF_INCOMPLETE_MARKERS)
                                 for w in self.warnings - warnings_before
                             ):
                                 incomplete.append(i + 1)
@@ -974,6 +986,135 @@ def parse_worker(ext, data, *args, timeout=60):
     return result
 
 
+def pdf_page_number(ref):
+    match = re.match(r"Стр\. (\d+)(?: · |$)", ref) if isinstance(ref, str) else None
+    return int(match[1]) if match else None
+
+
+def pdf_row_page(key, entry):
+    return pdf_page_number(entry if key == "uncertain" else entry["ref"])
+
+
+def pdf_page_rows(part, first, completed):
+    # A worker may return physical pages only in its requested interval.
+    pages = {n: {key: [] for key in PDF_PAGE_KEYS} for n in range(first, completed + 1)}
+    for key in PDF_PAGE_KEYS:
+        for entry in part[key]:
+            n = pdf_row_page(key, entry)
+            if n not in pages:
+                raise ValueError("Некорректная ссылка на страницу PDF")
+            pages[n][key].append(entry)
+    return pages
+
+
+def pdf_page_replacement(result, page, fresh):
+    """Build a replacement, never discard evidence already extracted.
+
+    A completed retry is not proof of factual correctness. Keep every
+    existing line, item, fact and uncertainty reference exactly, and require
+    additional text before replacing the page. A different OCR reading or
+    regrouping is not a demonstrated improvement; leave it incomplete.
+    """
+    old = {key: [entry for entry in result[key] if pdf_row_page(key, entry) == page]
+           for key in PDF_PAGE_KEYS}
+    if len(fresh["lines"]) <= len(old["lines"]):
+        return None
+    # Preserve multiplicity as well as identity (duplicate source text may
+    # legitimately occur). The global fact cap is not a reason to discard
+    # other pages' existing facts, even if the retry extracts more.
+    def counts(rows):
+        return Counter(json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows)
+
+    for key in PDF_PAGE_KEYS:
+        if counts(old[key]) - counts(fresh[key]):
+            return None
+    refs = {line["ref"] for line in fresh["lines"]}
+    if (len(refs) != len(fresh["lines"])
+            or any(not isinstance(line["text"], str) or not line["text"].strip()
+                   for line in fresh["lines"])
+            or any(fact.get("state") != "pending" or
+                   (fact.get("group") and pdf_page_number(fact["group"]) != page)
+                   for fact in fresh["facts"])
+            or any(ref not in refs for ref in fresh["uncertain"])):
+        return None
+    if (sum(len(line["text"]) for line in result["lines"])
+            - sum(len(line["text"]) for line in old["lines"])
+            + sum(len(line["text"]) for line in fresh["lines"]) > PDF_TOTAL_TEXT_CHARS
+            or len(result["lines"]) - len(old["lines"]) + len(fresh["lines"]) > PDF_TOTAL_TEXT_LINES
+            or len(result["items"]) - len(old["items"]) + len(fresh["items"]) > 1000
+            or len(result["facts"]) - len(old["facts"]) + len(fresh["facts"]) > 250):
+        return None
+    # Merge by page, preserving the worker's within-page row order, not by
+    # lexicographic reference (page 10 must never precede page 2).
+    return {
+        key: ([entry for entry in result[key] if pdf_row_page(key, entry) < page]
+              + fresh[key]
+              + [entry for entry in result[key] if pdf_row_page(key, entry) > page])
+        for key in PDF_PAGE_KEYS
+    }
+
+
+def retry_incomplete_pdf_pages(data, result, warnings, incomplete, total, completed,
+                               deadline, progress):
+    retry_deadline = min(deadline, time.monotonic() + PDF_RETRY_SECONDS)
+    recovered = set()
+    for page in incomplete[:PDF_RETRY_MAX_PAGES]:
+        remaining = retry_deadline - time.monotonic()
+        if remaining < PDF_RETRY_WORKER_SECONDS:
+            break
+        # Missing language data is not a transient depleted worker budget.
+        if any(pdf_page_number(w) == page and "не установлен русский язык OCR" in w
+               for w in warnings):
+            continue
+        # Progress counts physical pages already visited, not worker calls;
+        # this also retains the existing reread cancellation check.
+        if progress:
+            progress(completed, total)
+        remaining = retry_deadline - time.monotonic()
+        # Unlike the required first traversal, an optional recovery need
+        # not start a worker with a shortened parent timeout (its OCR child
+        # may still be running when the parent is killed on Linux).
+        if remaining < PDF_RETRY_WORKER_SECONDS:
+            break
+        try:
+            part = parse_worker("pdf", data, page, page,
+                                timeout=PDF_RETRY_WORKER_SECONDS)
+            if time.monotonic() >= retry_deadline:
+                break
+            coverage = part["pdf_coverage"]
+            retry_warnings = part["warnings"]
+            retry_ocr = part["ocr"]
+            if (coverage["total"] != total or coverage["first"] != page
+                    or coverage["completed"] != page or coverage["incomplete"] != []
+                    or not isinstance(retry_ocr, bool) or not isinstance(retry_warnings, list)
+                    or any(not isinstance(w, str) or pdf_page_number(w) not in (None, page)
+                           or w.startswith(("PDF прочитан частично", "Текст не найден."))
+                           or any(mark in w for mark in PDF_INCOMPLETE_MARKERS)
+                           for w in retry_warnings)):
+                continue
+            fresh = pdf_page_rows(part, page, page)[page]
+            replacement = pdf_page_replacement(result, page, fresh)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            # An invalid/failed optional retry does not erase the original
+            # partial extraction, or turn it into a successful page.
+            continue
+        if replacement is None:
+            continue
+        result.update(replacement)
+        result["ocr"] |= retry_ocr
+        # Keep general limits, other pages' warnings and the recovered
+        # page's nonfailure cautions (e.g. hidden native layer or OCR).
+        warnings.difference_update(
+            w for w in list(warnings) if pdf_page_number(w) == page
+            and any(mark in w for mark in PDF_INCOMPLETE_MARKERS)
+        )
+        warnings.update(w for w in retry_warnings if not w.startswith("Текст не найден."))
+        recovered.add(page)
+    if progress and incomplete:
+        progress(completed, total)
+    return [page for page in incomplete if page not in recovered]
+
+
 def extract_pdf(data, progress=None):
     """Only child workers parse the PDF. Merge whole physical pages, in order."""
     result = dict(lines=[], layout=[], slots=[], facts=[], items=[], ocr=False, uncertain=[], warnings=[])
@@ -1005,14 +1146,7 @@ def extract_pdf(data, progress=None):
             break
         # All line/fact/item/uncertainty references start with the physical page.
         # Keep a page atomic under the global character/line/position limits.
-        page_rows = {n: {k: [] for k in ("lines", "facts", "items", "uncertain")} for n in range(first, coverage["completed"] + 1)}
-        for key in ("lines", "facts", "items", "uncertain"):
-            for entry in part[key]:
-                ref = entry if key == "uncertain" else entry["ref"]
-                match = re.match(r"Стр\. (\d+)(?: · |$)", ref)
-                if not match or int(match[1]) not in page_rows:
-                    raise ValueError("Некорректная ссылка на страницу PDF")
-                page_rows[int(match[1])][key].append(entry)
+        page_rows = pdf_page_rows(part, first, coverage["completed"])
         for n, rows in page_rows.items():
             page_chars = sum(len(l["text"]) for l in rows["lines"])
             if chars + page_chars > PDF_TOTAL_TEXT_CHARS or len(result["lines"]) + len(rows["lines"]) > PDF_TOTAL_TEXT_LINES or len(result["items"]) + len(rows["items"]) > 1000:
@@ -1036,6 +1170,10 @@ def extract_pdf(data, progress=None):
             break
     if total is None:
         raise ValueError("Не удалось определить количество страниц PDF")
+    if incomplete:
+        incomplete = retry_incomplete_pdf_pages(
+            data, result, warnings, incomplete, total, first - 1, deadline, progress
+        )
     if first <= total:
         warnings.add(f"PDF прочитан частично: обработано страниц {first - 1} из {total}. Страницы {first}–{total} не прочитаны. Для полного чтения загрузите оставшиеся страницы отдельным PDF; оригинал сохранён.")
     if incomplete:
