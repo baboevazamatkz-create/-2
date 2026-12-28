@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, mapped_fields, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -307,8 +307,16 @@ def assemble(p, order):
     profiled = kind == "custom" and bool(template and template.get("formProfile"))
     profile_values, profile_evidence = {}, []
     profile = form_profiles.profile_for(template) if profiled else None
+    mapped = {}
     if layout_only:
         jobs, job, links = [], None, {}
+        if template.get("derivedTable"):
+            jobs = mapped_fields.jobs_for(graph, title)
+            # A physical template is still unverified; never choose between
+            # multiple factual rows, even if a candidate ID was supplied.
+            job = jobs[0] if len(jobs) == 1 and order["record"] in ("", jobs[0].id) else None
+            links = matching.job_values(graph, job)
+            mapped = mapped_fields.resolve(graph, template, job, links)
     elif profiled:
         jobs, job, profile_values, profile_evidence, profile_error = (
             form_profiles.resolve(graph, template, order, title)
@@ -343,6 +351,7 @@ def assemble(p, order):
             error = "Нет подходящей подтверждённой записи журнала. Уточните работу."
         if kind == "custom" and (jobs or selected) and not job:
             error = "Выберите действующую запись журнала."
+    mapped_job = any(rows[0]["key"] in mapped_fields.WORK for rows in mapped.values())
     groups = [
         dict(
             id=r.id,
@@ -375,8 +384,9 @@ def assemble(p, order):
 
     def source(key):
         if layout_only:
-            # Field semantics in an automatically recognised blank form are unverified.
-            return []
+            # The specimen itself is never evidence. Only independently
+            # reviewed, uniquely matching sources can enter mapped slots.
+            return mapped.get(key, [])
         if kind == "correspondence":
             # Do not guess the addressee, contractual amount, dates or signatory.
             if key not in correspondence.CONTEXT:
@@ -530,7 +540,7 @@ def assemble(p, order):
         opts = sorted(opts, key=lambda x: positions.get(x["doc"], -1))
         values[k] = opts
         chosen = order["selections"].get(k)
-        if profiled or kind == "correspondence":
+        if profiled or kind == "correspondence" or layout_only:
             # Clicking a candidate cannot suppress a competing confirmed fact.
             fields[k] = unique(opts)
             if chosen and (not fields[k] or chosen not in {o["id"] for o in opts}):
@@ -596,7 +606,7 @@ def assemble(p, order):
         hints=template["tableDerived"].get("fieldMap", [])
         if hints:
             manual=sum(h["confidence"]=="manual" for h in hints)
-            warning.append(f"Карта физических мест: {len(hints)} полей, из них {manual} требуют уточнения смысла. Это подсказки, не подтверждённые значения.")
+            warning.append(f"Карта физических мест: {len(hints)} полей, из них {manual} требуют уточнения смысла. Подстановка разрешена только из независимых подтверждённых оснований; заполнено {sum(bool(v) for v in fields.values())}. Остальные поля оставлены для проверки.")
         if not template.get("slots"):
             warning.append("Не распознано ни одного поля для автозаполнения. Это только редактируемый пустой макет, заполните ячейки вручную.")
     elif layout_only:
@@ -698,6 +708,7 @@ def assemble(p, order):
             *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"], template["letterDerived"].get("brandRetained"), template["letterDerived"].get("companyName")] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             *([profile, profile_evidence, values] if profiled else []),
+            *([mapped, [job.get(k) for k in ("Работы", "Участок", "Конструкция", "Материал", "Партия", "Опора")]] if template and template.get("derivedTable") and job else []),
             text,
             candidates,
             requirements,
@@ -749,7 +760,7 @@ def assemble(p, order):
                 )
                 for f in job.get(k)
             ]
-            if kind == "custom" and job
+            if kind == "custom" and job and (not layout_only or mapped_job)
             else []
         ),
         "activeTemplate": template_id,

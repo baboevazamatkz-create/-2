@@ -112,6 +112,25 @@ def verify(data, draft, slots):
             409,
         )
         expected.discard(correspondence.BODY)
+    # For a mapped specimen, success requires the value in the precise
+    # server-derived output paragraph, not merely somewhere in the document.
+    if draft.get("formFieldMap"):
+        indexed = {slot["key"]: slot for slot in slots}
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            paragraphs = {}
+            for hint in draft["formFieldMap"]:
+                value = draft["fields"].get(hint["field"])
+                if not value:
+                    continue
+                slot = indexed.get(hint["field"])
+                require(slot and slot["id"] == hint["outputSlot"]["id"], "Карта поля изменилась", 409)
+                if slot["part"] not in paragraphs:
+                    paragraphs[slot["part"]] = list(forms.xml(z.read(slot["part"])).iter(forms.W + "p"))
+                ps = paragraphs[slot["part"]]
+                require(1 <= slot["paragraph"] <= len(ps), "Место поля отсутствует", 409)
+                paragraph = forms.content(ps[slot["paragraph"] - 1])
+                require(norm(value["value"]) in norm(paragraph), "Не подтверждено точное место поля «" + hint["field"] + "»", 409)
+
     for k, v in draft["fields"].items():
         if v and k in expected:
             require(
@@ -212,7 +231,15 @@ def render(con, p, draft):
             "Заполненное коммерческое предложение нельзя использовать как чистый бланк",
             409,
         )
-        data = raw if draft["type"]=="custom" and source.get("tableDerived") and not slots else forms.render(raw, values, slots)
+        compact_missing = {
+            h["field"] for h in draft.get("formFieldMap", [])
+            if h.get("confidence") == "manual" and not h.get("canonical")
+            and h["field"].startswith("Уточнить: ") and len(h["field"]) > 32
+        } if draft["type"] == "custom" and source.get("tableDerived") else set()
+        data = (
+            raw if draft["type"] == "custom" and source.get("tableDerived") and not slots
+            else forms.render(raw, values, slots, compact_missing=compact_missing)
+        )
     data = mark_document_draft(data)
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)
