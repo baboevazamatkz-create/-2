@@ -43,6 +43,7 @@ from . import (
     projections,
     provisional,
     rag,
+    reread,
     semantic_lookup,
     shared_library,
     table_sample,
@@ -75,6 +76,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @asynccontextmanager
 async def lifespan(application):
+    reread.recover_interrupted()
     if auth.MODE == "account":
         auth.require_ready()
         yield
@@ -632,6 +634,7 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
             if block
             else graph.suggest(p, name, "\n".join(l["text"] for l in parsed["lines"]))
         )
+        parsed["readerVersion"] = reread.READER_VERSION
         parsed["scopeExplicit"] = bool(scope)
         if scope:
             parsed["scope"] = scope
@@ -675,6 +678,39 @@ def document(pid: str, key: str, owner: Owner):
             if native is not None
             else shared_library.document(con, owner, p, key)
         )
+
+
+@app.post(BASE + "/docs/{key}/reread", status_code=202)
+def start_reread(pid: str, key: str, data: reread.Start, owner: Owner, background: BackgroundTasks):
+    receipt, created = reread.enqueue(owner,pid,key,data.revision)
+    if created:
+        background.add_task(reread.run,owner,pid,key,receipt["id"],workers,edit)
+    return receipt
+
+
+@app.get(BASE + "/docs/{key}/reread")
+def latest_reread(pid: str, key: str, owner: Owner):
+    return reread.latest(owner,pid,key)
+
+
+@app.get(BASE + "/docs/{key}/reread/{job}")
+def reread_status(pid: str, key: str, job: str, owner: Owner):
+    return reread.status(owner,pid,key,job)
+
+
+@app.delete(BASE + "/docs/{key}/reread/{job}")
+def cancel_reread(pid: str, key: str, job: str, owner: Owner):
+    return reread.cancel(owner,pid,key,job)
+
+
+@app.get(BASE + "/docs/{key}/reading-history")
+def reading_history(pid: str,key: str,owner: Owner):
+    return reread.history(owner,pid,key)
+
+
+@app.get(BASE + "/docs/{key}/reading-history/{revision}")
+def old_reading(pid: str,key: str,revision: str,owner: Owner):
+    return reread.historical(owner,pid,key,revision)
 
 
 @app.get(BASE + "/docs/{key}/hints")

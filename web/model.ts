@@ -68,6 +68,9 @@ export type Doc = {
   blocks: string[]
   warnings: string[]
   reviewer?: string
+  readerVersion?: string
+  rereadAt?: string
+  previousReading?: string
   kind: string
   scope: string
   replaces?: string

@@ -58,6 +58,39 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
   const [error, setError] = useState('')
   const [expanded, expand] = useState(false)
   const [automatic, setAutomatic] = useState(true)
+  const nativeRevision = p.docs.find((d) => d.id === id)?.revision
+  type ReadingJob = {
+    id: string; state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+    processed: number; total?: number; error?: string; result_revision?: string
+  }
+  const [reading, setReading] = useState<ReadingJob | null>(null)
+  const [readingBusy, setReadingBusy] = useState(false)
+  const [readingHistory, setReadingHistory] = useState<{revision:string;archived:string;status:string;warningCount:number;factCount:number}[]>([])
+  const lastReading = useRef('')
+  const jobActive = reading?.state === 'queued' || reading?.state === 'running'
+  useEffect(() => {
+    // A backend task keeps running after this document/modal is closed.
+    let alive = true
+    setReading(null)
+    setReadingHistory([])
+    lastReading.current = ''
+    if (!nativeRevision) return
+    const query = () => {
+      void request(base+'/docs/'+id+'/reread').then((job: ReadingJob | null) => {
+        if (!alive) return
+        setReading(job)
+        if (job?.state === 'completed' && job.result_revision !== nativeRevision && lastReading.current !== job.id) {
+          lastReading.current = job.id
+          void save('@/workspace', undefined, 'GET')
+        }
+      }).catch(() => {})
+    }
+    query()
+    void request(base+'/docs/'+id+'/reading-history').then(rows => { if (alive) setReadingHistory(rows) }).catch(() => {})
+    const timer = window.setInterval(query, 2500)
+    return () => { alive = false; window.clearInterval(timer) }
+  }, [base,id,nativeRevision])
+
   const canBuild = facts.some(
     (f) =>
       f.state !== 'rejected' &&
@@ -72,7 +105,6 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         'Застройщик',
       ].includes(f.key),
   )
-  const nativeRevision = p.docs.find((d) => d.id === id)?.revision
   useEffect(() => {
     let current = true
     setError('')
@@ -141,6 +173,24 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
     Boolean(field && f.ref === focus && (field === f.key || (field === 'Подписант' && f.key === 'ФИО')))
   const update = (i: number, patch: Partial<Fact>) =>
     set((old) => old.map((f, j) => (j === i ? { ...f, ...patch } : f)))
+  const startReading = async () => {
+    if (!doc || dirty || readingBusy || jobActive) return
+    if (!window.confirm('Повторное чтение сохранит оригинал и историю, но снимет прежнее подтверждение данных и отзовёт ссылки на старую редакцию. Продолжить?')) return
+    setReadingBusy(true)
+    try {
+      const next = await request(base+'/docs/'+id+'/reread','POST',{revision:doc.revision})
+      setReading(next)
+      tell('Повторное чтение начато. Можно продолжать работу в других разделах.')
+    } catch (e) { tell((e as Error).message) }
+    finally { setReadingBusy(false) }
+  }
+  const cancelReading = async () => {
+    if (!reading || !jobActive) return
+    try {
+      setReading(await request(base+'/docs/'+id+'/reread/'+reading.id,'DELETE'))
+      tell('Повторное чтение отменено. Прежняя редакция сохранена.')
+    } catch (e) { tell((e as Error).message) }
+  }
   const commit = async (status: string) => {
     if (links.length === 0) return tell('Выберите блок для документа')
     const confirm = facts.map(({ key, value, state, ref }) => ({
@@ -183,6 +233,12 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           <Download />
           Оригинал
         </button>
+        {nativeRevision && (
+          <button className="btn" disabled={busy || dirty || readingBusy || jobActive}
+            title={dirty ? 'Сначала сохраните или отмените изменения' : 'Перечитать оригинал новым способом'}
+            onClick={startReading}>Перечитать документ</button>
+        )}
+        {jobActive && <button className="btn" onClick={cancelReading}>Отменить чтение</button>}
         {profileEligible && (
           <button
             className="btn"
@@ -198,6 +254,24 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           </button>
         )}
       </div>
+      {reading && (
+        <div className="notice">
+          {jobActive ? (reading.total ? `Повторное чтение: ${reading.processed} из ${reading.total} страниц. ` : 'Повторное чтение в очереди или выполняется. ') + 'Можно закрыть это окно; прежняя редакция действует до успешного завершения.'
+            : reading.state === 'completed' ? 'Повторное чтение завершено. Новые выдержки доступны; прежние подтверждения не перенесены.'
+            : reading.state === 'cancelled' ? 'Повторное чтение отменено. Прежняя редакция сохранена.'
+            : reading.error || 'Повторное чтение не завершено. Прежняя редакция сохранена.'}
+        </div>
+      )}
+      {nativeRevision && readingHistory.length > 0 && (
+        <details className="notice">
+          <summary>История чтения ({readingHistory.length})</summary>
+          {readingHistory.map(h => <div key={h.revision}>
+            {new Date(h.archived).toLocaleString('ru')} · полей {h.factCount} · предупреждений {h.warningCount}
+            <button className="source" onClick={() => void file('/docs/'+id+'/reading-history/'+h.revision,'История чтения '+h.revision+'.json')}>Скачать архив</button>
+          </div>)}
+          <small>Архив не участвует в поиске и формировании документов.</small>
+        </details>
+      )}
       {profileEligible && dirty && (
         <div className="notice">
           Сначала подтвердите изменения карты и данных. Профиль использует только сохранённую редакцию.

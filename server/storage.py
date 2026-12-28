@@ -136,6 +136,22 @@ with database() as db:
             FOREIGN KEY(owner,project) REFERENCES projects(owner,id),
             FOREIGN KEY(owner,organization) REFERENCES organizations(owner,id));
         CREATE TABLE IF NOT EXISTS files(project TEXT,doc TEXT,data BLOB, PRIMARY KEY(project,doc));
+        CREATE TABLE IF NOT EXISTS reread_jobs(
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL,
+            doc TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('queued','running','completed','failed','cancelled')),
+            processed INTEGER NOT NULL DEFAULT 0, total INTEGER,
+            created TEXT NOT NULL, updated TEXT NOT NULL,
+            error TEXT, result_revision TEXT,
+            FOREIGN KEY(owner,project) REFERENCES projects(owner,id));
+        CREATE UNIQUE INDEX IF NOT EXISTS reread_one_active
+            ON reread_jobs(project,doc) WHERE state IN ('queued','running');
+        CREATE INDEX IF NOT EXISTS reread_owner_project ON reread_jobs(owner,project,doc,created);
+        CREATE TABLE IF NOT EXISTS reading_history(
+            owner TEXT NOT NULL, project TEXT NOT NULL, doc TEXT NOT NULL,
+            revision TEXT NOT NULL, archived TEXT NOT NULL, record TEXT NOT NULL,
+            PRIMARY KEY(project,doc,revision),
+            FOREIGN KEY(owner,project) REFERENCES projects(owner,id));
         CREATE TABLE IF NOT EXISTS shared_libraries(
             id TEXT PRIMARY KEY, owner TEXT NOT NULL, scope TEXT NOT NULL,
             organization TEXT, UNIQUE(owner,id),
