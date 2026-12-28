@@ -117,6 +117,8 @@ def html_report(info):
                 table.append(f"<tr><td>{esc(key)}</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(suggestion['value'])} ({esc(suggestion['formalRole'])} по договору)</td>"
                              f"<td>{esc(suggestion['name'])} · {esc(suggestion['ref'])} · редакция {esc(suggestion['revision'])}</td></tr>")
                 continue
+            if key=="Подписант" and info.get("letterExecutive",{}).get("provisional"):
+                suggestion=info["letterExecutive"]["provisional"]
             if suggestion:
                 location = "в ячейке Word" if suggestion.get("inCell") else "только в реестре"
                 table.append(f"<tr><td>{esc(key)}</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(suggestion['value'])} ({location})</td>"

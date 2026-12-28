@@ -1,7 +1,7 @@
 """Printed executive label from current own organization sources, not authority to sign."""
 import re
 
-from . import correspondence, letter_addressee, party_names
+from . import correspondence, letter_addressee, letter_pending_executive, party_names
 from .evidence import current_document, norm
 
 NAME=re.compile(r"(?i)^[а-яё][а-яё-]{1,45}(?:\s+(?:[а-яё][а-яё-]{1,45}|[а-яё]\.[а-яё]?\.*)){1,3}$")
@@ -53,16 +53,16 @@ def _people(graph,identity,position,scope,explicit_org):
     return {"person":person,"evidence":evidence}
 
 
-def executive(graph,template):
+def executive(graph,template,*,allow_pending=True):
     own,_=letter_addressee.own_identity(graph,template)
-    if not own or graph.blocked or graph.conflicts:
+    if graph.blocked or graph.conflicts:
         return {}
     result=_people(graph,own,"Генеральный директор",lambda doc: correspondence.own_scope_document(graph,doc),
-                   explicit_org=not graph.p.get("own"))
+                   explicit_org=not graph.p.get("own")) if own else {}
     if result.get("ambiguous"):
         return {"warning":"Руководитель не определён: текущие сведения о генеральном директоре расходятся."}
     if not result:
-        return {}
+        return letter_pending_executive.resolve(graph,template) if allow_pending else {}
     person=result["person"]
     value={**person,"key":"Подписант","value":"Генеральный директор · "+person["value"]}
     return {"confirmed":value,"evidence":result["evidence"],

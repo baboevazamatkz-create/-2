@@ -391,7 +391,7 @@ def assemble(p, order):
         letter_requisites.attach(recipient,order,template)
 
     executive = (
-        letter_signatory.executive(graph,template)
+        letter_signatory.executive(graph,template,allow_pending=not order["selections"].get("Подписант"))
         if kind=="correspondence" and template and "Подписант" in tags and not error else {}
     )
 
@@ -788,6 +788,9 @@ def assemble(p, order):
         displayed = {k:(v or {"value":""}) for k,v in displayed.items()}
     if recipient.get("provisional") and not fields.get("Адресат"):
         displayed["Адресат"]={"value":letter_addressee.display(recipient["provisional"])}
+    if executive.get("provisional", {}).get("inCell") and not fields.get("Подписант"):
+        from . import letter_pending_executive
+        displayed["Подписант"]={"value":letter_pending_executive.display(executive["provisional"])}
     body = error if shared_invalid else fill(text, displayed)
     if not body:
         body = error

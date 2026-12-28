@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_requisites, letter_sample, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_pending_executive, letter_requisites, letter_sample, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -120,6 +120,10 @@ def verify(data, draft, slots):
             if suggestion:
                 require(not value,"Непроверенный адресат не является подтверждённым полем",409)
                 value={"value":letter_addressee.display(suggestion)}
+            executive=draft.get("letterExecutive",{}).get("provisional") if key=="Подписант" else None
+            if executive and executive.get("inCell"):
+                require(not value,"Непроверенное имя не является подтверждённым полем",409)
+                value={"value":letter_pending_executive.display(executive)}
             if not value:
                 continue
             targets=[s for s in slots if s["key"]==key]
@@ -129,6 +133,9 @@ def verify(data, draft, slots):
                 ps=list(forms.xml(z.read(slot["part"])).iter(forms.W+"p"))
                 require(1<=slot["paragraph"]<=len(ps) and norm(value["value"]) in norm(forms.content(ps[slot["paragraph"]-1])),
                         "Не подтверждено точное место поля «"+key+"»",409)
+                if executive and executive.get("inCell"):
+                    require(slot["id"]==executive["slot"] and forms.content(ps[slot["paragraph"]-1])==value["value"],
+                            "Не подтверждена отдельная печатная строка руководителя.",409)
     # For a mapped specimen, success requires the value in the precise
     # server-derived output paragraph, not merely somewhere in the document.
     if draft.get("formFieldMap"):
@@ -173,7 +180,7 @@ def visible_draft_mark(z):
     return False
 
 
-def mark_document_draft(data, *, own_image=False):
+def mark_document_draft(data, *, own_image=False, executive_image=False):
     """Keep existing letterhead graphics, while every issued file is an unsigned draft."""
     document = Document(io.BytesIO(data))
     seen = set()
@@ -183,8 +190,8 @@ def mark_document_draft(data, *, own_image=False):
         if part in seen:
             continue
         seen.add(part)
-        if own_image:
-            run=header.add_paragraph().add_run("[НЕ ПРОВЕРЕНО] Принадлежность шапки и адресат — OCR")
+        if own_image or executive_image:
+            run=header.add_paragraph().add_run("[НЕ ПРОВЕРЕНО] Принадлежность шапки и адресат — OCR" if own_image else "[НЕ ПРОВЕРЕНО] Принадлежность шапки — OCR; имя руководителя — нативная карточка")
             run.bold=True
             run.font.size=Pt(8)
             run.font.color.rgb=RGBColor(90,90,90)
@@ -257,6 +264,14 @@ def render(con, p, draft):
             letter_addressee.verify(con,p,address)
             letter_requisites.verify(con,p,draft["letterAddressee"])
             values["Адресат"]={"value":letter_addressee.display(address)}
+        executive=draft.get("letterExecutive",{}).get("provisional")
+        if executive:
+            letter_pending_executive.verify(con,p,draft)
+            if executive.get("inCell"):
+                targets=[s for s in slots if s["key"]=="Подписант"]
+                require(len(targets)==1 and targets[0]["id"]==executive["slot"] and values.get("Подписант") is None,
+                        "Неоднозначное место печатного имени руководителя.",409)
+                values["Подписант"]={"value":letter_pending_executive.display(executive)}
         mapped = draft.get("mappedProvisionalSuggestions", {})
         if mapped:
             require(draft["type"] == "custom" and source.get("tableDerived")
@@ -287,7 +302,8 @@ def render(con, p, draft):
             else forms.render(raw, values, slots, compact_missing=compact_missing,
                               blank_missing=letter_sample.LETTER_KEYS if draft["type"]=="correspondence" and source.get("letterDerived") else ())
         )
-    data = mark_document_draft(data,own_image=bool(draft.get("letterAddressee",{}).get("ownImageProof")))
+    data = mark_document_draft(data,own_image=bool(draft.get("letterAddressee",{}).get("ownImageProof")),
+                               executive_image=draft.get("letterExecutive",{}).get("provisional",{}).get("ownIdentity",{}).get("method")=="image-native-pair")
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)
         marked = Document(io.BytesIO(data))
@@ -347,6 +363,7 @@ def read(con, p, draft):
     if address:
         letter_addressee.verify(con,p,address)
         letter_requisites.verify(con,p,draft["letterAddressee"])
+    letter_pending_executive.verify(con,p,draft)
     if draft.get('partial'):
         draft_suggestions.verify_originals(con, p, draft)
     if draft.get("mappedProvisionalSuggestions"):

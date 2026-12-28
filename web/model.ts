@@ -173,6 +173,7 @@ export type Draft = Order & {
   provisionalSuggestions?: Record<string, Source & { value: string }>
   mappedProvisionalSuggestions?: Record<string, Source & { value: string; inCell?: boolean }>
   letterAddressee?: { formalRole?: string; relative?: boolean; warning?: string; requisites?: Source & { wordAddress?: string; proof: { fields: Record<string, { value: string; bbox: number[]; side: string }> } }; ownImageProof?: Source & { proof: { short: string; full: string } }; provisional?: Source & { value: string; formalRole: string; relative?: boolean } }
+  letterExecutive?: { provisional?: Source & { value: string; inCell?: boolean; ownIdentity?: { method: string } }; warning?: string }
   id: string
   body: string
   created: string
