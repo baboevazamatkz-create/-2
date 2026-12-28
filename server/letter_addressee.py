@@ -129,9 +129,9 @@ def exact_requisites(doc,record,role):
         if not f.get("original") or f.get("confidence")!="text":
             continue
         raw=refs.get(f["ref"],"")
-        m=re.fullmatch(r"(?:реквизиты|банковские реквизиты)\s+"+gen+r"\s*:\s*(.+)",raw,re.I)
+        m=re.fullmatch(r"реквизиты\s+"+gen+r"\s*:\s*(.+)",raw,re.I)
         if (m and m[1]==f["value"] and 1<=len(f["value"])<=180
-                and not re.search(r"@|\b(?:телефон|e-mail|директор|в лице|подписант)\b",f["value"],re.I)):
+                and not re.search(r"@|https?://|\b(?:телефон|e-mail|директор|в лице|подписант|банк|бик|р/с|к/с|расч[её]тный сч[её]т|корреспондентский сч[её]т)\b|\d{20,}|\+\d",f["value"],re.I)):
             found.append(f)
     return found if len(found)==1 else []
 
@@ -322,7 +322,7 @@ def resolve(graph,template):
 def display(candidate):
     # The legal company name is copied, and the formal role is explicitly
     # labelled; no guessed personal addressee or signatory.
-    return REVIEW_LABEL+" "+candidate["value"]+" ("+candidate["formalRole"]+" по договору)"
+    return REVIEW_LABEL+" "+candidate["value"]+" ("+candidate["formalRole"]+" по договору)"+(" · "+candidate["wordAddress"] if candidate.get("wordAddress") else "")
 
 
 def verify(con,p,candidate):

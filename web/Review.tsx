@@ -827,6 +827,12 @@ export function DraftView({ id }: { id: string }) {
                 <b>Вставлено в черновик · НЕ ПРОВЕРЕНО</b>
                 <span>{d.letterAddressee.provisional.value} ({d.letterAddressee.provisional.formalRole} по договору)</span>
                 <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.provisional!.doc,ref:d.letterAddressee!.provisional!.ref})}>{d.letterAddressee.provisional.name} · {d.letterAddressee.provisional.ref}</button>
+                {d.letterAddressee.requisites && <>
+                  <b>Реквизиты адресата · НЕ ПРОВЕРЕНО</b>
+                  {Object.entries(d.letterAddressee.requisites.proof.fields).map(([label,field]) =>
+                    <span key={label}>{label}: {field.value}{d.letterAddressee?.requisites?.wordAddress===label ? ' · в Word' : ' · в комплекте'}</span>)}
+                  <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.requisites!.doc,ref:d.letterAddressee!.requisites!.ref})}>{d.letterAddressee.requisites.name} · {d.letterAddressee.requisites.ref} · отдельная колонка</button>
+                </>}
                 {d.letterAddressee.ownImageProof && <>
                   <span>Шапка своей организации · OCR · НЕ ПРОВЕРЕНО: {d.letterAddressee.ownImageProof.proof.short}</span>
                   <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.ownImageProof!.doc,ref:d.letterAddressee!.ownImageProof!.ref})}>{d.letterAddressee.ownImageProof.name} · ведущее изображение</button>

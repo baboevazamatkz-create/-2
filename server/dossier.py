@@ -137,6 +137,13 @@ def html_report(info):
         table.append(
             f'<tr><td>{esc(key)}</td><td>{esc(field["value"])}</td><td>{name} · версия {doc["version"]} · {esc(field["ref"])}</td></tr>'
         )
+    requisites=info.get("letterAddressee",{}).get("requisites")
+    if requisites:
+        for key,field in requisites["proof"]["fields"].items():
+            location="в Word и в реестре" if key==requisites.get("wordAddress") else "только в реестре"
+            column="левая колонка" if field["side"]=="left" else "правая колонка"
+            table.append(f"<tr><td>{esc(key)} адресата</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(field['value'])} ({esc(location)})</td>"
+                         f"<td>{esc(requisites['name'])} · {esc(requisites['ref'])} · {esc(column)}</td></tr>")
     docs = [
         (f'<li>{esc(s["name"])} · оригинал не включён в комплект</li>' if s.get("originalIncluded") is False else f'<li><a href="{s["file"]}">{esc(s["name"])}</a> · {esc(s["kind"])} · {esc(", ".join(s["reasons"]))}</li>')
         for s in info["sources"].values()

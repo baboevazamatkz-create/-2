@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_sample, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_requisites, letter_sample, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -255,6 +255,7 @@ def render(con, p, draft):
                     and len([s for s in slots if s["key"]=="Адресат"])==1,
                     "Неоднозначное место адресата",409)
             letter_addressee.verify(con,p,address)
+            letter_requisites.verify(con,p,draft["letterAddressee"])
             values["Адресат"]={"value":letter_addressee.display(address)}
         mapped = draft.get("mappedProvisionalSuggestions", {})
         if mapped:
@@ -345,6 +346,7 @@ def read(con, p, draft):
     address=draft.get("letterAddressee",{}).get("provisional")
     if address:
         letter_addressee.verify(con,p,address)
+        letter_requisites.verify(con,p,draft["letterAddressee"])
     if draft.get('partial'):
         draft_suggestions.verify_originals(con, p, draft)
     if draft.get("mappedProvisionalSuggestions"):
@@ -370,6 +372,8 @@ def ensure(con, p, order, *, retry=False):
         # Conservative: pin the complete linked context, including candidate evidence.
         order["sharedDependencies"] = context
         draft = assemble(p, order)
+    if draft["type"]=="correspondence" and letter_requisites.prepare(con,p,draft,order):
+        draft=assemble(p,order)
     if draft["artifact"] and not retry:
         try:
             read(con, p, draft)
