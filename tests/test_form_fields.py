@@ -144,3 +144,28 @@ class SemanticPhysicalFields(unittest.TestCase):
         self.assertEqual(actual["status"],"review")
         c.post(p+"/docs/"+src["id"]+"/review",json={"status":"rejected","version":actual["revision"],"facts":[]}).raise_for_status()
         self.assertEqual(c.get(url+"/word").status_code,409)
+
+    def test_side_by_side_parties_and_blank_spacers_do_not_mix(self):
+        doc=Document()
+        doc.add_paragraph("Карточка контроля")
+        t=doc.add_table(rows=13,cols=6)
+        t.cell(0,0).merge(t.cell(0,2)).text="Представитель заказчика"
+        t.cell(0,3).merge(t.cell(0,5)).text="Представитель подрядчика"
+        # 8 physical spacer rows: context remains tied to grid, not row count.
+        t.cell(9,0).text="Ф.И.О. представителя"
+        t.cell(9,1).merge(t.cell(9,2)).text="ПРЕЖНЕЕ ИМЯ А"
+        t.cell(9,3).text="Ф.И.О. представителя"
+        t.cell(9,4).merge(t.cell(9,5)).text="ПРЕЖНЕЕ ИМЯ Б"
+        t.cell(10,0).text="Должность"
+        t.cell(10,1).text="ПРЕЖНЯЯ ДОЛЖНОСТЬ А"
+        t.cell(10,3).text="Должность"
+        t.cell(10,4).text="ПРЕЖНЯЯ ДОЛЖНОСТЬ Б"
+        out=io.BytesIO();doc.save(out);raw=out.getvalue()
+        d=table_sample.derive(raw,"Создай карточку контроля")
+        self.assertIsNotNone(d)
+        names=[h for h in d["fieldMap"] if h["canonical"]=="ФИО"]
+        self.assertEqual(len(names),2,names)
+        self.assertEqual({h["valueCoordinate"]["column"]:h["participantRoles"] for h in names},
+                         {2:["Заказчик"],5:["Подрядчик"]})
+        self.assertEqual({h["field"] for h in names},{"ФИО — Заказчик","ФИО — Подрядчик"})
+        self.assertEqual(shape(raw),shape(d["raw"]))

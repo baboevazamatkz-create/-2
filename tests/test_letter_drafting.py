@@ -204,3 +204,34 @@ class LetterDrafting(unittest.TestCase):
         self.assertIn("паспорт", d["correspondenceText"])
         self.assertIn("упаков", d["correspondenceText"])
         self.assertTrue(d["artifact"], d["warnings"])
+
+    def test_nominal_generic_topics_neutral_even_malformed_or_incomplete_model(self):
+        self.toggle()
+        examples = [
+            ("Составь письмо о приостановлении работ", "о приостановлении работ", "not JSON"),
+            ("Подготовь письмо заказчику о прекращении работ", "о прекращении работ", ""),
+            ("Составь письмо о переносе сроков", "о переносе сроков", '{"requests":[],"statements":[],"evidence":[]}'),
+            ("Подготовь письмо поставщику по вопросу санитарной очистки территории", "по вопросу санитарной очистки территории", "invalid"),
+        ]
+        for query, topic, raw in examples:
+            with self.subTest(query=query), patch.object(local_intent,"available",return_value=True), patch.object(
+                local_intent,"complete",return_value=raw
+            ):
+                d=self.draft(self.command(query))
+                self.assertEqual(d["autoDraft"]["method"],ld.NEUTRAL_METHOD)
+                self.assertTrue(d["autoDraft"]["neutral"])
+                self.assertIn(topic,d["correspondenceText"])
+                self.assertNotIn("Работы прекращены",d["correspondenceText"])
+                self.assertNotIn("Просим прекратить",d["correspondenceText"])
+                self.assertTrue(d["artifact"],d["warnings"])
+
+    def test_nominal_does_not_fallback_to_unverified_factual_notice(self):
+        query="Подготовь письмо о том что работы прекращены"
+        self.assertFalse(ld.nominal_topic(query))
+        self.toggle()
+        with patch.object(local_intent,"available",return_value=True), patch.object(
+            local_intent,"complete",return_value=""
+        ):
+            d=self.draft(self.command(query))
+        self.assertFalse(d["correspondenceText"])
+        self.assertFalse(d["artifact"])

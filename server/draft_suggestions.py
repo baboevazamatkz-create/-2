@@ -1,12 +1,12 @@
 """Source-bound advisory values, deliberately separate from approved Evidence.
 
-First slice: plain native TXT with exact explicit key/value pairs. The original
-file is re-read and verified before a partial Word appendix is issued. No
+Only plain native TXT or strictly visibility-proved DOCX explicit key/value pairs.
+The original file is re-read and verified before a partial Word appendix is issued. No
 suggestion can be selected as a confirmed field, a mandate or a shared grant.
 """
 import re
 
-from . import matching, provisional
+from . import draft_visible_word, matching, provisional
 from .documents import is_original_fact, series
 from .evidence import acceptable, mentioned, norm, ref
 
@@ -25,6 +25,14 @@ WORK_FIELDS = {
 PAIR = re.compile(r"(.{1,45}?)\s*[:=|]\s*(.+)")
 
 
+def native(doc):
+    if doc['name'].lower().endswith('.txt'):
+        return True
+    proof = doc.get('provisional_visibility') or {}
+    return bool(doc['name'].lower().endswith('.docx') and proof.get('policy') == 'visible-word-pairs-v1'
+                and proof.get('digest') == doc.get('digest') and proof.get('lines'))
+
+
 def original_pairs(doc):
     """Rows must be verbatim parsed explicit pairs, never inferred prose."""
     lines = {line["ref"]: line["text"] for line in doc["lines"]}
@@ -32,6 +40,8 @@ def original_pairs(doc):
         value = fact["value"]
         line = lines.get(fact["ref"], "")
         pair = PAIR.fullmatch(line)
+        if doc["name"].lower().endswith(".docx") and (doc.get("provisional_visibility", {}).get("lines", {}).get(fact["ref"]) != draft_visible_word.proof_digest(line)):
+            continue
         if (fact["state"] == "pending" and not fact.get("group")
                 and fact["ref"] not in doc["uncertain"]
                 and is_original_fact(doc, i, fact)
@@ -47,7 +57,7 @@ def suggestions(graph, missing, options):
     if not needed:
         return {}
     docs = [d for d in provisional.candidates(graph)
-            if d["name"].lower().endswith(".txt") and not d["warnings"]
+            if native(d) and not d["warnings"]
             and not d["ocr"] and not d["uncertain"]]
     p = graph.p
     own = p.get("own") or graph.company
@@ -69,6 +79,10 @@ def suggestions(graph, missing, options):
                 or (d["scope"] == "knowledge" and not knowledge_card)):
             continue
         pairs = list(original_pairs(d))
+        if d['name'].lower().endswith('.docx'):
+            exact = {(f['ref'], f['key'], f['value']) for f in pairs}
+            disputed.update(f['key'] for f in d['facts'] if f['state']=='pending'
+                            and (f['ref'], f['key'], f['value']) not in exact)
         keyvals = {}
         for f in pairs:
             keyvals.setdefault(f["key"], set()).add(f["value"])
@@ -108,8 +122,19 @@ def suggestions(graph, missing, options):
             result.setdefault(key, []).append(dict(**ref(d, f["ref"]), key=key,
                                                   value=value, provisional=True,
                                                   warning=LABEL))
-    return {key: rows[0] for key, rows in sorted(result.items())
-            if key not in disputed and len({norm(s["value"]) for s in rows}) == 1}
+    selected = {key: rows[0] for key, rows in sorted(result.items())
+                if key not in disputed and len({norm(s['value']) for s in rows}) == 1}
+    # Bound download-time proof workers per draft. Additional files stay available
+    # in source review; no unproved native values are persisted as fields.
+    word_docs = set()
+    bounded = {}
+    for key, value in selected.items():
+        if value['name'].lower().endswith('.docx'):
+            if value['doc'] not in word_docs and len(word_docs) >= 3:
+                continue
+            word_docs.add(value['doc'])
+        bounded[key] = value
+    return bounded
 
 
 def notes(values):
@@ -122,21 +147,32 @@ def verify_originals(con, p, draft):
     from . import shared_library
     from .projects import require
 
+    from . import excerpt_visibility
+
     docs = {d["id"]: d for d in p["docs"]}
+    originals = {}
     for suggestion in draft.get("provisionalSuggestions", {}).values():
         doc = docs.get(suggestion["doc"])
         require(doc and not doc.get("shared") and doc["status"] == "review"
-                and doc["revision"] == suggestion["revision"]
-                and doc["name"].lower().endswith(".txt"),
+                and doc["revision"] == suggestion["revision"] and native(doc),
                 "Предложенный источник изменился. Обновите черновик.", 409)
-        raw = shared_library.source_bytes(con, p, doc)
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp1251")
+        if doc["id"] not in originals:
+            raw = shared_library.source_bytes(con, p, doc)
+            if doc["name"].lower().endswith(".docx"):
+                rows = excerpt_visibility.proof(raw, "docx-draft", timeout=10)
+                originals[doc["id"]] = {ref: " ".join(line.split()) for ref,line in rows}
+            else:
+                try:
+                    text = raw.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    text = raw.decode("cp1251")
+                originals[doc["id"]] = {
+                    (f"Текст · {i}" if "\n" in text else "Текст"): " ".join(line.split())
+                    for i,line in enumerate(text.splitlines(),1)
+                }
+        visible_line = originals[doc["id"]].get(suggestion["ref"], "")
+        pair = PAIR.fullmatch(visible_line)
         require(any(f["ref"] == suggestion["ref"] and f["value"] == suggestion["value"]
                     and f["key"] == suggestion["key"] for f in original_pairs(doc))
-                and any((f'Текст · {i}' if '\n' in text else 'Текст') == suggestion['ref']
-                        and (m := PAIR.fullmatch(' '.join(line.split()))) and m[2] == suggestion['value']
-                        for i, line in enumerate(text.splitlines(), 1)),
-                "Предложение больше не соответствует оригиналу.", 409)
+                and pair and pair[2] == suggestion["value"],
+                "Предложение больше не соответствует видимому оригиналу.", 409)

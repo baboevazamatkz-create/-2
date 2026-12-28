@@ -34,6 +34,7 @@ from . import (
     dossier,
     excerpt_intent,
     form_intent,
+    form_field_suggestion,
     form_profiles,
     knowledge,
     letter_drafting,
@@ -89,6 +90,7 @@ async def lifespan(application):
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 ACCEPTANCE = os.environ.get("BIS_ACCEPTANCE") == "1"
 app.include_router(correspondence_suggestion.router)
+app.include_router(form_field_suggestion.router)
 if auth.MODE == "account":
     app.include_router(collaboration.router)
     app.include_router(collaboration_sources.router)

@@ -87,6 +87,28 @@ class RereadHoldouts(unittest.TestCase):
         self.assertNotIn((self.pid,d["id"],d["revision"]),knowledge.POSTINGS)
         self.assertEqual(self.start(d).status_code,409)
 
+    def test_reread_replaces_visibility_proof_instead_of_reusing_it(self):
+        d = Document(); d.add_paragraph("Договор: ПРОВЕРКА-55")
+        buffer = io.BytesIO(); d.save(buffer); raw = buffer.getvalue()
+        old = upload(self.c,self.path,"Договор.docx",raw,"project","site","contract",confirm=False)
+        self.assertTrue(old.get("provisional_visibility"))
+        from server.extraction import extract as genuine
+        def less_certain(name,original,progress):
+            parsed = genuine(name,original,progress=progress)
+            parsed.pop("provisional_visibility",None)
+            return parsed
+        with patch("server.reread.extract",side_effect=less_certain):
+            receipt = self.start(old).raise_for_status().json()
+        self.assertEqual(self.status(old,receipt["id"])["state"],"completed")
+        fresh = self.get_doc(old["id"])
+        self.assertNotIn("provisional_visibility",fresh)
+        receipt = self.start(fresh).raise_for_status().json()
+        self.assertEqual(self.status(fresh,receipt["id"])["state"],"completed")
+        latest = self.get_doc(old["id"])
+        self.assertNotEqual(fresh["revision"],latest["revision"])
+        self.assertEqual(latest.get("provisional_visibility"),old["provisional_visibility"])
+        self.assertEqual(self.c.get(self.path+"/docs/"+old["id"]+"/file").content,raw)
+
     def test_failure_keeps_original_revision_and_history_empty(self):
         raw=b"Document: old content"
         d=upload(self.c,self.path,"source.txt",raw,"project","site","other")

@@ -13,6 +13,7 @@ from .documents import FORMS
 from .evidence import current_document
 
 METHOD = "Локальная Qwen3-4B · автоматически составленный черновик"
+NEUTRAL_METHOD = "Локальный нейтральный черновик · точная тема поручения"
 MAX_REQUESTS = 3
 MAX_SOURCES = 3
 MAX_CITATION = 240
@@ -60,6 +61,41 @@ def tail_from(query):
         return ""
     found = TYPE.match(query.strip())
     return query.strip()[found.end():].strip() if found else ""
+
+
+def nominal_topic(query):
+    """A subject alone does not authorize turning it into a factual notice
+    or an instruction to stop/start work. Preserve it as a neutral question.
+    """
+    tail = tail_from(query).rstrip(".!?").strip()
+    matched = re.search(r"(?:^|\s)((?:о|об|по вопросу)\s+.+)$", tail, re.I)
+    if not matched:
+        return ""
+    before = tail[:matched.start(1)].strip()
+    if before and not re.fullmatch(
+        r"(?:заказчику|подрядчику|субподрядчику|генподрядчику|поставщику|"
+        r"проектировщику|исполнителю|руководителю)", before, re.I
+    ):
+        return ""
+    topic = matched[1]
+    if (not 8 <= len(topic) <= 200 or len(topic.split()) > 24
+            or not re.fullmatch(r"[а-яА-ЯёЁa-zA-Z0-9 /-]+", topic)
+            or ASSERTIVE.search(topic) or re.search(r"\b(?:том|причине|обязан|должен|"
+                r"подписано|утверждено|выполнено|произошло)\b", topic, re.I)):
+        return ""
+    return topic
+
+
+def neutral_plan(query, selected_sources=()):
+    topic = nominal_topic(query)
+    if not topic:
+        return None
+    opening = ("Просим сообщить позицию " if topic.casefold().startswith("по вопросу ")
+               else "Просим рассмотреть вопрос ")
+    return {
+        "requests": [opening + topic + ".", "Просим сообщить решение по данному вопросу."],
+        "statements": [], "sources": list(selected_sources), "method": NEUTRAL_METHOD,
+    }
 
 
 def normword(word):
@@ -235,7 +271,12 @@ def propose(query, items):
     prompt = json.dumps({"request": tail, "excerpts": public(items)}, ensure_ascii=False)
     if len(prompt) > 3000:
         return None
-    return validate(query, items, local_intent.complete(prompt, schema(items), "drafting"))
+    plan = validate(query, items, local_intent.complete(prompt, schema(items), "drafting"))
+    # A nominal topic must not silently turn into an imperative (e.g. a
+    # request to cease works) or an assertion of what already happened.
+    # A valid model selection of exact sources may still be retained.
+    neutral = neutral_plan(query, plan["sources"] if plan else ())
+    return neutral or plan
 
 
 def materialize(query, graph, selected_template, plan):
@@ -260,7 +301,8 @@ def materialize(query, graph, selected_template, plan):
     if not value:
         return None
     return value, {
-        "method": METHOD, "queryDigest": digest(query), "textDigest": digest(value),
+        "method": plan.get("method", METHOD), "queryDigest": digest(query), "textDigest": digest(value),
+        "neutral": plan.get("method") == NEUTRAL_METHOD,
         "template": selected_template["id"], "templateRevision": selected_template["revision"],
         "templateDigest": selected_template["digest"], "sources": sources,
     }
@@ -270,7 +312,7 @@ def current(graph, selected, value, meta):
     """Recheck live authorized context on assembly and every artifact reissue."""
     if not isinstance(meta, dict) or graph.blocked or graph.conflicts or not selected:
         return False
-    if (meta.get("method") != METHOD or meta.get("queryDigest") != digest(graph.query)
+    if (meta.get("method") not in {METHOD, NEUTRAL_METHOD} or meta.get("queryDigest") != digest(graph.query)
             or meta.get("textDigest") != digest(value)
             or meta.get("template") != selected["id"]
             or meta.get("templateRevision") != selected["revision"]

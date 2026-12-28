@@ -19,7 +19,7 @@ MAX_HISTORY = 20
 MAX_HISTORY_BYTES = 100 * 1024 * 1024
 MAX_ACTIVE_OWNER = 4
 MAX_ACTIVE_GLOBAL = 12
-PARSED_KEYS = {"lines", "layout", "slots", "facts", "items", "ocr", "uncertain", "warnings", "pdf_coverage"}
+PARSED_KEYS = {"lines", "layout", "slots", "facts", "items", "ocr", "uncertain", "warnings", "pdf_coverage", "provisional_visibility"}
 RESET_KEYS = {"checked", "reviewer", "formProfile", "letterLayout", "letterDerived", "history"} | PARSED_KEYS
 
 
