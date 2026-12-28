@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useRef } from 'react'
 import {
   ReactFlow,
   getViewportForBounds,
@@ -155,6 +155,11 @@ export function Composer() {
   const hasShared = hasSharedSources(state)
   const hasActs = p.docs.some((d) => d.kind === 'aosr_form' && d.status === 'confirmed')
   const [text, setText] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const prefill = (value: string) => {
+    setText(old => old.trim() ? old : value)
+    input.current?.focus()
+  }
   return (
     <div className="composer">
       <ChatHistory />
@@ -171,64 +176,65 @@ export function Composer() {
         {p.sample === 'terminal' ? (
           <>
             <button
+              disabled={busy}
               onClick={() => command('Какая сумма отведена на разработку котлована под фундамент Ф-2?')}
             >
               <Banknote />
               Котлован Ф-2
             </button>
-            <button onClick={() => command('Стоимость котлована под фундамент Ф-20')}>
+            <button disabled={busy} onClick={() => command('Стоимость котлована под фундамент Ф-20')}>
               <ClipboardCheck />
               Сверить Ф-20
             </button>
             <button
-              disabled={blocked}
+              disabled={blocked || busy}
               onClick={() => command('Подготовь коммерческое предложение на устройство временной дороги')}
             >
               <Mail />
               Составить КП
             </button>
-            <button disabled={blocked} onClick={() => command('Подготовь АОСР на устройство фундамента Ф-2')}>
+            <button disabled={blocked || busy} onClick={() => command('Подготовь АОСР на устройство фундамента Ф-2')}>
               <FileText />
               АОСР на Ф-2
             </button>
           </>
         ) : hasActs ? (
           <>
-            <button disabled={blocked} onClick={() => command('Подготовь АОСР')}>
+            <button disabled={blocked || busy} onClick={() => command('Подготовь АОСР')}>
               <FileText />
               АОСР
             </button>
             <button
-              disabled={blocked}
-              onClick={() => command('Подготовь письмо заказчику о переносе сроков')}
+              disabled={blocked || busy}
+              onClick={() => p.sample === "orbit" ? command('Подготовь письмо заказчику о переносе сроков') : prefill("Составь письмо ")}
             >
               <Mail />
-              Письмо о переносе
+              Составить письмо
             </button>
-            <button onClick={() => command('Проверь комплектность исполнительной документации')}>
+            <button disabled={busy} onClick={() => command('Проверь комплектность исполнительной документации')}>
               <ClipboardCheck />
               Комплектность
             </button>
-            <button onClick={() => command('Какой у нас аванс по этому объекту?')}>
+            <button disabled={busy} onClick={() => command('Какой у нас аванс по этому объекту?')}>
               <Banknote />
               Аванс
             </button>
           </>
         ) : (
           <>
-            <button disabled={blocked} onClick={() => command('Составить письмо о приостановлении работ')}>
+            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' ? command('Составить письмо о приостановлении работ') : prefill('Составь письмо ')}>
               <Mail />
               Составить письмо
             </button>
-            <button disabled={blocked} onClick={() => command('Подготовить акт монтажа опоры')}>
+            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' ? command('Подготовить акт монтажа опоры') : prefill('Подготовь акт ')}>
               <ScrollText />
               Подготовить акт
             </button>
-            <button disabled={blocked} onClick={() => command('Подготовь АОСР')}>
+            <button disabled={blocked || busy} onClick={() => command('Подготовь АОСР')}>
               <FileText />
               АОСР
             </button>
-            <button disabled={hasShared} onClick={() => command('Собрать спецификацию')}>
+            <button disabled={hasShared || busy} onClick={() => command('Собрать спецификацию')}>
               <Table2 />
               Собрать спецификацию
             </button>
@@ -241,13 +247,14 @@ export function Composer() {
           if (text.trim() && !busy) {
             command(text.trim())
             setText('')
-          } else if (!text.trim() && !busy) open({ type: 'search' })
+          }
         }}
       >
         <button type="button" title="Три базы помощника" onClick={() => open({ type: 'bases' })}>
           <Sparkles className="magic" />
         </button>
         <input
+          ref={input}
           value={text}
           maxLength={600}
           onChange={(e) => setText(e.target.value)}
@@ -263,7 +270,7 @@ export function Composer() {
           <Paperclip size={19} />
         </button>
         <Voice write={setText} />
-        <button className="icon send" disabled={busy} title="Выполнить">
+        <button className="icon send" disabled={busy || !text.trim()} title="Выполнить">
           <ArrowUp size={21} />
         </button>
       </form>

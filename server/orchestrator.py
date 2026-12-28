@@ -808,16 +808,60 @@ def save_order(p, order, key=None):
 
 
 def specification(p):
+    """Aggregate reviewed row values, never stale extraction suggestions."""
+    from .documents import MANUAL_REFERENCE, is_original_fact, series
+    from .extraction import quantity
+    from collections import Counter
+
     grouped = {}
-    for d in confirmed(p):
+    # A second unchanged copy is not a second quantity. Non-current design
+    # revisions with the same series and no explicit replacement remain
+    # ambiguous; never sum them as independent material schedules.
+    docs = [
+        d for d in confirmed(p)
+        if d.get("scope") == "project" and d.get("kind") in {"estimate", "design"}
+        and d.get("items") and current_document(p["id"], d)
+    ]
+    series_count = Counter(series(p, d) for d in docs)
+    visited = set()
+    for d in docs:
+        if series_count[series(p, d)] != 1:
+            continue
+        fields_by_ref = {}
+        for i, fact in enumerate(d["facts"]):
+            if fact["key"] in {"Работы", "Единица", "Объём"}:
+                fields_by_ref.setdefault(fact["ref"], {}).setdefault(fact["key"], []).append((i, fact))
         for row in d["items"]:
-            name, unit = row["name"], row["unit"]
+            identity = (d.get("digest", d["id"]), row["ref"])
+            if identity in visited:
+                continue
+            visited.add(identity)
+            fields = fields_by_ref.get(row["ref"], {})
+            accepted = {}
+            source_facts = []
+            for k in ("Работы", "Единица", "Объём"):
+                entries = fields.get(k, [])
+                if not entries or any(f["state"] != "confirmed" for _, f in entries):
+                    break
+                values = {f["value"].strip() for _, f in entries}
+                if len(values) != 1:
+                    break
+                accepted[k] = next(iter(values))
+                source_facts.extend(entries)
+            if len(accepted) != 3:
+                continue
+            name, unit = accepted["Работы"], accepted["Единица"]
+            qty = quantity(accepted["Объём"])
+            if not name or not unit or not qty:
+                continue
             key = (" ".join(name.casefold().split()), unit.strip())
             item = grouped.setdefault(
                 key, dict(name=name, unit=unit, qty=Decimal(0), sources=[])
             )
-            item["qty"] += Decimal(row["qty"])
-            item["sources"].append(dict(**ref(d, row["ref"]), qty=row["qty"]))
+            item["qty"] += Decimal(qty)
+            corrected = any(not is_original_fact(d, i, f) for i, f in source_facts)
+            loc = row["ref"] + (MANUAL_REFERENCE if corrected else "")
+            item["sources"].append(dict(**ref(d, loc), qty=qty))
     return [{**v, "qty": format(v["qty"], "f")} for v in grouped.values()]
 
 

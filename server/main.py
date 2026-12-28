@@ -609,6 +609,11 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
     if existing:
         # Duplicate bytes do not automatically authorise an additional site.
         return dict(**snapshot_for(owner, p), uploaded=existing["id"], duplicate=True)
+    # Reject an already impossible upload before spending minutes on OCR.
+    # add_document still rechecks quota and graph placement transactionally.
+    require(not block or any(b["id"] == block for b in p["blocks"]), "Выберите существующий блок")
+    require(len(p["docs"]) < 100 and sum(d["size"] for d in p["docs"]) + len(data) <= 150 * 1024 * 1024,
+            "Лимит тестового проекта — 100 файлов и 150 МБ")
     with workers:
         parsed = extract(name, data, progress=lambda done,total: upload_progress.publish(owner,pid,job,done,total)) if job else extract(name, data)
     with edit(owner, pid) as (con, p):
@@ -1045,8 +1050,17 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             coverage = doc.get("pdf_coverage")
             if coverage and (coverage["completed"] < coverage["total"] or coverage.get("incomplete")):
                 coverage_notes.append(f'{doc["name"]}: обработано {coverage["completed"]} из {coverage["total"]} страниц; неполное распознавание: {len(coverage.get("incomplete", []))}.')
+            elif doc.get("warnings"):
+                # Keep exact details in the document review. Do not reveal
+                # unrelated worksheet/row details from a shared source here.
+                coverage_notes.append(f'{doc["name"]}: есть предупреждения чтения ({len(doc["warnings"])}).')
+            if any(source.get("doc") == doc["id"] and (
+                    source.get("confidence") == "low" or
+                    source.get("ref", "").split(" · ручное уточнение", 1)[0] in doc.get("uncertain", [])
+                    ) for source in result.sources):
+                coverage_notes.append(f'{doc["name"]}: использован участок с низкой уверенностью или непроверенным кэшем формулы.')
         if coverage_notes:
-            result.answer += "\n\nВнимание: источники прочитаны не полностью. " + " ".join(coverage_notes) + " Проверьте оригиналы."
+            result.answer += "\n\nВнимание: источники требуют проверки полноты и качества чтения. " + " ".join(coverage_notes) + " Проверьте оригиналы."
         shared_library.annotate(
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )

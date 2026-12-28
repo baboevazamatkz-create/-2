@@ -171,6 +171,7 @@ def demo():
             for f in doc["facts"]:
                 f["state"] = "confirmed"
         binaries.append((doc["id"], blob))
+    p["sample"] = "orbit"
     return p, binaries
 
 

@@ -110,7 +110,7 @@ export type Detail = Doc & {
   facts: Fact[]
   items: (Item & { ref: string })[]
 }
-export type Source = { doc: string; name: string; ref: string; version: number; provisional?: boolean; warning?: string }
+export type Source = { doc: string; name: string; ref: string; version: number; revision?: string; provisional?: boolean; warning?: string }
 export type Result = Source & { text: string }
 type Value = Source & {
   id: string
@@ -315,7 +315,7 @@ export type UploadJob = {
   total?: number
   error?: string
 }
-export type ChatTurn = { id: string; query: string; result?: Outcome; pending?: boolean; error?: string }
+export type ChatTurn = { id: string; query: string; result?: Outcome; pending?: boolean; error?: string; notice?: string }
 export type Context = {
   chat: ChatTurn[]
   chatBusy: boolean
@@ -328,8 +328,8 @@ export type Context = {
   close: () => void
   tell: (text: string) => void
   busy: boolean
-  save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
-  file: (path: string, name: string) => Promise<void>
+  save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void) => Promise<State | undefined>
+  file: (path: string, name: string) => Promise<boolean>
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
   connected: (v: boolean) => void
   uploads: UploadJob[]

@@ -60,6 +60,20 @@ class ImplicitOrganizationBase(unittest.TestCase):
             self.assertFalse(r["project"].get("own"))
             self.assertEqual(c.get(p+"/docs/"+key+"/file").content,raw)
 
+    def test_sender_role_not_assumed_general_contractor(self):
+        c=session()
+        r=c.post("/api/projects?own=ours",json={"project":{"name":"Новый объект"},"blocks":[
+            {"id":"gen","type":"organization","kind":"Генподрядчик","name":"Другой генподрядчик"},
+            {"id":"ours","type":"organization","kind":"Субподрядчик","name":"Моя организация"},
+        ]}).raise_for_status().json()
+        p="/api/p/"+r["project"]["id"]
+        raw=letter("Специалист","СТАРОЕ",anchored=True)
+        key=self.put(c,p,"Письмо наше.docx",raw,"organization")
+        c.post(p+"/upload",params={"scope":"organization","block":"gen"},files={"file":("Письмо чужое.docx",letter("Другой","ЧУЖОЙ",True))}).raise_for_status()
+        r=self.ask(c,p,"Составь письмо о доступе к зоне работ")
+        self.assertEqual(r["result"]["kind"],"draft",r["result"])
+        self.assertEqual(r["project"]["drafts"][0]["activeTemplate"],key)
+
     def test_no_fallback_to_participant_or_auto_scope(self):
         c=session();p=self.fresh(c,[{"id":"other","type":"organization","kind":"Генподрядчик","name":"Сторонний контрагент"}])
         raw=letter("Специалист","ЧУЖОЙ")

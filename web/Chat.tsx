@@ -1,8 +1,19 @@
 import { useEffect, useRef } from 'react'
-import { useApp, sharedOutputBlocked, type Outcome, type FormChoice } from './model'
+import { useApp, sharedOutputBlocked, type Outcome, type FormChoice, type Source, type State } from './model'
 
 type LetterheadSuggestion = FormChoice & { title: string; query: string; slot: string; ref: string; layoutOnly: true }
 
+function sourceCurrent(source: Source, state: State) {
+  const own = state.project.docs.find(d => d.id === source.doc)
+  if (own) {
+    if (state.project.docs.some(d => d.replaces === source.doc)) return false
+    return own.version === source.version && (!source.revision || own.revision === source.revision)
+      && own.status === (source.provisional ? 'review' : 'confirmed')
+  }
+  const shared = state.sharedSources?.find(d => d.id === source.doc && d.available)
+  return Boolean(shared?.available && shared.version === source.version &&
+    (!source.revision || shared.revision === source.revision))
+}
 export function ChatHistory() {
   const { chat, p, open, go, command, busy, state } = useApp()
   const last = useRef<HTMLDivElement>(null)
@@ -11,7 +22,7 @@ export function ChatHistory() {
   return <div className="chat-history" ref={last} role="log" aria-label="Чат помощника" tabIndex={0}>
     {chat.map(turn => {
       const retained = turn.result
-      const stale = retained?.sources.some(s => !p.docs.some(d=>d.id===s.doc) && !state.sharedSources?.some(d=>d.id===s.doc && d.available))
+      const stale = retained?.sources.some(s => !sourceCurrent(s,state))
       const result = stale ? undefined : retained
       const draft = p.drafts.find(d => d.id === result?.draft)
       const suggestion = result?.intent.startsWith('suggest_') ? result.intent.slice(8) : ''
@@ -21,9 +32,10 @@ export function ChatHistory() {
       return <article className="chat-turn" key={turn.id} data-testid="chat-turn">
         <div className="chat-user"><small>Вы</small><div>{turn.query}</div></div>
         <div className="chat-assistant"><small>Помощник</small>
-          {turn.pending ? <div role="status">Выполняю поручение…</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник больше недоступен.</div> : result && <>
+          {turn.pending ? <div role="status">Выполняю поручение…</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
             <div className="reply-body">{result.answer}</div>
-            {draft && <div className="chat-draft"><b>{draft.title}</b><button className="btn" onClick={()=>{
+            {turn.notice && <div role="status">{turn.notice}</div>}
+            {draft && <div className="chat-draft"><b>{draft.title}<small>Текущая редакция черновика</small></b><button className="btn" onClick={()=>{
               open({type:'draft',id:draft.id})
               if(result.focus) open({type:'document',id:result.focus.doc,ref:result.focus.ref,field:result.focus.field})
             }}>Открыть</button></div>}

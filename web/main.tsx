@@ -134,7 +134,11 @@ function App({ initial }: { initial: State }) {
   const [busy, setBusy] = useState(0)
   const chatKey = 'bis.chat.v1'
   const [chats, setChats] = useState<Record<string, ChatTurn[]>>(() => {
-    try { return JSON.parse(sessionStorage.getItem(chatKey) || '{}') } catch { return {} }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(chatKey) || '{}')
+      return saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? Object.fromEntries(Object.entries(saved).filter(([,turns]) => Array.isArray(turns)) ) as Record<string, ChatTurn[]> : {}
+    } catch { return {} }
   })
   const chatRunning = useRef(false)
   const [chatBusy,setChatBusy] = useState(false)
@@ -227,7 +231,7 @@ function App({ initial }: { initial: State }) {
     if (innerWidth < 1060) setToggle(false)
   }
   const close = () => setLayers((old) => old.slice(0, -1))
-  const save: Context['save'] = async (path, data, method = 'POST') => {
+  const save: Context['save'] = async (path, data, method = 'POST', onError) => {
     setBusy((n) => n + 1)
     try {
       const next: State = await request(path.startsWith('@') ? path.slice(1) : base + path, method, data)
@@ -240,7 +244,9 @@ function App({ initial }: { initial: State }) {
       )
       return next
     } catch (err) {
-      tell((err as Error).message)
+      const message = err instanceof Error ? err.message : 'Не удалось выполнить запрос'
+      tell(message)
+      onError?.(message)
     } finally {
       setBusy((n) => n - 1)
     }
@@ -316,8 +322,10 @@ function App({ initial }: { initial: State }) {
   const file = async (path: string, name: string) => {
     try {
       download(await request(base + path, 'GET', undefined, true), name)
+      return true
     } catch (err) {
       tell((err as Error).message)
+      return false
     }
   }
   const command: Context['command'] = async (query, task, proposal, formChoice, stayInDraft = false) => {
@@ -340,17 +348,24 @@ function App({ initial }: { initial: State }) {
     append({pending:true})
     if (!stayInDraft) setLayers([])
     try {
-    const next = await save('/command', { query, task, proposal, formChoice, automatic: true, version: p.version })
+    let failure = 'Не удалось выполнить поручение. Повторите попытку.'
+    const next = await save('/command', { query, task, proposal, formChoice, automatic: true, version: p.version }, 'POST', (message) => {failure=message})
     const result = next?.result
     if (!next || !result) {
-      append({pending:false,error:'Не удалось выполнить поручение. Повторите попытку.'})
+      append({pending:false,error:failure})
       return
     }
     append({pending:false,result})
     const draft = next.project.drafts.find(d => d.id === result.draft)
-    if (live.current && activeState.current.project.id === project && sessionKey() === issuedSession && draft?.artifact.sha256) {
-      if (result.kind === 'download') await file('/orders/' + draft.id + '/word', 'Черновик · ' + draft.title + '.docx')
-      if (result.kind === 'package') await file('/orders/' + draft.id + '/package', 'ПТО · ' + draft.title + '.zip')
+    if ((result.kind === 'download' || result.kind === 'package') && draft?.artifact.sha256) {
+      if (!live.current || activeState.current.project.id !== project || sessionKey() !== issuedSession) {
+        append({notice:'Скачивание не начато: открыт другой проект. Откройте черновик после возврата к проекту.'})
+      } else {
+        const word = result.kind === 'download'
+        const ok = await file('/orders/' + draft.id + (word ? '/word' : '/package'),
+          (word ? 'Черновик · ' : 'ПТО · ') + draft.title + (word ? '.docx' : '.zip'))
+        append({notice:ok ? 'Файл передан браузеру для скачивания.' : 'Не удалось скачать файл. Откройте текущую редакцию черновика и повторите попытку.'})
+      }
     }
     } finally { chatRunning.current = false; if (live.current) setChatBusy(false) }
   }

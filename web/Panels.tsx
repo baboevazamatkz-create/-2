@@ -96,8 +96,13 @@ function Projects({ create }: { create: boolean }) {
   const [name, setName] = useState(''),
     [city, setCity] = useState('')
   const input = useRef<HTMLInputElement>(null)
+  const switching = useRef(false)
   const submit = async (path: string, data?: unknown) => {
-    if (await save('@' + path, data)) go('canvas')
+    if (busy || switching.current) return
+    switching.current = true
+    try {
+      if (await save('@' + path, data)) go('canvas')
+    } finally { switching.current = false }
   }
   const load = async (f: File) => {
     if (f.size > 500000) return tell('Размер проекта превышает 500 КБ')
@@ -155,6 +160,7 @@ function Projects({ create }: { create: boolean }) {
           {state.projects.map((item, i) => (
             <button
               key={item.id}
+              disabled={busy}
               className={item.id === p.id ? 'chosen' : ''}
               onClick={() => submit('/p/' + item.id + '/activate')}
             >

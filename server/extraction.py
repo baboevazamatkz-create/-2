@@ -1,6 +1,7 @@
 """Local-only text extraction. The web process launches this module in a bounded worker."""
 
 import io
+import ctypes
 import json
 import os
 import re
@@ -149,6 +150,83 @@ class TextBudgetExceeded(ValueError):
     pass
 
 
+def pdf_native_needs_raster(text_page):
+    """Invisible/transparent/white-only PDF text is not direct visual evidence.
+
+    A text layer can be legitimate OCR or arbitrary invisible content. For any
+    suspicious paint mode use only rendered pixels for the entire page. This
+    does not prove visibility of arbitrary overlays or clipping paths.
+    """
+    import pypdfium2 as pdf
+    raw = pdf.raw
+    seen = set()
+    for i in range(text_page.count_chars()):
+        obj = raw.FPDFText_GetTextObject(text_page.raw, i)
+        if not obj:
+            continue
+        key = ctypes.cast(obj, ctypes.c_void_p).value
+        if key in seen:
+            continue
+        seen.add(key)
+        mode = raw.FPDFTextObj_GetTextRenderMode(obj)
+        if mode in (3, 7):
+            return True
+        methods = []
+        if mode in (0, 2, 4, 6):
+            methods.append(raw.FPDFPageObj_GetFillColor)
+        if mode in (1, 2, 5, 6):
+            methods.append(raw.FPDFPageObj_GetStrokeColor)
+        paints = []
+        for method in methods:
+            rgba = [ctypes.c_uint() for _ in range(4)]
+            if method(obj, *(ctypes.byref(x) for x in rgba)):
+                r,g,b,a = [x.value for x in rgba]
+                paints.append(a == 0 or (r,g,b) == (255,255,255))
+            else:
+                paints.append(False)
+        if paints and all(paints):
+            return True
+    return False
+
+
+def xlsx_visibility(z, path):
+    """Read only sheet display/formula metadata, not another worksheet copy."""
+    from lxml.etree import iterparse
+    from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
+
+    hidden_rows, hidden_cols, formulas = set(), set(), set()
+    default_hidden = False
+    explicit_visible_rows = set()
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with z.open(path.lstrip("/")) as source:
+        parser = iterparse(source, events=("end",), resolve_entities=False, load_dtd=False, no_network=True)
+        for _, node in parser:
+            if node.tag == ns + "sheetFormatPr":
+                default_hidden = node.get("zeroHeight") in ("1", "true")
+            elif node.tag == ns + "row":
+                r = int(node.get("r", 0))
+                if 1 <= r <= 5001:
+                    if node.get("hidden") in ("1", "true") or node.get("ht") in ("0", "0.0"):
+                        hidden_rows.add(r)
+                    elif node.get("hidden") in ("0", "false"):
+                        explicit_visible_rows.add(r)
+                node.clear()
+            elif node.tag == ns + "col":
+                if node.get("hidden") in ("1", "true") or node.get("width") in ("0", "0.0"):
+                    hidden_cols.update(range(max(1, int(node.get("min",1))), min(120, int(node.get("max",120)))+1))
+                node.clear()
+            elif node.tag == ns + "c":
+                if node.find(ns + "f") is not None and node.get("r"):
+                    col, row = coordinate_from_string(node.get("r"))
+                    col = column_index_from_string(col)
+                    if row <= 5001 and col <= 120:
+                        formulas.add((row,col))
+                node.clear()
+        if parser.root.getroottree().docinfo.doctype:
+            raise ValueError("Недопустимая разметка Excel")
+    return hidden_rows, hidden_cols, formulas, default_hidden, explicit_visible_rows
+
+
 class Reader:
     def __init__(self):
         self.lines = []
@@ -219,7 +297,7 @@ class Reader:
                 )
             )
 
-    def table(self, rows, prefix):
+    def table(self, rows, prefix, strict_pairs=False):
         currency = {}
         header = {}
         columns = {}
@@ -245,9 +323,9 @@ class Reader:
             populated = [(i, v) for i, v in enumerate(values) if v]
             explicit = []
             if len(populated) >= 2 and len(populated) % 2 == 0:
-                for (i, label), (_, value) in zip(populated[::2], populated[1::2]):
+                for (i, label), (j, value) in zip(populated[::2], populated[1::2]):
                     key = labels[i]
-                    if key not in ALIASES or value.lower().strip(" .:") in ALIASES:
+                    if (strict_pairs and j != i+1) or key not in ALIASES or value.lower().strip(" .:") in ALIASES:
                         explicit = []
                         break
                     explicit.append((key, value))
@@ -363,7 +441,8 @@ class Reader:
             "tessedit_create_tsv=1",
         ]
         if not (DATA / "rus.traineddata").is_file():
-            raise ValueError("Не установлен русский язык OCR")
+            self.warnings.add(ref + " · OCR не завершено: не установлен русский язык OCR")
+            return 0
         try:
             proc = subprocess.run(
                 cmd,
@@ -676,16 +755,51 @@ class Reader:
                     self.warnings.add("Встроенная графика Excel не прочитана.")
                     break
             wb = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
-            for sheet in wb:
-                if sheet.sheet_state != "visible":
-                    self.warnings.add(sheet.title + " · скрытый лист не прочитан")
-                else:
-                    self.table(
-                        sheet.iter_rows(
-                            values_only=True, max_col=min(120, sheet.max_column or 120)
-                        ),
-                        sheet.title,
-                    )
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for sheet in wb:
+                    if sheet.sheet_state != "visible":
+                        self.warnings.add(sheet.title + " · скрытый лист не прочитан")
+                        continue
+                    hidden_rows, hidden_cols, formulas, default_hidden, explicit = xlsx_visibility(z, sheet._worksheet_path)
+                    if hidden_rows or hidden_cols or default_hidden:
+                        self.warnings.add(sheet.title + " · скрытые строки и столбцы исключены из поиска")
+                    formula_rows = set()
+                    missing_formula = False
+                    hidden_format = False
+
+                    def visible_rows():
+                        nonlocal missing_formula, hidden_format
+                        for r, row in enumerate(sheet.iter_rows(
+                            values_only=False, max_col=min(120, sheet.max_column or 120)
+                        ), 1):
+                            if r in hidden_rows or (default_hidden and r not in explicit):
+                                yield []  # Keep the real physical row number.
+                                continue
+                            values = []
+                            for c, value in enumerate(row, 1):
+                                if c in hidden_cols:
+                                    values.append(None)
+                                    continue
+                                if str(getattr(value,"number_format","")).replace(" ","") == ";;;":
+                                    hidden_format = True
+                                    values.append(None)
+                                    continue
+                                if (r,c) in formulas:
+                                    formula_rows.add(r)
+                                    if value.value is None:
+                                        missing_formula = True
+                                values.append(value.value)
+                            yield values
+                    before = len(self.lines)
+                    self.table(visible_rows(), sheet.title, strict_pairs=True)
+                    if hidden_format:
+                        self.warnings.add(sheet.title + " · ячейки со скрывающим форматом исключены из поиска")
+                    if formula_rows:
+                        self.warnings.add(sheet.title + " · значения формул из сохранённого кэша, не пересчитаны; сверьте оригинал")
+                        formula_refs = {f"{sheet.title} · строка {r}" for r in formula_rows}
+                        self.uncertain.extend(l["ref"] for l in self.lines[before:] if l["ref"] in formula_refs)
+                    if missing_formula:
+                        self.warnings.add(sheet.title + " · часть формул не имеет сохранённого значения; эти ячейки пропущены")
                     if (sheet.max_column or 0) > 120:
                         self.warnings.add("Прочитаны первые 120 столбцов.")
             wb.close()
@@ -716,6 +830,9 @@ class Reader:
                             text_page = page.get_textpage()
                             try:
                                 text = text_page.get_text_bounded()
+                                if text.strip() and pdf_native_needs_raster(text_page):
+                                    self.warnings.add(ref + " · невидимый или маскированный текстовый слой не включён; OCR изображения страницы")
+                                    text = ""
                             finally:
                                 text_page.close()
                             if text.strip():

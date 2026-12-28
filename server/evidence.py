@@ -434,7 +434,7 @@ class Evidence:
             for row in indexed_records(p["id"], d):
                 self.by_kind.setdefault(d["kind"], []).append(row)
         self.contracts = [
-            r for r in self.rows("contract") if r.one("Договор") and r.valid()
+            r for r in self.rows("contract") if r.doc["scope"] == "project" and r.one("Договор") and r.valid()
         ]
         self.contract_ids = {r.one("Договор") for r in self.contracts}
         if len(self.contract_ids) > 1:
@@ -459,7 +459,7 @@ class Evidence:
                 self.contract_ids = set()
                 self.blocked = True
         self.amendments = [
-            r for r in self.rows("amendment") if r.one("Договор") in self.contract_ids
+            r for r in self.rows("amendment") if r.doc["scope"] == "project" and r.one("Договор") in self.contract_ids
         ]
         if self.excluded:
             self.issues.append("Есть документы без привязки к объекту")
@@ -476,7 +476,7 @@ class Evidence:
             return []
         if key in {"Период", "Аванс", "Новый срок"}:
             for doc in self.pending:
-                if doc["kind"] != "amendment":
+                if doc["kind"] != "amendment" or doc["scope"] != "project":
                     continue
                 numbers = {f["value"] for f in doc["facts"] if f["key"] == "Договор"}
                 if not numbers or numbers & self.contract_ids:
@@ -503,6 +503,8 @@ class Evidence:
         if self.blocked or len(self.contract_ids) > 1:
             return allowed
         for r in self.rows("authority"):
+            if r.doc["scope"] not in {"project", "organization"}:
+                continue
             mandate = norm(r.one("Полномочия"))
             if any(
                 f["key"] in ("Действует до", "Действует с", "Статус")
@@ -584,7 +586,8 @@ class Evidence:
             return self.contractual(key) or [
                 f
                 for row in self.rows("subcontract")
-                if row.valid()
+                if row.doc["scope"] == "project"
+                and row.valid()
                 and row.one("Договор")
                 and (not owners or norm(row.one("Генподрядчик")) in owners)
                 for f in row.get(key)
@@ -595,14 +598,16 @@ class Evidence:
             or any(r.get(key) for r in self.amendments)
             or (
                 key in {"Период", "Новый срок"}
-                and any(d["kind"] == "amendment" for d in self.pending)
+                and any(d["kind"] == "amendment" and d["scope"] == "project" for d in self.pending)
             )
         ):
             return values
         rows = self.rows("other", "record", "card") + [
             r for r in self.rows("contract") if not r.get("Договор") and r.valid()
         ]
-        return [f for r in rows if r.valid() for f in r.get(key)]
+        return [f for r in rows if r.valid()
+                and (r.doc["scope"] == "project" or (r.doc["scope"] == "organization" and r.doc["kind"] == "card"))
+                for f in r.get(key)]
 
     def jobs(self, kind):
         support = re.search(
@@ -618,7 +623,7 @@ class Evidence:
             )
         area = re.search(r"(?i)на участке\s+([^,.;]+)", query)
         for r in self.rows("journal"):
-            if not r.valid() or not r.one("Работы"):
+            if r.doc["scope"] != "project" or not r.valid() or not r.one("Работы"):
                 continue
             if kind == "act":
                 if not r.one("Опора") or not re.search("опор", norm(r.one("Работы"))):
@@ -636,7 +641,7 @@ class Evidence:
         """Only confirmed requirements that match the activity, member and area."""
         items = []
         for row in self.rows("standard"):
-            if not row.valid():
+            if row.doc["scope"] not in {"knowledge", "project"} or not row.valid():
                 continue
             if any(
                 row.get(k)
@@ -679,7 +684,9 @@ class Evidence:
             related["Сертификат"] = [
                 v
                 for r in self.rows("certificate")
-                if r.valid()
+                if (r.doc["scope"] == "project" or (
+                    r.doc["scope"] == "organization" and bool(self.company) and self.company in r.doc["blocks"]
+                )) and r.valid()
                 and all(
                     not r.get(k) or (r.one(k) and norm(r.one(k)) == norm(job.one(k)))
                     for k in ("Работы", "Конструкция", "Участок", "Опора")
@@ -694,6 +701,8 @@ class Evidence:
             ("Протокол", "protocol"),
         ]:
             for r in self.rows(source):
+                if r.doc["scope"] != "project":
+                    continue
                 from .quantities import member, row_name
 
                 if member(row_name(job)) != member(row_name(r)):
@@ -729,6 +738,4 @@ class Evidence:
                         )
                     for tag in ("Редакция", "Лист"):
                         related.setdefault(tag, []).extend(r.get(tag))
-        if kind == "act" and not related.get("Чертёж"):
-            related["Чертёж"] = self.participants("Чертёж")
         return related

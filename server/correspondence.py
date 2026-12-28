@@ -40,7 +40,7 @@ def own_scope_identity(graph):
     """
     own = graph.p.get("own")
     if own:
-        return own if own == graph.company and own in graph.blocks else ""
+        return own if own in graph.blocks and graph.blocks[own]["type"] == "organization" else ""
     if not any(b["type"] == "organization" for b in graph.blocks.values()):
         return "organization-base-" + graph.p["id"]
     return ""
@@ -84,6 +84,14 @@ def prefer_native_stationery(graph, intent):
     dedicated = "pause_form" if intent == "letter" else "delay_form"
     if any(d["kind"] == dedicated and own_scope_document(graph,d)
            and current_document(graph.p["id"],d) for d in graph.docs):
+        return False
+    # A reviewed native form deliberately set up before the organization-base
+    # workflow remains usable for its typed document; this is not a builtin.
+    if not graph.p.get("own") and not any(
+        d["scope"] == "organization" and d.get("scopeExplicit") for d in graph.p["docs"]
+    ) and any(d["kind"] in {dedicated, "letter_form"} and d.get("slots")
+               and not d.get("shared") and current_document(graph.p["id"],d)
+               for d in graph.docs):
         return False
     if any(own_scope_document(graph,d) and
            (d["kind"] == "letter_form" or possible(d))
