@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, mapped_fields, mapped_provisional, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, mapped_fields, mapped_plan, mapped_provisional, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -708,6 +708,15 @@ def assemble(p, order):
             f"{len(mapped_suggestions)-placed} отдельно в реестре (нет безопасного места). "
             "Это не подтверждённые факты."
         )
+    mapped_plan_values = (
+        mapped_plan.resolve(graph, template, fields, mapped_suggestions, jobs)
+        if not error and template and template.get("derivedTable") else {}
+    )
+    if mapped_plan_values:
+        warning.append("Предмет поручения и проектные сведения — только подготовка черновика. "
+                       "Фактическое выполнение, объём, даты, материалы и соответствие не подтверждены. "
+                       "Сведения без безопасного места в Word доступны в реестре.")
+        warning.extend(mapped_plan_values["notes"])
     if suggestions:
         warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
@@ -730,6 +739,7 @@ def assemble(p, order):
             *([shared_context] if shared_context else []),
             *([suggestions, bool(order.get('partial'))] if suggestions else []),
             *([mapped_suggestions] if mapped_suggestions else []),
+            *([mapped_plan_values] if mapped_plan_values else []),
             *([order["autoDraft"]] if kind == "correspondence" and order.get("autoDraft") else []),
         ],
         ensure_ascii=False,
@@ -744,6 +754,7 @@ def assemble(p, order):
         artifact = {}
     displayed = {**fields, **{key: {"value": draft_suggestions.in_cell_value(value)}
                                for key, value in mapped_suggestions.items() if value.get("inCell")}}
+    displayed.update({k: {'value': mapped_plan.display_value(v)} for k, v in mapped_plan_values.get('slots', {}).items()})
     body = error if shared_invalid else fill(text, displayed)
     if not body:
         body = error
@@ -755,6 +766,7 @@ def assemble(p, order):
         "pending": pending,
         "provisionalSuggestions": suggestions,
         "mappedProvisionalSuggestions": mapped_suggestions,
+        "mappedPlan": mapped_plan_values,
         "body": body,
         "title": title,
         "fields": fields,

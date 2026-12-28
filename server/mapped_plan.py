@@ -1,0 +1,285 @@
+"""A requested work and its project plan are not evidence of completed work.
+
+This advisory layer is separate from confirmed fields and journal suggestions.
+It uses exact, uniquely scoped records, not a ranked excerpt or a guessed
+quantity. Never substitutes a plan into an actual-volume cell.
+"""
+import re
+
+from . import draft_suggestions, mapped_fields, mapped_provisional, matching, provisional
+from .documents import series
+from .evidence import acceptable, current_document, norm, ref
+from .quantities import show, volume
+
+SOURCE_KINDS = {"design", "estimate"}
+SCOPE_KEYS = ("Работы", "Конструкция", "Фундамент", "Участок", "Оси", "Отметка", "Опора")
+PLAN_KEYS = ("Материал", "Чертёж", "Лист", "Редакция", "Объём")
+ALLOWANCE = re.compile(r"\b(?:запас\w*|резерв\w*|потер\w*|нахл[её]ст\w*|отход\w*)\b|[+]\s*\d+(?:[.,]\d+)?\s*%", re.I)
+UNSAFE = re.compile(r"\b(?:не|без|если|когда|после|кроме|фактически|отмен\w*|"
+                    r"выполнен\w*|заверш\w*|подпис\w*|согласован\w*)\b", re.I)
+
+
+def requested_phrase(query, title):
+    """Recover the complete work phrase verbatim (normal spacing only)."""
+    wanted = mapped_fields.work_subject(query, title)
+    tail = matching.delivery_tail(query)
+    raw = " ".join(query.strip(" .!?,").split())
+    # norm folds case/ё, not arbitrary characters. If offsets are not exact,
+    # decline rather than manufacturing a different user quotation.
+    if not wanted or not tail or len(norm(raw)) != len(raw) or not norm(raw).endswith(tail):
+        return ""
+    original_tail = raw[-len(tail):]
+    candidates = []
+    for m in re.finditer(r"\s+(?:на|для|по)\s+", tail):
+        prefix = tail[:m.start()].strip()
+        if not (matching.terms(title) == matching.terms(prefix)
+                or ("аоср" in norm(title) or "скрытых работ" in norm(title))
+                and re.fullmatch(r"аоср|акт(?: освидетельствования)? скрытых работ", prefix)):
+            continue
+        phrase = re.split(r"\s+по\s+(?:объекту|образцу|бланку|форме|шаблону|имеющимся)\b|\s+с пропусками\b",
+                          original_tail[m.end():], maxsplit=1, flags=re.I)[0].strip(" ,.;")
+        if mapped_provisional.terms(phrase) != wanted:
+            continue
+        candidates.append(phrase)
+    if len(candidates) != 1:
+        return ""
+    phrase = candidates[0]
+    if not (3 <= len(phrase) <= 180 and acceptable(phrase) and phrase.isprintable()
+            and re.fullmatch(r"[\w №.,+()/\-–—]+", phrase)
+            and not re.search(r"[;:!?]|\.\s|(?:\d{2}[-.]\d{2}[-.]\d{2,4})", phrase)
+            and not UNSAFE.search(norm(phrase))):
+        return ""
+    return phrase
+
+
+def _pair_values(facts):
+    by_key = {}
+    for f in facts:
+        by_key.setdefault(f["key"], []).append(f)
+    return {k: v[0]["value"] for k, v in by_key.items() if len(v) == 1}
+
+
+def _exact_subject(vals, wanted):
+    work = vals.get("Работы", "")
+    if not work or UNSAFE.search(norm(work)):
+        return False
+    name = " ".join(filter(None, (work, vals.get("Конструкция"),
+                     "фундамент " + vals["Фундамент"] if vals.get("Фундамент") else "")))
+    scope = " ".join([name, *(vals.get(k, "") for k in SCOPE_KEYS[3:])])
+    return mapped_provisional.terms(name) <= wanted <= mapped_provisional.terms(scope)
+
+
+def _groups(doc):
+    """Potentially competing records, including unreadable/pending ones.
+
+    A bare list of multiple works without row grouping is never a source of a
+    per-work amount. Use it only to veto a competing selection.
+    """
+    groups = {}
+    for f in doc["facts"]:
+        groups.setdefault(f.get("group", ""), []).append(f)
+    common = groups.get("", [])
+    if len(groups) <= 1:
+        return [common] if common else []
+    return [group + [f for f in common if f["key"] not in set(SCOPE_KEYS) | set(PLAN_KEYS) | {"Единица"}]
+            for name, group in groups.items() if name] + ([common] if any(f["key"] == "Работы" for f in common) else [])
+
+
+def _possible(facts, wanted):
+    vals = _pair_values(facts)
+    if _exact_subject(vals, wanted):
+        return True
+    # A group with competing values cannot prove an exact name/identifier.
+    # Do not discard it solely because one alternative is inconvenient.
+    if not any(sum(f["key"] == key for f in facts) > 1 for key in SCOPE_KEYS):
+        return False
+    for f in facts:
+        if f["key"] == "Работы" and not UNSAFE.search(norm(f["value"])):
+            scope = " ".join(v["value"] for v in facts if v["key"] in SCOPE_KEYS)
+            if mapped_provisional.terms(f["value"]) <= wanted <= mapped_provisional.terms(scope):
+                return True
+    return False
+
+
+def _reference(doc, fact):
+    return dict(**ref(doc, fact["ref"]), key=fact["key"], value=fact["value"],
+                sourceDigest=doc["digest"], sourceState=doc["status"])
+
+
+def _candidate(graph, template, wanted):
+    if not wanted or graph.conflicts or graph.blocked:
+        return None
+    current = {d["id"]: d for d in graph.docs + graph.pending
+               if d["kind"] in SOURCE_KINDS and mapped_fields.project_scope(graph, d)
+               and d["id"] != template["id"]}
+    replaced = {d.get("replaces") for d in graph.p["docs"]}
+    records = []
+    for doc in current.values():
+        if doc["id"] in replaced:
+            continue
+        # A duplicate series or ambiguous order of revisions cannot qualify.
+        duplicates = [d for d in current.values() if d["id"] not in replaced
+                      and series(graph.p, d) == series(graph.p, doc)]
+        for group in _groups(doc):
+            if not _possible(group, wanted):
+                continue
+            records.append((doc, group, len(duplicates) == 1))
+    if len(records) != 1:
+        return None
+    doc, group, unique_revision = records[0]
+    # A local plan need not be materialised from the shared master. Still
+    # include shared candidates in uniqueness checks so they can veto it.
+    site = graph.blocks.get(graph.site) or next(
+        (b for b in graph.blocks.values() if b["type"] == "project"), None)
+    if (not unique_revision or doc.get("shared") or not site
+            or any(f["key"] == "Объект" and norm(f["value"]) != norm(site["name"])
+                   for f in doc["facts"])
+            or not _exact_subject(_pair_values(group), wanted)
+            or doc.get("warnings") or doc.get("ocr") or doc.get("uncertain")
+            or not current_document(graph.p["id"], doc)):
+        return None
+    # Require that every field determining the match is a direct, visible
+    # source value. For confirmed tables/PDF this uses the approved original
+    # record, for an unreviewed document only strict native TXT/DOCX pairs.
+    relevant = [f for f in group if f["key"] in set(SCOPE_KEYS) | set(PLAN_KEYS) | {"Единица"}]
+    if doc["status"] == "review":
+        if not draft_suggestions.native(doc) or doc["id"] not in {d["id"] for d in provisional.candidates(graph)}:
+            return None
+        original = {(f["key"], f["ref"], f["value"]) for f in draft_suggestions.original_pairs(doc)}
+        if any((f["key"], f["ref"], f["value"]) not in original for f in relevant):
+            return None
+    elif doc["status"] == "confirmed":
+        rows = [r for r in graph.rows(doc["kind"]) if r.doc["id"] == doc["id"] and r.valid()
+                and _exact_subject({k:r.one(k) for k in SCOPE_KEYS}, wanted)]
+        if len(rows) != 1:
+            return None
+        approved = {(f["key"], f["ref"], f["value"]) for k in set(SCOPE_KEYS) | set(PLAN_KEYS) | {"Единица"}
+                    for f in rows[0].get(k) if f.get("original") and f.get("confidence") == "text"}
+        if any((f["key"], f["ref"], f["value"]) not in approved for f in relevant):
+            return None
+    else:
+        return None
+    if any(not acceptable(f["value"]) or not f["value"].isprintable() or len(f["value"]) > 240
+           for f in relevant):
+        return None
+    return doc, relevant
+
+
+def display_value(item):
+    prefix = "[ПОРУЧЕНИЕ] " if item["basisType"] == "request" else "[ПРОЕКТ · не факт] "
+    return prefix + item["value"]
+
+
+def _fits(hint, item, metrics):
+    # Use the same conservative geometry bound as other mapped proposals,
+    # additionally account for the longer plan-specific marker.
+    marker = "[НЕ ПРОВЕРЕНО] "
+    padded = dict(item, value=" " * max(0, len(display_value(item)) - len(marker) - len(item["value"])) + item["value"])
+    return mapped_provisional.fits(hint, padded, metrics)
+
+
+def _slot(hints, key, fields, earlier):
+    options = [h for h in hints if h.get("canonical") == key
+               and not fields.get(h["field"]) and h["field"] not in earlier
+               and h.get("confidence") in {"exact", "semantic"}
+               and len(h.get("choices", [])) == 1 and h.get("placement") != "label_cell"
+               and not h.get("participantRoles") and h.get("outputSlot")]
+    if key == "Объём":
+        # Never place a design quantity in the unspecified or actual column.
+        options = [h for h in options if h["sourceRole"] == "planned"]
+    elif key != "Работы":
+        # A printed statement of performance is not a project requirement.
+        options = [h for h in options if h["sourceRole"] != "actual"
+                   and not re.search(r"\b(?:выполнен\w*|проведен\w*|применен\w*|использован\w*)\b", norm(h["label"]))]
+    return options[0] if len(options) == 1 else None
+
+
+def resolve(graph, template, fields, earlier, jobs):
+    """Source trace remains useful even for forms without a safe planned cell."""
+    if graph.blocked or graph.conflicts or jobs or not template.get("tableDerived"):
+        return {}
+    title = template["tableDerived"]["title"]
+    phrase = requested_phrase(graph.query, title)
+    if not phrase:
+        return {}
+    hints = template["tableDerived"].get("fieldMap", [])
+    # This is an explicitly marked user request, never Evidence or a statement
+    # that works were carried out. No source may be silently inferred from it.
+    context = [{"key": "Работы", "value": phrase, "basisType": "request", "doc": "request",
+                "name": "Поручение", "ref": "Предмет поручения", "references": []}]
+    result = _candidate(graph, template, mapped_provisional.terms(phrase))
+    notes = []
+    if result:
+        doc, facts = result
+        vals = _pair_values(facts)
+        scope = [f for f in facts if f["key"] in SCOPE_KEYS]
+        def append(key, value, values):
+            references = [_reference(doc, f) for f in scope + [v for v in values if v not in scope]]
+            loc = values[0]["ref"]
+            context.append(dict(**ref(doc, loc), key=key, value=value, basisType="plan",
+                                references=references, sourceDigest=doc["digest"]))
+        # One named work row; never mix material from an adjacent table row.
+        for key in (*SCOPE_KEYS[1:], *PLAN_KEYS[:-1]):
+            if key in vals:
+                append(key, vals[key], [f for f in facts if f["key"] == key])
+        # The work anchor is retained even if no material or volume was read.
+        append("Работы проекта", vals["Работы"], [f for f in facts if f["key"] == "Работы"])
+        # If a source explicitly includes procurement allowance, do not strip
+        # the note and pass the number off as the design scope. Keep only the
+        # exact source as advisory; the allowance remains on the original row.
+        # A document-level allowance without a physical row anchor is equally
+        # ambiguous. This deliberately declines all its quantities.
+        allowance = any(ALLOWANCE.search(line["text"]) for line in doc["lines"])
+        if allowance and "Объём" in vals:
+            notes.append("Количественное значение не перенесено: указан запас, резерв или отходы. Сверьте расчёт по оригиналу.")
+        if "Объём" in vals and "Единица" in vals and not allowance:
+
+            from .evidence import Record
+            r = Record(doc, "", {k:[{"value": v}] for k,v in vals.items()})
+            qty = volume(r)
+            if qty and qty[0].is_finite() and 0 < qty[0] <= 10**12:
+                # Canonical units only; avoid ambiguous/unbounded unit strings.
+                qty = (qty[0], "т" if qty[1].startswith("тонн") else qty[1])
+                if qty[1] in {"м", "м²", "м³", "шт", "кг", "т"}:
+                    append("Объём", show(qty), [f for f in facts if f["key"] in {"Объём", "Единица"}])
+    else:
+        notes.append("Нет однозначной читаемой проектной записи по работе и области поручения; проектные количества и материалы оставлены для проверки.")
+    slots = {}
+    for item in context:
+        hint = _slot(hints, item["key"], fields, earlier)
+        if hint and _fits(hint, item, template["tableDerived"].get("fieldFit", {}).get(hint["field"], {})):
+            slots[hint["field"]] = dict(item, valueCoordinate=hint["valueCoordinate"],
+                                       outputSlot=hint["outputSlot"], inCell=True)
+    return {"context": context, "slots": slots, "notes": notes}
+
+
+def verify(con, p, draft):
+    """Re-evaluate the exact scoped plan and recheck original bytes on issue/read."""
+    from . import shared_library, table_sample
+    from .evidence import Evidence
+    from .projects import require
+
+    plan = draft.get("mappedPlan") or {}
+    if not plan:
+        return
+    graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
+    selected = next(iter(table_sample.derived_layouts(graph, draft["activeTemplate"])), None)
+    require(draft["type"] == "custom" and draft.get("layoutOnly") and selected, "План не связан с бланком.", 409)
+    fresh = resolve(graph, selected, draft["fields"], draft.get("mappedProvisionalSuggestions", {}),
+                    mapped_fields.jobs_for(graph, draft["title"]))
+    require(plan == fresh, "Проектное основание изменилось. Обновите черновик.", 409)
+    refs = [r for item in plan["context"] for r in item["references"]]
+    docs = {d["id"]:d for d in p["docs"]}
+    pending, checked = {}, set()
+    for item in refs:
+        doc = docs.get(item["doc"])
+        require(doc and not doc.get("shared") and doc["revision"] == item["revision"]
+                and doc["digest"] == item["sourceDigest"] and doc["status"] == item["sourceState"],
+                "Проектный источник изменился.", 409)
+        if doc["status"] == "review":
+            pending[(item["doc"], item["ref"], item["key"])] = item
+        elif doc["id"] not in checked:
+            shared_library.source_bytes(con, p, doc)
+            checked.add(doc["id"])
+    if pending:
+        draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": pending})
