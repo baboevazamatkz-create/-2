@@ -1124,6 +1124,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         confirmed_form = ""
         correspondence_template = ""
         table_template = ""
+        table_report = {}
         if data.formChoice:
             require(
                 not data.task and not data.proposal and intent != "restricted",
@@ -1148,7 +1149,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                     find(p["docs"], sample["id"])["letterDerived"] = sample["letterDerived"]
                     method = "Автоматическая производная разметка из письма собственной организации"
                 correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
-        elif (not data.task and not data.proposal and not form_candidates
+        elif (not data.task and not data.proposal
               and intent not in {"restricted","correspondence","offer","spec"}
               and matching.creation(query)):
             specimen_graph=workflow.Evidence(view,query)
@@ -1156,16 +1157,27 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 (d.get("formProfile") or (d.get("slots") and not d.get("facts")))
                 and (
                     (d["kind"]=="custom_form" and (matching.named_form(d,query) if matching.form_reference(query) else matching.title_score(d,query)))
-                    or (intent in {"aosr","act"} and d["kind"]==intent+"_form" and not matching.form_reference(query))
+                    or (intent in {"aosr","act"} and d["kind"]==intent+"_form"
+                        and (not matching.form_reference(query) or matching.named_form(d,query)))
                 )
                 for d in specimen_graph.docs
             ) or matching.pending_layouts(specimen_graph)
             if not direct:
-                specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc))
+                specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
                     find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
                     table_template=specimen["id"]
-        if form_candidates:
+        if table_report.get("reason") and not table_template:
+            answers={
+                "ambiguous":"Найдены разные подходящие образцы формы. Их физические поля или назначение не совпадают; уточните один образец. Учебный бланк не использован.",
+                "unsupported":"Найден похожий образец, но его разметку нельзя безопасно отделить от прежних данных. Выберите другой реальный бланк. Учебный образец не использован.",
+                "limit":"В базе слишком много возможных образцов для безопасного автоматического сравнения. Уточните вид или файл формы. Учебный образец не использован.",
+            }
+            result=workflow.Result(kind="clarify",intent="custom",
+                                   answer=answers[table_report["reason"]],
+                                   sources=table_report.get("options",[]),
+                                   method="Проверка физической формы")
+        elif form_candidates and not table_template:
             require(
                 form_intent.wants(view, query, intent) == form_candidates,
                 "Список подтверждённых форм изменился. Повторите поручение.",
