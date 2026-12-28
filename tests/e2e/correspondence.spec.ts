@@ -40,10 +40,12 @@ d.save(sys.argv[-1])
   await expect(bases.locator('.base-file').filter({hasText:name})).toBeVisible()
   await bases.getByText('К помощнику').click()
   const prompt = page.getByLabel('Поручение', {exact:true}).last()
-  const question = 'Составь письмо заказчику с просьбой оформить пропуска монтажной бригаде'
-  const proposed = 'Просим рассмотреть обращение по теме: «о недостающих пропусках монтажной бригады».'
-  // CI does not install Qwen. Keep the real command and real save, script only
-  // the optional model capability and returned preview for this UI interaction.
+  const question = 'Составь письмо заказчику с просьбой оформить пропуска монтажной бригаде, если согласован график работ'
+  const proposed = 'Просим согласовать оформление пропусков монтажной бригаде при условии согласования графика работ.'
+  // The explicit condition deliberately requires manual review: literal fallback
+  // must not remove it or create a downloadable Word. Keep the real command
+  // and save, script only the optional model capability and returned preview
+  // for this UI interaction (Linux CI does not install Qwen).
   await page.route('**/api/p/*/command', async route => {
     if (route.request().postDataJSON()?.query !== question) return route.continue()
     const response = await route.fetch()
@@ -52,14 +54,14 @@ d.save(sys.argv[-1])
   })
   await page.route('**/api/p/*/orders/*/correspondence-suggestion', async route => {
     const data = route.request().postDataJSON()
-    await route.fulfill({json: {...data, suggestion: {text:proposed, method:'Подстановка для проверки UI', topic:'о недостающих пропусках монтажной бригады'}}})
+    await route.fulfill({json: {...data, suggestion: {text:proposed, method:'Подстановка для проверки UI', topic:'о пропусках монтажной бригады при согласовании графика работ'}}})
   })
   await prompt.fill(question)
   await prompt.press('Enter')
   await openChatDraft(page)
   const draft = page.getByRole('dialog',{name:'Письмо по форме организации'})
   const body = draft.getByLabel('Текст письма (черновик, не подтверждённые факты)')
-  const userText = 'Просим согласовать оформление пропусков для монтажной бригады.\nСписок передадим отдельно.'
+  const userText = 'Просим согласовать оформление пропусков для монтажной бригады при условии согласования графика работ.\nСписок передадим отдельно.'
   await expect(body).toBeVisible()
   await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
   await draft.getByRole('button',{name:'Предложить нейтральную формулировку'}).click()
@@ -155,7 +157,25 @@ print("\\n".join(p.text for p in d.paragraphs))
   expect(text).not.toContain('приостанов')
 })
 
-test('Номинальная тема автоматически даёт нейтральный Word на своём бланке без модели', async ({page})=>{
+for (const fixture of [
+  {
+    title: 'Номинальная тема автоматически даёт нейтральный Word на своём бланке без модели',
+    question: 'Составь письмо о прекращении работ',
+    explanation: /Нейтральный черновик составлен по точной теме/,
+    body: /Просим рассмотреть вопрос о прекращении работ/,
+    rendered: 'о прекращении работ',
+    forbidden: 'Работы прекращены',
+  },
+  {
+    title: 'Дословная просьба автоматически даёт Word на своём бланке без модели',
+    question: 'Составь письмо заказчику с просьбой оформить пропуска монтажной бригаде',
+    explanation: /Черновик составлен из дословной просьбы пользователя/,
+    body: 'Просим оформить пропуска монтажной бригаде.',
+    rendered: 'Просим оформить пропуска монтажной бригаде.',
+    forbidden: 'Пропуска оформлены',
+  },
+]) {
+test(fixture.title, async ({page})=>{
   const marker=randomBytes(4).toString('hex')
   const name='Фирменный автоматический бланк '+marker+'.docx'
   const raw=wordFixture(`
@@ -182,13 +202,13 @@ d.save(sys.argv[-1])
   await review.getByText('Подтвердить данные',{exact:true}).click()
   await bases.getByText('К помощнику').click()
   const prompt=page.getByLabel('Поручение',{exact:true}).last()
-  await prompt.fill('Составь письмо о прекращении работ')
+  await prompt.fill(fixture.question)
   await prompt.press('Enter')
   await openChatDraft(page)
   const draft=page.getByRole('dialog',{name:'Письмо по форме организации'})
   await expect(draft.getByText('Бланк: '+name,{exact:true})).toBeVisible()
-  await expect(draft.getByText(/Нейтральный черновик составлен по точной теме/)).toBeVisible()
-  await expect(draft.getByLabel('Текст письма (черновик, не подтверждённые факты)')).toHaveValue(/Просим рассмотреть вопрос о прекращении работ/)
+  await expect(draft.getByText(fixture.explanation)).toBeVisible()
+  await expect(draft.getByLabel('Текст письма (черновик, не подтверждённые факты)')).toHaveValue(fixture.body)
   const save=draft.getByRole('button',{name:'Скачать Word'})
   await expect(save).toBeEnabled()
   const download=page.waitForEvent('download')
@@ -201,7 +221,8 @@ print(d.sections[0].header.paragraphs[0].text)
 print("\\n".join(p.text for p in d.paragraphs))
 `],{input:bytes,encoding:'utf8'})
   expect(text).toContain('Фирменная шапка '+marker)
-  expect(text).toContain('о прекращении работ')
+  expect(text).toContain(fixture.rendered)
   expect(text).toContain('не подписано')
-  expect(text).not.toContain('Работы прекращены')
+  expect(text).not.toContain(fixture.forbidden)
 })
+}
