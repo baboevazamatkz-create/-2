@@ -1,0 +1,356 @@
+"""Conservative physical and semantic field planning for filled DOCX forms.
+
+Only schema labels reach a clean derivative. Old values never enter hints.
+A coordinate and semantic hint are not confirmation or a grant of authority.
+"""
+import re
+from dataclasses import dataclass
+from hashlib import sha256
+
+from . import forms
+from .extraction import ALIASES
+
+W = forms.W
+SAFE_ACRONYMS = {"ИНН","КПП","ОГРН","ОГРНИП","СРО","ФИО","РФ","БИН","ИИН","АОСР","СП","ГОСТ","НТД","РД","ПД","ИД"}
+PRIVATE = re.compile(r"\b(?:ООО|АО|ИП|ТОО|мы|нами|уже|выполнили|передали|поставили|составили)\b|[«»@]|\d|https?://", re.I)
+PERSON = re.compile(r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:ович|евич|овна|евна)\b|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+|\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.")
+CUE = re.compile(r"\b(?:наименован|указыва|указать|сведени|перечен|следующ|представител|лицо|место|характеристик|результат|документ|номер|фамили|должност|дата|подпис|реквизит|объем|объём|количеств|единиц|работ|материал|организаци|адрес|шифр|основани|период|срок|участок|проект|чертеж|чертёж|сертификат|паспорт|протокол)\w*", re.I)
+
+# General domain ontology: overlapping senses remain candidates, never
+# silently determine a source or legal party.
+FIELD_RULES = {
+    "Объект": r"\b(?:наименовани\w*\s+)?объект\w*(?:\s+капитальн\w*\s+строительств\w*|\s+строительств\w*)\b|\b(?:адрес|местоположени\w*)\s+объект\w*",
+    "Работы": r"\b(?:наименовани\w*|перечен\w*|вид\w*|следующ\w*|предъявлен\w*)\b.{0,50}\bработ\w*\b|\bработ\w*\b.{0,45}\b(?:предъявлен|выполненн|освидетельствован)\w*",
+    "Дата работ": r"\b(?:дат\w*|срок\w*|начал\w*|окончани\w*|завершени\w*)\b.{0,40}\b(?:работ\w*|монтаж\w*|строительств\w*)\b|\bработ\w*\b.{0,18}\b(?:начат\w*|окончен\w*)",
+    "Дата": r"\bдат\w*\s+(?:составлени\w*|оформлени\w*|документ\w*|подписани\w*)\b",
+    "Период": r"\b(?:период\w*|срок\w*)\s+(?:выполнени\w*|проведени\w*|производств\w*)\b",
+    "Чертёж": r"\b(?:проектн\w*|рабоч\w*)\s+документац\w*\b|\b(?:шифр\w*|номер\w*)\s+(?:черт[её]ж\w*|проект\w*)\b",
+    "Лист": r"\b(?:номер\w*\s+)?лист\w*\s+(?:черт[её]ж\w*|документац\w*|проект\w*)",
+    "Редакция": r"\b(?:номер\w*\s+)?(?:редакци\w*|ревизи\w*|изменени\w*)\s+(?:документац\w*|черт[её]ж\w*)",
+    "Материал": r"\b(?:использован\w*|примен[её]н\w*|строительн\w*|наименовани\w*|марка\w*)\b.{0,35}\bматериал\w*\b|\bматериал\w*\s*,\s*издели\w*",
+    "Сертификат": r"\b(?:документ\w*|паспорт\w*|сертификат\w*)\b.{0,40}\b(?:качеств\w*|соответстви\w*)\b|\bдеклараци\w*\s+(?:о\s+)?соответстви\w*",
+    "Протокол": r"\bпротокол\w*\s+(?:испытан\w*|провер\w*|измерен\w*)\b|\bрезультат\w*\s+(?:испытан\w*|измерен\w*)",
+    "Исполнительная схема": r"\bисполнительн\w*\s+(?:схем\w*|с[ъь][её]м\w*|черт[её]ж\w*)",
+    "Партия": r"\b(?:номер\w*|марка\w*)\s+парти\w*",
+    "Объём": r"\b(?:количеств\w*|об[ъь][её]м\w*)\b.{0,24}\b(?:работ\w*|материал\w*|издели\w*|фактическ\w*|проектн\w*)\b|\b(?:фактическ\w*|проектн\w*)\s+(?:количеств\w*|об[ъь][её]м\w*)",
+    "Единица": r"\bединиц\w*\s+(?:измерен\w*|уч[её]т\w*)\b|\bед\.?\s*изм\b",
+    "Сумма": r"\b(?:общая|итогов\w*|фактическ\w*|проектн\w*|договорн\w*)\s+стоимост\w*\b|\bстоимост\w*\s+(?:выполненн\w*|дополнительн\w*)\s+работ\w*",
+    "Цена за единицу": r"\bцен\w*\s+за\s+единиц\w*\b|\bединичн\w*\s+расценк\w*",
+    "Оси": r"\bоси\s+(?:строительн\w*|конструкци\w*|здани\w*)\b|\bкоординационн\w*\s+оси",
+    "Отметка": r"\b(?:высотн\w*|уровень)\s+отметк\w*\b",
+    "Участок": r"\b(?:номер\w*|границ\w*|наименовани\w*|место)\s+участк\w*",
+    "Конструкция": r"\b(?:вид\w*|марка\w*|наименовани\w*)\s+конструкци\w*",
+    "Договор": r"\b(?:номер\w*|реквизит\w*|дат\w*)\b.{0,18}\bдоговор\w*\b|\bдоговор\w*\s+(?:подряд\w*|поставк\w*)",
+    "ФИО": r"\bфамили\w*\s*,?\s*имя\s*,?\s*отчеств\w*\b|\bф\s*\.?\s*и\s*\.?\s*о\b",
+    "Должность": r"\bдолжност\w*\b",
+    "Полномочия": r"\bдокумент\w*\b.{0,55}\b(?:подтверждающ\w*|устанавливающ\w*)\s+полномочи\w*\b|\bосновани\w*\s+(?:полномочи\w*|представительств\w*)",
+    "Приказ": r"\b(?:номер\w*|дат\w*|реквизит\w*)\b.{0,22}\b(?:приказ\w*|доверенност\w*)\b",
+    "Подписант": r"\bподпис\w*\b|\bпредставител\w*\b",
+    "Реквизиты": r"\b(?:реквизит\w*|инн|огрн|огрнип|кпп|бин|иин)\b|\bместо\s+нахождени\w*\s+организаци\w*",
+    "Контакты": r"\b(?:контактн\w*\s+данн\w*|телефон\w*|электронн\w*\s+почт\w*|адрес\w*\s+для\s+уведомлени\w*)",
+    "Требуется": r"\b(?:перечен\w*|состав\w*)\s+(?:приложени\w*|документ\w*)\b|\bдополнительн\w*\s+требовани\w*",
+}
+ROLE_RULES = {
+    "Застройщик": r"\bзастройщик\w*\b",
+    "Технический заказчик": r"\bтехническ\w*\s+заказчик\w*\b|\bтехзаказчик\w*\b",
+    "Заказчик": r"\bзаказчик\w*\b",
+    "Генподрядчик": r"\bгенподрядчик\w*\b|\bгенеральн\w*\s+подрядчик\w*\b",
+    "Подрядчик": r"\bподрядчик\w*\b|\bлиц\w*\b.{0,25}\bосуществляющ\w*\s+(?:строительств\w*|работ\w*)",
+    "Субподрядчик": r"\bсубподрядчик\w*\b",
+    "Проектировщик": r"\bпроектировщик\w*\b|\bлиц\w*\b.{0,30}\b(?:подготовк\w*|разработк\w*)\s+проектн\w*",
+    "Поставщик": r"\bпоставщик\w*\b",
+    "Строительный контроль": r"\bстроительн\w*\s+контрол\w*",
+    "Авторский надзор": r"\bавторск\w*\s+надзор\w*",
+}
+PERSON_FIELDS={"ФИО","Должность","Подписант","Полномочия","Приказ","Реквизиты","Контакты"}
+ORG_FIELDS={"Застройщик","Технический заказчик","Заказчик","Генподрядчик","Подрядчик","Субподрядчик","Проектировщик","Поставщик"}
+FIELD_LIMIT=220
+FOLDED_ALIASES={a.replace("ё","е"):k for a,k in ALIASES.items()}
+
+
+def paragraph_text(p):
+    chunks=[]
+    for n in p.iter(W+"t",W+"br",W+"cr",W+"tab"):
+        if next(n.iterancestors(W+"p"),None) is p:
+            chunks.append((n.text or "") if n.tag==W+"t" else "\n" if n.tag in {W+"br",W+"cr"} else " ")
+    return "".join(chunks)
+
+
+def cell_text(tc):
+    return "\n".join(paragraph_text(p) for p in tc if p.tag==W+"p").strip()
+
+
+def safe_label(raw,explicit=False):
+    text=" ".join(raw.strip().split())
+    core=re.sub(r"^\d{1,2}[.)]\s+","",text)
+    if not 2<=len(core)<=200 or PRIVATE.search(core) or PERSON.search(core):
+        return ""
+    if not re.fullmatch(r"[\w\s.,():№/─–—-]+",core):
+        return ""
+    words=re.findall(r"[^\W_]+",core)
+    if not core.isupper() and any(w[:1].isupper() and w not in SAFE_ACRONYMS for w in words[1:]):
+        return ""
+    if not explicit and not CUE.search(core) and core.strip(" :.,").casefold() not in ALIASES:
+        if not any(re.search(r,core,re.I) for r in ROLE_RULES.values()):
+            return ""
+    return text
+
+
+def participant_roles(label):
+    found=[k for k,r in ROLE_RULES.items() if re.search(r,label,re.I)]
+    if "Технический заказчик" in found:
+        found=[k for k in found if k!="Заказчик"]
+    if "Генподрядчик" in found or "Субподрядчик" in found:
+        found=[k for k in found if k!="Подрядчик"]
+    if "Подрядчик" in found and re.search(r"лиц\w*.{0,25}осуществляющ",label,re.I) and "генподряд" not in label.casefold():
+        found.append("Генподрядчик")
+    return list(dict.fromkeys(found))
+
+
+def meanings(label):
+    folded=label.strip(" :.,()").casefold().replace("ё","е")
+    if folded in FOLDED_ALIASES:
+        return [FOLDED_ALIASES[folded]],"exact"
+    roles=participant_roles(label)
+    hits=[k for k,r in FIELD_RULES.items() if re.search(r,label,re.I)]
+    for dominant,other in (("Дата работ","Дата"),("Исполнительная схема","Чертёж"),("Цена за единицу","Сумма"),("ФИО","Подписант"),("Должность","Подписант")):
+        if dominant in hits and other in hits:
+            hits.remove(other)
+    if roles and not hits:
+        hits=[r for r in roles if r in ORG_FIELDS]
+    return hits,"semantic" if hits else "manual"
+
+
+def source_role(label,key):
+    if not key:
+        return "manual"
+    if key in ORG_FIELDS:
+        return "contract_party"
+    if key in {"Реквизиты","Контакты"}:
+        return "organization"
+    if key in {"Подписант","ФИО","Должность","Полномочия","Приказ","Дата"}:
+        return "manual"
+    if key=="Требуется":
+        return "normative"
+    if re.search(r"\b(?:проектн|предусмотрен|планов)\w*",label,re.I):
+        return "planned"
+    if re.search(r"\b(?:фактическ|выполненн|предъявлен)\w*",label,re.I) or key in {"Дата работ","Протокол","Исполнительная схема"}:
+        return "actual"
+    return "manual"
+
+
+def qualifier(label):
+    if re.search(r"\b(?:начал|начат)\w*\b",label,re.I):
+        return "начало"
+    if re.search(r"\b(?:окончан|окончен|завершен|завершён)\w*\b",label,re.I):
+        return "окончание"
+    return ""
+
+
+@dataclass
+class Label:
+    text:str
+    keys:list
+    roles:list
+    method:str
+    mode:str
+
+
+def _label(phrase,mode):
+    keys,method=meanings(phrase)
+    return Label(phrase,keys,participant_roles(phrase),method,mode)
+
+
+def labels(text):
+    explicit=[]
+    for mark in forms.SLOT.finditer(text):
+        phrase=safe_label(mark[1] or mark[2] or "",True)
+        if phrase:
+            explicit.append(_label(phrase,"explicit"))
+    if explicit:
+        return explicit
+    lines=[l.strip() for l in text.splitlines() if l.strip()]
+    for l in reversed(lines):
+        if l.startswith("(") and l.endswith(")"):
+            phrase=safe_label(l[1:-1])
+            if phrase:
+                return [_label(phrase,"caption_inline" if len(lines)>1 else "caption")]
+    for l in lines:
+        if ":" in l:
+            prefix,remainder=l.split(":",1)
+            phrase=safe_label(prefix)
+            if phrase:
+                return [_label(phrase,"inline" if remainder.strip() else "above")]
+    phrase=safe_label(" ".join(lines))
+    return [_label(phrase,"direct")] if phrase else []
+
+
+@dataclass(eq=False)
+class Cell:
+    node:object
+    table:int
+    row:int
+    physical:int
+    col:int
+    span:int
+    continuation:bool
+    origin:object=None
+
+    def coordinate(self):
+        return {"table":self.table,"row":self.row,"cell":self.physical,
+                "column":self.col,"span":self.span,
+                "ref":f"Таблица {self.table} · строка {self.row} · ячейка {self.physical} · столбцы {self.col}–{self.col+self.span-1}"}
+
+
+def cells(table,number):
+    rows=[]
+    for i,row in enumerate(table.findall(W+"tr"),1):
+        before=row.find(W+"trPr/"+W+"gridBefore")
+        col=1+(int(before.get(W+"val","0")) if before is not None else 0)
+        current=[]
+        for j,tc in enumerate(row.findall(W+"tc"),1):
+            g=tc.find(W+"tcPr/"+W+"gridSpan")
+            span=int(g.get(W+"val","1")) if g is not None else 1
+            vm=tc.find(W+"tcPr/"+W+"vMerge")
+            hm=tc.find(W+"tcPr/"+W+"hMerge")
+            vertical=vm is not None and vm.get(W+"val","continue")!="restart"
+            horizontal=hm is not None and hm.get(W+"val","continue")!="restart"
+            c=Cell(tc,number,i,j,col,span,vertical or horizontal)
+            if vertical and rows:
+                prev=next((p for p in rows[-1] if p.col==col and p.span==span),None)
+                c.origin=(prev.origin or prev) if prev else None
+            elif horizontal and current:
+                c.origin=current[-1].origin or current[-1]
+            else:
+                c.origin=c
+            current.append(c);col+=span
+        rows.append(current)
+    return rows
+
+
+def _same_span(rows,cell,index):
+    if not 0<=index<len(rows):
+        return None
+    candidates=[c for c in rows[index] if c.col==cell.col and c.span==cell.span]
+    if len(candidates)!=1:
+        return None
+    target=candidates[0].origin
+    return target if target is not None and not target.continuation else None
+
+
+class Planner:
+    def __init__(self):
+        self.map=[]
+        self.names={}
+
+    def _key(self,label,roles):
+        canonical=label.keys[0] if len(label.keys)==1 else ""
+        display=canonical or "Уточнить: "+label.text.strip(" :().")
+        if len(roles)==1 and (canonical in PERSON_FIELDS or not canonical):
+            display+=" — "+roles[0]
+        elif len(roles)>1 and canonical in PERSON_FIELDS:
+            display+=" — роль уточнить"
+        q=qualifier(label.text)
+        if q and canonical:
+            display+=" — "+q
+        display=display[:80].strip()
+        n=self.names.get(display,0)+1
+        self.names[display]=n
+        return display if n==1 else display+" · "+str(n)
+
+    def assign(self,label,source,target,placement,roles):
+        if len(self.map)>=FIELD_LIMIT:
+            return ""
+        roles=label.roles or roles
+        canonical=label.keys[0] if len(label.keys)==1 else None
+        key=self._key(label,roles)
+        choices=[]
+        for candidate in label.keys[:5]:
+            for party in roles[:3] or [""]:
+                raw=key+"|"+candidate+"|"+party
+                choices.append(dict(id=sha256(raw.encode()).hexdigest()[:16],key=candidate,participant=party or None,
+                                    sourceRole=source_role(label.text,candidate)))
+        self.map.append(dict(field=key,canonical=canonical,label=label.text,
+                             labelCoordinate=source.coordinate(),valueCoordinate=target.coordinate(),
+                             placement=placement,participantRoles=roles,sourceRole=source_role(label.text,canonical),
+                             confidence="manual" if not canonical or len(roles)>1 or placement=="label_cell" else label.method,
+                             choices=choices))
+        return "{{"+key+"}}"
+
+    def table(self,table,number,title_parts):
+        grid=cells(table,number)
+        known={}
+        rendered={}
+        for row in grid:
+            for c in row:
+                if c.node in title_parts:
+                    rendered[c.node]=title_parts[c.node]
+                    continue
+                known[c]=[] if c.continuation else labels(cell_text(c.node))
+                rendered[c.node]=""
+        contexts={}
+        latest=[]
+        last=-100
+        for i,row in enumerate(grid):
+            roles=list(dict.fromkeys(r for c in row for l in known.get(c,[]) for r in l.roles))
+            if roles:
+                latest=roles;last=i
+            if i-last<=5:
+                contexts[i]=latest
+        occupied=set()
+        for i,row in enumerate(grid):
+            for c in row:
+                ls=known.get(c,[])
+                if not ls or ls[0].mode not in {"explicit","inline","caption_inline"}:
+                    continue
+                ss=[self.assign(l,c,c,l.mode,contexts.get(i,[])) for l in ls]
+                ss=[s for s in ss if s]
+                if ss:
+                    text=" ".join(ss)
+                    if ls[0].mode=="inline":
+                        text=ls[0].text+": "+text
+                    if ls[0].mode=="caption_inline":
+                        text+=" ("+ls[0].text+")"
+                    rendered[c.node]=text;occupied.add(c)
+        for i,row in enumerate(grid):
+            for c in row:
+                ls=known.get(c,[])
+                if not ls or ls[0].mode!="caption":
+                    continue
+                label=ls[0]
+                target=_same_span(grid,c,i-1)
+                rendered[c.node]="("+label.text+")"
+                if target and target not in occupied and not known.get(target) and target.node not in title_parts:
+                    slot=self.assign(label,c,target,"caption_above",contexts.get(i,[]))
+                    if slot:
+                        rendered[target.node]=slot;occupied.add(target)
+                else:
+                    slot=self.assign(label,c,c,"label_cell",contexts.get(i,[]))
+                    if slot:
+                        rendered[c.node]=slot+" ("+label.text+")";occupied.add(c)
+        for i,row in enumerate(grid):
+            for j,c in enumerate(row):
+                ls=known.get(c,[])
+                if not ls or ls[0].mode not in {"direct","above"} or c in occupied:
+                    continue
+                label=ls[0]
+                rendered[c.node]=label.text+(":" if label.mode=="above" else "")
+                below=_same_span(grid,c,i+1)
+                # A role-only spanning heading can be local context rather
+                # than a second value field when the next row has fields.
+                if label.roles and not label.keys and i+1<len(grid) and any(known.get(x) for x in grid[i+1]):
+                    continue
+                right=row[j+1] if j+1<len(row) else None
+                target=None;placement="label_cell"
+                if right and not right.continuation and right not in occupied and not known.get(right) and right.node not in title_parts:
+                    extra=row[j+2] if j+2<len(row) else None
+                    if cell_text(right.node).strip() or not extra or known.get(extra) or extra.node in title_parts:
+                        target=right;placement="right"
+                if target is None and label.mode=="above" and below and below not in occupied and not known.get(below) and below.node not in title_parts and not right:
+                    target=below;placement="below"
+                target=target or c
+                slot=self.assign(label,c,target,placement,contexts.get(i,[]))
+                if slot:
+                    rendered[target.node]=(rendered[c.node]+" "+slot) if target is c else slot
+                    occupied.add(target)
+        return rendered
