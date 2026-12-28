@@ -114,7 +114,7 @@ export type Detail = Doc & {
   facts: Fact[]
   items: (Item & { ref: string })[]
 }
-export type Source = { doc: string; name: string; ref: string; version: number; revision?: string; provisional?: boolean; warning?: string }
+export type Source = { doc: string; name: string; ref: string; version: number; revision?: string; provisional?: boolean; warning?: string; visualInspection?: boolean; sourceStatus?: 'review' | 'confirmed' }
 export type Result = Source & { text: string }
 type Value = Source & {
   id: string

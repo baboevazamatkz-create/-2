@@ -50,6 +50,7 @@ from . import (
     semantic_lookup,
     shared_library,
     table_sample,
+    technical_pages,
     voice,
     upload_progress,
     workflow,
@@ -902,6 +903,54 @@ def set_local_setting(pid, data, owner, request, key):
     return snapshot_for(owner, p)
 
 
+def visual_technical_command(pid, data, owner, request, intent):
+    """Read one automatically targeted PDF page without a DB writer lock.
+
+    Existing questions/drafts retain the normal workflow; only an explicit
+    technical search with deterministic source/page evidence reaches OCR.
+    """
+    if (intent != "search" or not data.automatic or data.task or data.proposal or data.formChoice
+            or not technical_pages.may_request(data.query)):
+        return None
+    query=data.query.strip()
+    with database() as con:
+        con.execute("BEGIN")
+        p=project(con,owner,pid)
+        require(data.version is None or p["version"]==data.version,"Проект изменился. Обновите страницу.",409)
+        view=shared_library.project_view(con,owner,p)
+        selection=technical_pages.select(workflow.search_graph(view,query))
+        if selection is None:return None
+        basis_version=p["version"]
+        chosen=selection.targets[0] if selection.state=="selected" else None
+        raw=shared_library.source_bytes(con,p,find(p["docs"],chosen.doc)) if chosen else None
+    if chosen:
+        try:
+            with workers: inspection=pdf_tables.inspect(raw,chosen.page)
+        except HTTPException as exc:
+            if exc.status_code not in (422,503):raise
+            inspection={"page":chosen.page,"source_sha256":chosen.digest,"status":"unverified","tables":[],"warnings":[str(exc.detail)]}
+        require(inspection.get("page")==chosen.page and inspection.get("source_sha256")==chosen.digest
+                and inspection.get("status")=="unverified","Некорректный результат визуального чтения",409)
+        answer,sources=technical_pages.render(selection,query,inspection)
+    else:answer,sources=technical_pages.describe_failure(selection)
+    result=workflow.Result(kind="clarify",intent="search",answer=answer,sources=sources,method=technical_pages.METHOD)
+    with edit(owner,pid) as (con,p):
+        require(p["version"]==basis_version,"Проект изменился. Повторите поручение.",409)
+        if auth.MODE=="account":
+            token=request.headers.get("authorization","")
+            require(token.startswith("Bearer ") and auth.session_identity(token[7:])==owner,"Войдите в аккаунт",401)
+        live=shared_library.project_view(con,owner,p)
+        require(technical_pages.select(workflow.search_graph(live,query))==selection,
+                "Источники или привязки изменились. Повторите поручение.",409)
+        if chosen:
+            # Verify the exact live original again, not just document metadata.
+            shared_library.source_bytes(con,p,find(p["docs"],chosen.doc))
+        # OCR is not a confirmed fact or a contextual answer receipt, even
+        # when the source itself is already reviewed. No draft is changed.
+        p["lastCommand"]={"kind":"clarify","draft":None,"awaitingPartial":False,"version":p["version"]+1}
+    return dict(**snapshot_for(owner,p),result=result.model_dump())
+
+
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     query = data.query.strip()
@@ -923,6 +972,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                                 "awaitingPartial": False, "version": p["version"]+1}
         return dict(**snapshot_for(owner, p), result=result.model_dump())
     intent, method = workflow.interpret(data.query, data.proposal)
+    visual=visual_technical_command(pid,data,owner,request,intent)
+    if visual is not None:return visual
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
