@@ -19,7 +19,7 @@ MAX_CITATION = 240
 WORD = re.compile(r"[^\W_]+(?:[-/][^\W_]+)*", re.UNICODE)
 # Only neutral connective words may be supplied by the model independently
 # of a user's content. Actions are open-ended, not a registry of document types.
-FUNCTION = set("просим и или в на для к до с со у от по об о при также пожалуйста".split())
+FUNCTION = set("просим а и или в на для к до с со у от по об о при также пожалуйста".split())
 # Prohibit factual side clauses, implied causal assertions, external commands,
 # and wording that purports to sign/approve/confirm a real document.
 ASSERTIVE = re.compile(
@@ -108,7 +108,10 @@ def valid_request(tail, entry):
     # A single request sentence, not generated assertions about circumstances.
     # Numeric dots, URLs, quotes and parenthesized claims are deliberately manual.
     body = sentence[len("Просим "):-1]
-    if not re.fullmatch(r"[а-яА-ЯёЁa-zA-Z0-9 /-]+", body) or ASSERTIVE.search(body):
+    # A comma is permitted only as a neutral coordination connector.
+    if "," in re.sub(r",\s+(?:а также|и)\s+", " ", body):
+        return False
+    if not re.fullmatch(r"[а-яА-ЯёЁa-zA-Z0-9 ,/-]+", body) or ASSERTIVE.search(body):
         return False
     words = WORD.findall(body)
     if len(words) < 2 or len(words) > 30 or "  " in body:
@@ -139,7 +142,8 @@ def valid_statement(tail, value):
 
 
 def source_candidates(con, graph):
-    if graph.blocked or graph.conflicts or not BASIS.search(graph.query):
+    if (graph.blocked or graph.conflicts or not graph.p.get("localExcerpt")
+            or not BASIS.search(graph.query)):
         return []
     return [
         item for item in excerpt_intent.candidates(con, graph)

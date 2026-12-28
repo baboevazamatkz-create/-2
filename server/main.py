@@ -919,7 +919,14 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 letter_enabled = False
             else:
                 letter_graph = workflow.Evidence(initial_view, query)
-                letter_items = letter_drafting.source_candidates(con, letter_graph)
+                plausible = bool(
+                    any(correspondence.eligible(letter_graph, d) for d in letter_graph.docs)
+                    or correspondence._native_candidates(letter_graph)
+                    or correspondence.sample_options(letter_graph)
+                )
+                letter_enabled = plausible and not letter_graph.blocked and not letter_graph.conflicts
+                if letter_enabled:
+                    letter_items = letter_drafting.source_candidates(con, letter_graph)
         basis_version = p["version"]
         before_context = (
             initial_view["sharedContext"] if use_model or excerpt_enabled or letter_enabled else []
@@ -1080,6 +1087,17 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 letter_plan=letter_plan,
                 letter_attempted=letter_enabled,
             )
+        if result.intent == "correspondence" and result.kind == "draft" and not result.answer and not letter_enabled:
+            active_letter = next((d for d in view["drafts"] if d["id"] == result.draft), None)
+            if active_letter and not active_letter.get("correspondenceText"):
+                if not local_intent.available():
+                    result.answer = "Локальная модель недоступна. На Windows запустите START-BIS-AI.cmd для установки проверенной бесплатной модели; текст можно ввести вручную."
+                elif not p.get("localPlanner"):
+                    result.answer = "Для автоматического составления письма включите локальную модель в разделе «Три базы», затем повторите поручение."
+        if (letter_enabled and result.intent == "correspondence"
+                and letter_drafting.BASIS.search(query) and not p.get("localExcerpt")):
+            result.answer += (" Для выдержек из подтверждённых документов отдельно разрешите "
+                              "локальной модели читать выдержки в разделе «Три базы».")
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
             require(

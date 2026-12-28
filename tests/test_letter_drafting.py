@@ -129,6 +129,10 @@ class LetterDrafting(unittest.TestCase):
                "Хранение оборудования PRIVATE-CANARY-874.".encode(),
                "knowledge", "rules", "standard")
         self.toggle()
+        with patch.object(local_intent, "verify_installation", return_value=True):
+            self.c.post(self.p + "/local-excerpts", json={
+                "enabled": True, "version": snapshot(self.c,self.p)["project"]["version"],
+            }).raise_for_status()
         with patch.object(local_intent, "available", return_value=True), patch.object(
             local_intent, "complete", side_effect=self.fake
         ):
@@ -142,6 +146,14 @@ class LetterDrafting(unittest.TestCase):
             manifest = json.loads(archive.read("manifest.json"))
             self.assertFalse(manifest["sources"][confirmed["id"]]["originalIncluded"])
             self.assertEqual(manifest["sources"][confirmed["id"]]["quotedExcerpts"][0]["text"], QUOTE)
+        edited = self.c.post(self.p + "/orders", params={"key":d["id"], "version":snapshot(self.c,self.p)["project"]["version"]}, json={
+            "type":"correspondence", "query":d["query"], "template":d["template"],
+            "templateRevision":d["templateRevision"], "block":d["block"], "organization":d["organization"],
+            "partial":True, "correspondenceText":d["correspondenceText"]+"\nПросим также сообщить порядок доступа.",
+        }).raise_for_status().json()["project"]["drafts"][0]
+        self.assertTrue(edited["autoDraft"]["edited"])
+        self.assertEqual(edited["autoDraft"]["sources"],d["autoDraft"]["sources"])
+        self.assertTrue(edited["artifact"],edited["warnings"])
         reviewed = self.c.get(self.p + "/docs/" + confirmed["id"]).raise_for_status().json()
         self.c.post(self.p + "/docs/" + confirmed["id"] + "/review", json={
             "version": reviewed["revision"], "status": "rejected", "facts": [],
@@ -159,6 +171,18 @@ class LetterDrafting(unittest.TestCase):
         self.assertFalse(d["artifact"])
         self.assertFalse(d.get("autoDraft"))
 
+    def test_disable_during_inference_cancels_stale_proposal(self):
+        self.toggle()
+        def disable(*args):
+            self.toggle(False)
+            return self.fake(*args)
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=disable
+        ):
+            response = self.command()
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(snapshot(self.c,self.p)["project"]["drafts"])
+
     @unittest.skipUnless(local_intent.available(), "Pinned local Qwen not installed")
     @synthetic_model_diagnostics
     def test_actual_local_model_novel_multiclause_request(self):
@@ -167,4 +191,16 @@ class LetterDrafting(unittest.TestCase):
         self.assertTrue(d.get("autoDraft"), d)
         self.assertIn("помещени", d["correspondenceText"])
         self.assertIn("доступ", d["correspondenceText"])
+        self.assertTrue(d["artifact"], d["warnings"])
+
+    @unittest.skipUnless(local_intent.available(), "Pinned local Qwen not installed")
+    @synthetic_model_diagnostics
+    def test_actual_local_model_supplier_request(self):
+        self.toggle(live=True)
+        d = self.draft(self.command(
+            "Подготовь письмо поставщику с просьбой предоставить паспорт вентилятора и уточнить размер упаковки"
+        ))
+        self.assertTrue(d.get("autoDraft"), d)
+        self.assertIn("паспорт", d["correspondenceText"])
+        self.assertIn("упаков", d["correspondenceText"])
         self.assertTrue(d["artifact"], d["warnings"])

@@ -1,0 +1,41 @@
+name: Isolated next drafting acceptance
+
+on:
+  push:
+    branches: [mura/next-drafting]
+
+permissions:
+  contents: read
+
+jobs:
+  local-drafting:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      BIS_AUTH_MODE: local
+      BIS_ACCEPTANCE: '0'
+      BIS_LAB: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install locked test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libseccomp2
+          python -m pip install -r requirements-acceptance.lock
+      - name: Run synthetic regression without local model
+        run: python -m unittest discover -v -s tests -p 'test_letter_drafting.py'
+      - name: Download and verify pinned free CPU model
+        run: |
+          sh scripts/local_model.sh
+          echo "BIS_LOCAL_LLM_DIR=$PWD/.data/local-intent" >> "$GITHUB_ENV"
+      - name: Actual local Qwen HTTP holdout on synthetic input
+        run: |
+          python -c 'from server import local_intent as l; assert l.available() and l.verify_installation()'
+          python -m unittest discover -v -s tests -p 'test_letter_drafting.py' -k actual

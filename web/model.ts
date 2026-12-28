@@ -331,7 +331,7 @@ export type Context = {
   close: () => void
   tell: (text: string) => void
   busy: boolean
-  save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void) => Promise<State | undefined>
+  save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void, background?: boolean) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<boolean>
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
   connected: (v: boolean) => void

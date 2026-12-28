@@ -231,10 +231,12 @@ function App({ initial }: { initial: State }) {
     if (innerWidth < 1060) setToggle(false)
   }
   const close = () => setLayers((old) => old.slice(0, -1))
-  const save: Context['save'] = async (path, data, method = 'POST', onError) => {
-    setBusy((n) => n + 1)
+  const save: Context['save'] = async (path, data, method = 'POST', onError, background = false) => {
+    const issuedSession = sessionKey()
+    if (!background) setBusy((n) => n + 1)
     try {
       const next: State = await request(path.startsWith('@') ? path.slice(1) : base + path, method, data)
+      if (!live.current || sessionKey() !== issuedSession) return
       setState((prev) =>
         prev.project.id === next.project.id && prev.project.version > next.project.version
           ? prev
@@ -244,11 +246,12 @@ function App({ initial }: { initial: State }) {
       )
       return next
     } catch (err) {
+      if (!live.current || sessionKey() !== issuedSession) return
       const message = err instanceof Error ? err.message : 'Не удалось выполнить запрос'
       tell(message)
       onError?.(message)
     } finally {
-      setBusy((n) => n - 1)
+      if (!background) setBusy((n) => n - 1)
     }
   }
   const markUpload = (id: number, changes: Partial<UploadJob>) => {
@@ -350,7 +353,7 @@ function App({ initial }: { initial: State }) {
     try {
     let failure = 'Не удалось выполнить поручение. Повторите попытку.'
     const previous = chats[project]?.at(-1)?.result?.context
-    const next = await save('/command', { query, task, proposal, formChoice, context: previous || undefined, automatic: true, version: p.version }, 'POST', (message) => {failure=message})
+    const next = await save('/command', { query, task, proposal, formChoice, context: previous || undefined, automatic: true, version: p.version }, 'POST', (message) => {failure=message}, true)
     const result = next?.result
     if (!next || !result) {
       append({pending:false,error:failure})

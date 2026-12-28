@@ -192,7 +192,7 @@ def assemble_zip(con, p, draft):
                 "Не удалось подтвердить целостность оригинала. Архив не выдан.",
                 409,
             )
-            if source.get("derivedLayout"):
+            if source.get("originalIncluded") is False:
                 continue
             if key==draft["activeTemplate"] and doc["name"].lower().endswith(".docx"):
                 _, sensitive=draft_privacy.redact(raw)
