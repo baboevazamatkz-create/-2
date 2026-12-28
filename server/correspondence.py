@@ -283,8 +283,17 @@ def recognize_sample(graph, load_original):
     named = _named_sample(graph, docs)
     if not named and (_native_candidates(graph) or any(eligible(graph,d) for d in graph.docs)):
         return None
-    if derived_layouts(graph):
-        return None
+    existing=derived_layouts(graph)
+    if existing:
+        # A transient missing OCR runtime (including a launcher without its
+        # OCR PATH) must not permanently cache the missing recipient. Retry
+        # only a new explicitly addressed letter after such a failure.
+        from . import letter_drafting, party_names
+        asked,_=party_names.recipient_prefix(letter_drafting.tail_from(graph.query))
+        meta=existing[0].get("letterDerived",{}) if len(existing)==1 else {}
+        if not (asked and not meta.get("brandIdentity") and not meta.get("brandImageProof")
+                and meta.get("brandImageStatus") in {"ocr-worker-failed","ocr-not-performed","ocr-warnings"}):
+            return None
     if not 1 <= len(docs) <= 12 and not named:
         return None
     chosen = [named] if named else docs
@@ -315,15 +324,16 @@ def recognize_sample(graph, load_original):
     if not derived:
         return None
     brand_image=None
+    brand_image_status="not-applicable"
     if not company_name and not derived["brandIdentity"] and derived["logoRetained"]:
         from . import letter_image_brand
-        brand_image=letter_image_brand.derive(doc,sample)
+        brand_image,brand_image_status=letter_image_brand.derive_gate(doc,sample)
     doc["letterDerived"] = dict(
         revision=doc["revision"], digest=doc["digest"], own=own_scope_identity(graph),
         blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
         fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
         brandRetained=derived["brandRetained"], companyName=company_name,
-        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, layoutVersion=letter_sample.LAYOUT_VERSION,
+        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, brandImageStatus=brand_image_status, layoutVersion=letter_sample.LAYOUT_VERSION,
         explicit=bool(named),
         layout=derived["layout"], slots=derived["slots"],
     )

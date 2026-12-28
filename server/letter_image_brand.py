@@ -20,27 +20,40 @@ _CACHE=OrderedDict()
 _LOCK=Lock()
 
 
-def banner(found):
-    if not found or not found["logo"] or found["doc"].paragraphs[0].text.strip():
-        return None
+def banner_gate(found):
+    """Non-sensitive diagnostic: source geometry only, never company text."""
+    if not found:
+        return None,"layout-unrecognized"
+    if not found["logo"]:
+        return None,"no-vetted-leading-graphic"
+    if found["doc"].paragraphs[0].text.strip():
+        return None,"first-paragraph-not-graphic-only"
     logo=found["logo"]
-    # Narrow/square symbols and signature-sized pictures cannot be a full
-    # textual banner. Source geometry and placement already pass _leading_logo.
-    if logo["width"]<2_800_000 or logo["width"]<2*logo["height"]:
-        return None
+    if logo["width"]<2_800_000:
+        return None,"display-width"
+    if logo["width"]<2*logo["height"]:
+        return None,"display-aspect"
     with Image.open(io.BytesIO(logo["blob"])) as image:
-        if image.width<600 or image.height<100 or image.width<2*image.height:
-            return None
-    return logo
+        if image.width<600 or image.height<100:
+            return None,"pixel-size"
+        if image.width<2*image.height:
+            return None,"pixel-aspect"
+    return logo,"ok"
 
 
-def read(logo):
+def banner(found):
+    return banner_gate(found)[0]
+
+
+def read_gate(logo):
     try:
         parsed=extraction.parse_worker("png",logo["blob"],timeout=35)
     except (ValueError,TypeError,OSError):
-        return None
-    if not parsed.get("ocr") or parsed.get("warnings"):
-        return None
+        return None,"ocr-worker-failed"
+    if not parsed.get("ocr"):
+        return None,"ocr-not-performed"
+    if parsed.get("warnings"):
+        return None,"ocr-warnings"
     rows=parsed.get("lines",[])[:32]
     content=[]; intervals=[]; pos=0
     for row in rows:
@@ -49,28 +62,37 @@ def read(logo):
             continue
         content.append(value);intervals.append((pos,pos+len(value),row,value));pos+=len(value)+1
     text=" ".join(content)
-    pair=party_names.image_brand_pair(text)
+    pair,reason=party_names.image_brand_pair_gate(text)
     if not pair:
-        return None
+        return None,reason
     selected=[(r,v) for a,b,r,v in intervals if a<pair["end"] and pair["start"]<b]
     if not selected:
-        return None
+        return None,"no-source-rows"
     return {"full":pair["full"],"short":pair["short"],"abbreviationRead":pair["abbreviationRead"],
             "imageDigest":logo["digest"],"originalImageDigest":logo["originalDigest"],
             "width":logo["width"],"height":logo["height"],
             "graphicRef":"Абзац 1 · ведущее изображение",
             "rowHashes":{r["ref"]:sha256(v.encode()).hexdigest() for r,v in selected},
             "lowConfidence":any(r["ref"] in parsed.get("uncertain",[]) for r,_ in selected),
-            "method":"leading-raster-full-short-v1"}
+            "method":"leading-raster-full-short-v1"},"ok"
+
+
+def read(logo):
+    return read_gate(logo)[0]
+
+
+def derive_gate(doc,found):
+    logo,reason=banner_gate(found)
+    if not logo:
+        return None,reason
+    proof,reason=read_gate(logo)
+    if proof:
+        return {**ref(doc,proof["graphicRef"]),"sourceDigest":doc["digest"],"proof":proof,"provisional":True},"ok"
+    return None,reason
 
 
 def derive(doc,found):
-    logo=banner(found)
-    if not logo:
-        return None
-    proof=read(logo)
-    if proof:
-        return {**ref(doc,proof["graphicRef"]),"sourceDigest":doc["digest"],"proof":proof,"provisional":True}
+    return derive_gate(doc,found)[0]
 
 
 def verify(con,p,candidate):

@@ -103,7 +103,7 @@ _OCR_PAIR=re.compile(r"(?<!\w)(?P<full>"+FULL_NAME+r")\s*[([]?\s*"
                      r"(?P<abbrev>"+_OCR_SHORT+r")\s*(?P<quoted>"+QUOTED+r")",re.I)
 
 
-def image_brand_pair(text):
+def image_brand_pair_gate(text):
     """Redundant full/short identity on one leading raster banner.
 
     Only ООО abbreviation may contain OCR zeros/Latin O. The company name
@@ -111,28 +111,33 @@ def image_brand_pair(text):
     """
     text=" ".join(text.split())
     if re.search(r"(?i)\b(?:кому|адресат|получатель|подпись|подписант|исходящий номер)\s*[:=]",text):
-        return None
+        return None,"recipient-signature-label"
     hits=list(_OCR_PAIR.finditer(text))
     if len(hits)!=1:
-        return None
+        return None,"ambiguous-full-short-sequence"
     m=hits[0]
     if len(list(re.finditer(FULL_NAME,text,re.I)))!=1:
-        return None
+        return None,"ambiguous-full-name"
     raw_abbrev=m["abbrev"]
     abbrev="ООО" if re.fullmatch(r"[ОO0]{3}",raw_abbrev,re.I) else raw_abbrev.upper()
     first,second=legal_name(m["full"]),legal_name(abbrev+" "+m["quoted"])
     if not first or not second or exact_identity(first[0])!=exact_identity(second[0]):
-        return None
+        return None,"full-short-name-mismatch"
     # Any unrelated explicit corporate name on the same graphic makes the
     # sender ambiguous. A duplicate identical short name is not new proof.
     for name in LEGAL.finditer(text):
         if exact_identity(name[0])!=exact_identity(first[0]):
-            return None
+            return None,"competing-legal-identity"
     for name in re.finditer(r"(?<!\w)[ОO0]{3}\s*(?P<quoted>"+QUOTED+r")",text,re.I):
         if exact_identity("ООО "+name["quoted"])!=exact_identity(first[0]):
-            return None
+            return None,"competing-abbreviation-identity"
     return {"full":first[0],"short":second[0],"abbreviationRead":raw_abbrev,
-            "start":m.start(),"end":m.end()}
+            "start":m.start(),"end":m.end()},"ok"
+
+
+def image_brand_pair(text):
+    return image_brand_pair_gate(text)[0]
+
 
 def equal_identity(value, expected):
     a,b=legal_name(value),legal_name(expected)
@@ -165,13 +170,40 @@ def recipient_prefix(tail):
     return role,rest
 
 
+# A parenthetical abbreviation immediately before an explicit role marker
+# binds the two source names only for that party in this particular contract.
+# It is not a global synonym and never permits fuzzy cross-company linking.
+_DECLARED_ALIAS=re.compile(r"(?P<full>"+FULL_NAME+r")\s*\(\s*(?P<short>"+SHORT_NAME+r")\s*\)",re.I)
+
+
 def declared_parties(text):
-    """Only literal name + explicit formal role, not a nearby mention."""
+    """Literal legal name(s) plus explicit formal role in the same declaration."""
     out=[]
     for m in DECLARATION.finditer(text):
-        name=legal_name(m["company"])
-        if not name or not exact_identity(m["company"]):
-            return []
-        out.append({"company":name[0],"identity":list(name[1]),"role":FORMAL[folded(m["role"])],
-                    "start":m.start(),"end":m.end()})
+        source=m["company"]
+        pair=_DECLARED_ALIAS.fullmatch(source)
+        if pair:
+            full=legal_name(pair["full"])
+            short=legal_name(pair["short"])
+            a=exact_identity(pair["full"])
+            b=exact_identity(pair["short"])
+            if not full or not short or not a or not b or a[0]!=b[0]:
+                return []
+            # Distinct full and abbreviated names are explicitly associated
+            # by this parenthetical declaration, rather than guessed aliases.
+            company=short[0]
+            aliases=[full[0],short[0]]
+            display=company if a==b else full[0]+" ("+short[0]+")"
+            entry={"fullCompany":full[0],"companyAliases":aliases,"displayCompany":display,
+                   "aliasIdentities":[list(a),list(b)]}
+            identity=b
+        else:
+            name=legal_name(source)
+            identity=exact_identity(source)
+            if not name or not identity:
+                return []
+            company=name[0]
+            entry={"companyAliases":[company],"displayCompany":company,"aliasIdentities":[list(identity)]}
+        out.append({"company":company,"identity":list(identity),"role":FORMAL[folded(m["role"])],
+                    "start":m.start(),"end":m.end(),**entry})
     return out

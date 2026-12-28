@@ -153,17 +153,36 @@ class ImageBrand(unittest.TestCase):
         self.put_root(c,p,"Договор.txt",(
             "Договор: Н-4\nСубподрядчик: ООО «Северная Линия»\nПодрядчик: ООО «Контур Проверки»"
         ).encode(),"project")
-        read=letter_image_brand.read
+        read=letter_image_brand.read_gate
         calls=[]
         def changed(logo):
-            proof=read(logo)
+            proof,reason=read(logo)
             calls.append(proof)
             if proof and len(calls)>1:
-                return {**proof,"rowHashes":{}}
-            return proof
-        with patch.object(letter_image_brand,"read",side_effect=changed):
+                return {**proof,"rowHashes":{}},reason
+            return proof,reason
+        with patch.object(letter_image_brand,"read_gate",side_effect=changed):
             d=self.ask(c,p,"Составь письмо заказчику о согласовании")
             self.assertIn("provisional",d["letterAddressee"],d["warnings"])
             self.assertGreaterEqual(len(calls),2)
             self.assertEqual(c.get(p+"/orders/"+d["id"]+"/word").status_code,409)
             self.assertEqual(c.get(p+"/orders/"+d["id"]+"/package").status_code,409)
+
+
+    def test_transient_ocr_failure_does_not_permanently_cache_missing_addressee(self):
+        if not helpers.extraction_ready():
+            self.skipTest("Optional actual OCR resources unavailable")
+        from server import letter_image_brand
+        c=session();p=self.fresh_root(c)
+        raw,_,_=raster_letter("Тестовый Маяк")
+        self.put_root(c,p,"Старое письмо организации.docx",raw,"organization")
+        self.put_root(c,p,"Договор.txt",(
+            "Договор: П-24\nСубподрядчик: ООО «Тестовый Маяк»\nПодрядчик: ООО «Учебная Сфера»"
+        ).encode(),"project")
+        with patch.object(letter_image_brand,"read_gate",return_value=(None,"ocr-worker-failed")):
+            d=self.ask(c,p,"Составь письмо на заказчика о допуске")
+            self.assertIsNone(d["fields"]["Адресат"])
+            self.assertEqual(d["letterAddressee"]["diagnostic"]["brandImage"],"ocr-worker-failed")
+        fresh=self.ask(c,p,"Составь письмо на заказчика о другом допуске")
+        self.assertEqual(fresh["letterAddressee"]["provisional"]["value"],"ООО «Учебная Сфера»")
+        self.assert_slot(c,p,fresh,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Учебная Сфера» (Подрядчик по договору)")
