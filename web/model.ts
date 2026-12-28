@@ -172,6 +172,7 @@ export type Draft = Order & {
   pending?: (Named & { keys: string[] })[]
   provisionalSuggestions?: Record<string, Source & { value: string }>
   mappedProvisionalSuggestions?: Record<string, Source & { value: string; inCell?: boolean }>
+  letterAddressee?: { formalRole?: string; relative?: boolean; warning?: string; provisional?: Source & { value: string; formalRole: string; relative?: boolean } }
   id: string
   body: string
   created: string

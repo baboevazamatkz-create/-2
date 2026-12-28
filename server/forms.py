@@ -329,7 +329,7 @@ def signature(root):
     )
 
 
-def render(template, fields, slots, *, compact_missing=()):
+def render(template, fields, slots, *, compact_missing=(), blank_missing=()):
     out = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(template)) as src,
@@ -348,7 +348,7 @@ def render(template, fields, slots, *, compact_missing=()):
                         continue
                     key = slot["key"]
                     f = fields.get(key)
-                    value = f["value"] if f else ("[уточнить]" if key in compact_missing else "⟦" + key + "⟧")
+                    value = f["value"] if f else ("" if key in blank_missing else "[уточнить]" if key in compact_missing else "⟦" + key + "⟧")
                     replace(
                         ps[slot["paragraph"] - 1], slot["start"], slot["raw"], value
                     )

@@ -76,6 +76,19 @@ def ordinary_stationery(d):
     )
 
 
+def design_cover(d):
+    """Prominent design title is not a contract merely naming its agreement.
+
+    Restrict to short explicit full-line titles near the front; incidental
+    citations to project documentation inside a real contract do not qualify.
+    """
+    rows=d.get("lines",[])[:20]
+    if d["name"].lower().endswith(".pdf"):
+        rows=[r for r in rows if re.fullmatch(r"Стр\. 1(?: · [1-9]\d*)?",r.get("ref",""))]
+    return any(re.fullmatch(r"(?:рабочая|проектная)\s+документация(?:\s*[:.])?",
+                            r["text"].strip(),re.I) for r in rows)
+
+
 def classify(d):
     name = d["name"].lower()
     text = "\n".join(l["text"] for l in d["lines"][:100]).lower()
@@ -135,6 +148,8 @@ def classify(d):
         if slots and name.endswith(".docx"):
             return "custom_form"
         return "archive"
+    if name.endswith(".pdf") and design_cover(d):
+        return "design"
     if re.match(r"^договор\b", name) and not re.search("субподряд|соглашени", name):
         return "contract"
     for pattern, kind in [

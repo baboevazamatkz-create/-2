@@ -1,0 +1,301 @@
+"""Evidence-bound organization addressee for a draft letter, never a sender action."""
+import re
+from collections import OrderedDict
+from hashlib import sha256
+from threading import Lock
+
+from . import draft_suggestions, extraction, party_names, provisional
+from .evidence import current_document, mentioned, norm, ref
+from .documents import design_cover
+from .projects import require
+
+ROLES=set(party_names.ROLES.values())
+CONTRACTS={"contract","subcontract"}
+PAGE1=re.compile(r"^Стр\. 1(?: · [1-9]\d*)?$")
+CONTRACT_TITLE=re.compile(r"^договор\b(?:\s+|$)",re.I)
+REVIEW_LABEL="[НЕ ПРОВЕРЕНО]"
+_PROOFS=OrderedDict()
+_PROOF_LOCK=Lock()
+
+
+def page1(doc):
+    return [row for row in doc.get("lines",[]) if PAGE1.fullmatch(row.get("ref",""))][:65]
+
+
+def top_rows(doc):
+    return page1(doc) if doc["name"].lower().endswith(".pdf") else doc.get("lines",[])[:65]
+
+
+def likely_contract(doc):
+    return not design_cover(doc) and (
+        any(CONTRACT_TITLE.match(row["text"].strip()) for row in top_rows(doc)[:12])
+        or re.search(r"(?i)\bдоговор\b",doc["name"])
+        or any(f["key"]=="Договор" for f in doc.get("facts",[]))
+    )
+
+
+def scoped(graph,doc):
+    if doc.get("shared") or doc["scope"]!="project" or doc["kind"] not in CONTRACTS:
+        return False
+    if doc["status"] not in {"review","confirmed"} or not current_document(graph.p["id"],doc):
+        return False
+    if graph.site:
+        return graph.site in doc["blocks"]
+    # An explicitly attached root project source is allowed only when it
+    # truly is the single local project, not an unlabeled multi-site archive.
+    return len(graph.blocks)==1 and doc.get("scopeExplicit",True) and set(doc["blocks"])=={graph.p["blocks"][0]["id"]}
+
+
+def own_identity(graph,template):
+    own=graph.blocks.get(graph.p.get("own"),{})
+    if own.get("type")=="organization":
+        return own["name"],own["kind"]
+    if len(graph.blocks)==1 and template and template.get("derivedLayout"):
+        brand=template.get("letterDerived",{}).get("brandIdentity")
+        if brand and party_names.brand_pair(brand["full"]+" "+brand["short"]):
+            return brand["short"],""
+    return "",""
+
+
+def company_value(value,role,graph):
+    legal=party_names.legal_name(value)
+    if legal:
+        return legal[0]
+    # A reviewed structured source can use a known organization card's
+    # exact display name, without a legal-form abbreviation.
+    cards=[b for b in graph.blocks.values() if b["type"]=="organization" and b["kind"]==role]
+    if len(cards)==1 and norm(cards[0]["name"])==norm(value):
+        return value
+    # Known own card may have persisted under another project role; its
+    # exact name is only eligible as the sender context, never a recipient.
+    return ""
+
+
+def target(parties,own_name,own_role,asked):
+    own=[p for p in parties if party_names.equal_identity(p["company"],own_name)]
+    if len(own)!=1 or own_role and own[0]["role"]!=own_role:
+        return None
+    other=[p for p in parties if not party_names.equal_identity(p["company"],own_name)]
+    direct=[p for p in other if p["role"]==asked]
+    if len(direct)==1:
+        return direct[0],False
+    # The colloquial upstream "заказчик" in a subcontract is not silently
+    # renamed in the source. Only one reciprocal formal contractor qualifies.
+    if (not direct and len(parties)==2 and len(other)==1 and asked=="Заказчик"
+            and own[0]["role"]=="Субподрядчик" and other[0]["role"]=="Подрядчик"):
+        return other[0],True
+    return None
+
+
+def _unique_parties(pairs,graph):
+    found={}
+    for key,value,fact in pairs:
+        if key not in ROLES:
+            continue
+        company=company_value(value,key,graph)
+        if not company:
+            # Do not ignore an unrecognized competing legal party.
+            return []
+        if key in found and not party_names.equal_identity(found[key]["company"],company):
+            return []
+        found[key]={"role":key,"company":company,"fact":fact}
+    return list(found.values())
+
+
+def exact_requisites(doc,record,role):
+    # Never take a generic INN/address/phone or another participant's
+    # requisites. Only one original label that explicitly names this role.
+    gen={"Заказчик":"заказчика","Подрядчик":"подрядчика","Генподрядчик":"генподрядчика",
+         "Субподрядчик":"субподрядчика","Технический заказчик":"технического заказчика",
+         "Застройщик":"застройщика","Проектировщик":"проектировщика","Поставщик":"поставщика"}.get(role)
+    if not gen:
+        return []
+    refs={l["ref"]:l["text"] for l in doc.get("lines",[])}
+    found=[]
+    for f in record.get("Реквизиты"):
+        if not f.get("original") or f.get("confidence")!="text":
+            continue
+        raw=refs.get(f["ref"],"")
+        m=re.fullmatch(r"(?:реквизиты|банковские реквизиты)\s+"+gen+r"\s*:\s*(.+)",raw,re.I)
+        if (m and m[1]==f["value"] and 1<=len(f["value"])<=180
+                and not re.search(r"@|\b(?:телефон|e-mail|директор|в лице|подписант)\b",f["value"],re.I)):
+            found.append(f)
+    return found if len(found)==1 else []
+
+
+def confirmed_party(graph,doc,own_name,own_role,asked):
+    if doc["status"]!="confirmed" or doc.get("ocr"):
+        return None
+    # A current substantive contract record must include a number and
+    # the own organization, not merely a contract mentioned on a drawing.
+    rows=[r for r in graph.rows(*CONTRACTS) if r.doc["id"]==doc["id"] and r.valid() and r.one("Договор")]
+    if len(rows)!=1:
+        return None
+    row=rows[0]
+    pairs=[(k,f["value"],f) for k in ROLES for f in row.get(k)]
+    if not pairs or any(not f.get("original") or f.get("confidence")!="text" for _,_,f in pairs):
+        return None
+    parties=_unique_parties(pairs,graph)
+    hit=target(parties,own_name,own_role,asked)
+    if not hit:
+        return None
+    p,relative=hit
+    details=exact_requisites(doc,row,p["role"])
+    name=p["company"]
+    value=name+(" · "+details[0]["value"] if details else "")
+    f={**p["fact"],"key":"Адресат","value":value,"formalRole":p["role"],"relative":relative,
+       "sourceDigest":doc["digest"]}
+    own=[x["fact"] for x in parties if party_names.equal_identity(x["company"],own_name)]
+    return {"confirmed":f,"evidence":own+details,"number":row.one("Договор"),
+            "contract":doc["id"],"company":name,"formalRole":p["role"],"relative":relative}
+
+
+def native_pending(graph,doc,own_name,own_role,asked):
+    if doc["status"]!="review" or not draft_suggestions.native(doc) or any(doc.get(k) for k in ("warnings","ocr","uncertain")):
+        return None
+    pairs=list(draft_suggestions.original_pairs(doc))
+    nums={f["value"] for f in pairs if f["key"]=="Договор"}
+    if len(nums)!=1:
+        return None
+    parties=_unique_parties([(f["key"],f["value"],f) for f in pairs],graph)
+    hit=target(parties,own_name,own_role,asked)
+    if not hit:
+        return None
+    p,relative=hit
+    proof=[dict(**ref(doc,f["ref"]),key=f["key"],value=f["value"],sourceDigest=doc["digest"])
+           for f in pairs if f["key"] in ROLES|{"Договор"}]
+    candidate={**ref(doc,p["fact"]["ref"]),"key":"Адресат","value":p["company"],"formalRole":p["role"],
+               "relative":relative,"sourceDigest":doc["digest"],"provisional":True,
+               "proofKind":"native-pairs","proof":proof}
+    return {"provisional":candidate,"number":next(iter(nums)),"contract":doc["id"],
+            "formalRole":p["role"],"relative":relative}
+
+
+def pdf_preamble(doc):
+    """Identify two formal parties on the first physical page, with row hashes."""
+    rows=page1(doc)
+    coverage=doc.get("pdf_coverage") or {}
+    if (not rows or not doc.get("ocr") or coverage.get("completed",0)<1 or 1 in coverage.get("incomplete",[])
+            or design_cover(doc) or not any(CONTRACT_TITLE.match(r["text"].strip()) for r in rows[:12])):
+        return None
+    # Mixed graphic/native extraction is not an independent raster proof
+    # of a contract party. A true scanned first page has simple OCR rows.
+    if any(w.startswith("Стр. 1 ·") and "смешанная страница" in w for w in doc.get("warnings",[])):
+        return None
+    pos=0; intervals=[]; parts=[]
+    for row in rows:
+        value=row["text"]
+        intervals.append((pos,pos+len(value),row))
+        parts.append(value);pos+=len(value)+1
+    text=" ".join(parts)
+    parties=party_names.declared_parties(text)
+    if len(parties)!=2 or len({tuple(p["identity"]) for p in parties})!=2 or len({p["role"] for p in parties})!=2:
+        return None
+    for party in parties:
+        selected=[r for a,b,r in intervals if a<party["end"] and party["start"]<b]
+        if not selected:
+            return None
+        # Low-confidence OCR is never confirmed. We retain the exact
+        # source references; the second extraction must reproduce the
+        # legal name and role, and the actual draft is marked unchecked.
+        party["refs"]=[r["ref"] for r in selected]
+        party["rowHashes"]={r["ref"]:sha256(r["text"].encode()).hexdigest() for r in selected}
+        party["lowConfidence"]=any(r["ref"] in doc.get("uncertain",[]) for r in selected)
+        party.pop("start");party.pop("end")
+    heading=next(r for r in rows[:12] if CONTRACT_TITLE.match(r["text"].strip()))
+    number=re.search(r"№\s*([\w./-]+)",heading["text"])
+    return {"parties":parties,"headingRef":heading["ref"],"headingHash":sha256(heading["text"].encode()).hexdigest(),
+            "number":number[1] if number else ""}
+
+
+def pdf_candidate(doc,own_name,own_role,asked):
+    if not doc["name"].lower().endswith(".pdf"):
+        return None
+    proof=pdf_preamble(doc)
+    if not proof:
+        return None
+    hit=target(proof["parties"],own_name,own_role,asked)
+    if not hit:
+        return None
+    p,relative=hit
+    candidate={**ref(doc,p["refs"][0]),"key":"Адресат","value":p["company"],"formalRole":p["role"],
+               "relative":relative,"sourceDigest":doc["digest"],"provisional":True,
+               "lowConfidence":p["lowConfidence"],"proofKind":"pdf-first-raster",
+               "relatedRefs":p["refs"],"proof":proof}
+    return {"provisional":candidate,"number":proof["number"],"contract":doc["id"],
+            "formalRole":p["role"],"relative":relative}
+
+
+def resolve(graph,template):
+    from .letter_drafting import tail_from
+    asked,position,_=party_names.recipient_detail(tail_from(graph.query))
+    if not asked:
+        return {}
+    if graph.blocked or graph.conflicts:
+        return {"warning":"Адресат не определён: область поручения или основания неоднозначны."}
+    own,role=own_identity(graph,template)
+    if not own:
+        return {"warning":"Адресат не определён: нет однозначной текстовой идентификации нашей организации в бланке или карточке."}
+    replaced={d.get("replaces") for d in graph.p["docs"]}
+    docs=[d for d in graph.docs+graph.pending if d["id"] not in replaced and scoped(graph,d) and likely_contract(d)]
+    if not docs:
+        return {"warning":"Адресат не определён: нет подходящего договора в базе этого проекта."}
+    # Multiple candidate agreements require an explicit agreement number.
+    if len(docs)>1:
+        named=[d for d in docs if any(f["key"]=="Договор" and mentioned(f["value"],graph.query) for f in d.get("facts",[]))]
+        if len(named)!=1:
+            return {"warning":"Адресат не определён: в проекте несколько договоров; укажите номер."}
+        docs=named
+    doc=docs[0]
+    result=(confirmed_party(graph,doc,own,role,asked) or native_pending(graph,doc,own,role,asked)
+            or pdf_candidate(doc,own,role,asked))
+    if not result:
+        return {"warning":"Адресат не определён: договор не связывает однозначно нашу организацию и запрошенную сторону."}
+    result["askedRole"]=asked
+    if position:
+        result["requestedPosition"]=position
+        from .letter_signatory import counterparty_person
+        person=counterparty_person(graph,result["company"],result["formalRole"],position) if result.get("confirmed") else {}
+        if person.get("person"):
+            source=person["person"]
+            result["confirmed"]["value"]+=" · "+position+" · "+source["value"]
+            result["personPosition"]=position
+            result["evidence"]+=person["evidence"]+[source]
+        else:
+            result["warning"]="Запрошена должность «"+position+"», но ФИО в текущем источнике этой организации не подтверждено."
+    return result
+
+
+def display(candidate):
+    # The legal company name is copied, and the formal role is explicitly
+    # labelled; no guessed personal addressee or signatory.
+    return REVIEW_LABEL+" "+candidate["value"]+" ("+candidate["formalRole"]+" по договору)"
+
+
+def verify(con,p,candidate):
+    from . import shared_library
+    doc=next((d for d in p["docs"] if d["id"]==candidate["doc"]),None)
+    require(doc and not doc.get("shared") and doc["revision"]==candidate["revision"]
+            and doc["digest"]==candidate["sourceDigest"] and doc["status"] in {"review","confirmed"},
+            "Основание адресата изменилось. Обновите черновик.",409)
+    raw=shared_library.source_bytes(con,p,doc)
+    if candidate["proofKind"]=="native-pairs":
+        draft_suggestions.verify_originals(con,p,{"provisionalSuggestions":{str(i):f for i,f in enumerate(candidate["proof"])}})
+        return
+    require(candidate["proofKind"]=="pdf-first-raster","Неизвестное основание адресата",409)
+    import json
+    key=(doc["digest"],sha256(json.dumps(candidate["proof"],sort_keys=True,ensure_ascii=False).encode()).hexdigest())
+    with _PROOF_LOCK:
+        if key in _PROOFS:
+            _PROOFS.move_to_end(key)
+            return
+    try:
+        parsed=extraction.parse_worker("pdf",raw,1,1,timeout=60)
+        proof=pdf_preamble({**parsed,"name":doc["name"]})
+    except (ValueError,TypeError,KeyError):
+        proof=None
+    require(proof==candidate["proof"],"Адресат из OCR первой страницы не перепроверен. Повторно прочитайте документ.",409)
+    with _PROOF_LOCK:
+        _PROOFS[key]=True
+        while len(_PROOFS)>12:
+            _PROOFS.popitem(last=False)
