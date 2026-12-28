@@ -21,6 +21,11 @@ WORD = re.compile(r"[^\W_]+(?:[-/][^\W_]+)*", re.UNICODE)
 # Only neutral connective words may be supplied by the model independently
 # of a user's content. Actions are open-ended, not a registry of document types.
 FUNCTION = set("просим а и или в на для к до с со у от по об о при также пожалуйста".split())
+RECIPIENTS = {
+    "заказчика": "заказчику", "подрядчика": "подрядчику", "генподрядчика": "генподрядчику",
+    "субподрядчика": "субподрядчику", "поставщика": "поставщику", "исполнителя": "исполнителю",
+    "проектировщика": "проектировщику", "руководителя": "руководителю",
+}
 # Prohibit factual side clauses, implied causal assertions, external commands,
 # and wording that purports to sign/approve/confirm a real document.
 ASSERTIVE = re.compile(
@@ -120,6 +125,36 @@ def anchored_word(word, anchors):
     if any(c.isdigit() for c in word) or not word.islower():
         return False
     return folded(word) in {folded(x) for x in anchors if x.islower() and x.isalpha()}
+
+
+def normalize_request(tail, entry):
+    """Only harmless paragraph punctuation/recipient framing and stronger
+    server re-anchoring. Never accept new model factual wording."""
+    if not isinstance(entry, dict) or set(entry) != {"anchor", "sentence"}:
+        return entry
+    anchor, sentence = entry["anchor"], entry["sentence"]
+    if not isinstance(anchor, str) or not isinstance(sentence, str):
+        return entry
+    sentence = sentence.strip()
+    # The address belongs to the actual form, not the body. Remove only
+    # an exact generic recipient role already in the user's wording.
+    if sentence.startswith("Просим "):
+        parts = sentence.split(maxsplit=2)
+        if len(parts) == 3 and (
+            parts[1].casefold() == "вас" or
+            RECIPIENTS.get(parts[1].casefold(), "") in WORD.findall(tail.casefold())
+        ):
+            sentence = "Просим " + parts[2]
+    if sentence and not sentence.endswith((".", "!", "?")):
+        sentence += "."
+    # Model sometimes repeats recipient context in each anchor, making it
+    # non-contiguous. When the *entire* body action already occurs verbatim
+    # once in the user request, the server can mint a tighter exact anchor.
+    if tail.count(anchor) != 1 and sentence.startswith("Просим ") and sentence.endswith("."):
+        exact = sentence[len("Просим "):-1]
+        if len(exact) >= 8 and tail.count(exact) == 1:
+            anchor = exact
+    return {"anchor": anchor, "sentence": sentence}
 
 
 def valid_request(tail, entry):
@@ -250,8 +285,14 @@ def validate(query, items, raw):
         return None
     if not requests and not statements:
         return None
+    requests = [normalize_request(tail, r) for r in requests]
     if not all(valid_request(tail, r) for r in requests):
         return None
+    # Some model outputs duplicate a valid request in the statements array.
+    # Drop that exact duplicate, not any factual claim or novel sentence.
+    request_texts = {r["sentence"].rstrip(".") for r in requests}
+    statements = [s for s in statements
+                  if not isinstance(s, str) or s.strip().rstrip(".") not in request_texts]
     if not all(valid_statement(tail, s) for s in statements):
         return None
     if len({r["sentence"] for r in requests}) != len(requests) or len(set(statements)) != len(statements):
@@ -279,6 +320,29 @@ def propose(query, items):
     return neutral or plan
 
 
+def omitted_terms(query, lines):
+    """Warn if meaningful parts of the user's request were not retained.
+
+    This conservative lexical check is an omission indicator, not a semantic
+    proof of completeness. Source citations do not count as request coverage.
+    """
+    tail = tail_from(query)
+    # Remove generic addressing/polite wrappers and explicit citation cues.
+    tail = re.sub(r"^(?:заказчику|подрядчику|генподрядчику|субподрядчику|"
+                  r"поставщику|проектировщику|исполнителю|руководителю)\s+", "", tail, flags=re.I)
+    tail = re.sub(r"^с просьбой\s+", "", tail, flags=re.I)
+    tail = BASIS.split(tail, maxsplit=1)[0]
+    expected = [t for t in WORD.findall(tail)
+                if normword(t) not in FUNCTION | {"просьбой", "вопросу"}
+                and (len(t) >= 3 or any(c.isdigit() for c in t))]
+    actual = set(WORD.findall(" ".join(lines)))
+    missing = []
+    for token in expected:
+        if token not in missing and not anchored_word(token, actual):
+            missing.append(token)
+    return missing[:12]
+
+
 def materialize(query, graph, selected_template, plan):
     """Server renders exact quotes and keeps a provenance manifest. No AI facts."""
     if not plan or graph.blocked or graph.conflicts or not selected_template:
@@ -286,6 +350,7 @@ def materialize(query, graph, selected_template, plan):
     sources = []
     lines = list(plan["requests"])
     lines += ["По сведениям из поручения (требуется проверить): «" + s + "»." for s in plan["statements"]]
+    missing = omitted_terms(query, plan["requests"] + plan["statements"])
     for item in plan["sources"]:
         doc = next((d for d in graph.docs if d["id"] == item["doc"] and
                     d["revision"] == item["revision"] and d["digest"] == item["digest"]), None)
@@ -305,6 +370,7 @@ def materialize(query, graph, selected_template, plan):
         "neutral": plan.get("method") == NEUTRAL_METHOD,
         "template": selected_template["id"], "templateRevision": selected_template["revision"],
         "templateDigest": selected_template["digest"], "sources": sources,
+        "omittedTerms": missing,
     }
 
 

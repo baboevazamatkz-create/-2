@@ -937,7 +937,11 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
     proposal = local_intent.propose(query) if use_model and not form_candidates else []
-    letter_plan = letter_drafting.propose(query, letter_items) if letter_enabled else None
+    letter_neutral = bool(not letter_enabled and intent == "correspondence" and data.automatic
+                          and not data.task and not data.proposal and not data.formChoice
+                          and letter_drafting.nominal_topic(query))
+    letter_plan = (letter_drafting.propose(query, letter_items) if letter_enabled else
+                   letter_drafting.neutral_plan(query) if letter_neutral else None)
     excerpt_candidates = []
     if excerpt_enabled and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
@@ -1085,7 +1089,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 correspondence_template=correspondence_template,
                 table_template=table_template,
                 letter_plan=letter_plan,
-                letter_attempted=letter_enabled,
+                letter_attempted=letter_enabled or letter_neutral,
             )
         if result.intent == "correspondence" and result.kind == "draft" and not result.answer and not letter_enabled:
             active_letter = next((d for d in view["drafts"] if d["id"] == result.draft), None)

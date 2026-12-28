@@ -105,7 +105,11 @@ def main():
         import resource
 
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        resource.setrlimit(resource.RLIMIT_CPU, (75, 80))
+        # Drafting uses more tokens than field classification. CPU limits
+        # count all worker threads cumulatively, not wall time. Keep a hard
+        # per-mode ceiling consistent with the bounded Windows job; parent
+        # still kills the entire process group at 90 wall seconds.
+        resource.setrlimit(resource.RLIMIT_CPU, (240, 250) if sys.argv[5] == "drafting" else (75, 80))
         resource.setrlimit(resource.RLIMIT_AS, (7 * 1024**3, 7 * 1024**3))
         resource.setrlimit(resource.RLIMIT_FSIZE, (131072, 131072))
         resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
@@ -147,9 +151,9 @@ def main():
         "-t",
         "4",
         "-c",
-        "3072" if sys.argv[5] == "drafting" else "2048",
+        "2048",
         "-n",
-        "384" if sys.argv[5] == "drafting" else "192",
+        "256" if sys.argv[5] == "drafting" else "192",
         "--temp",
         "0",
         "--seed",

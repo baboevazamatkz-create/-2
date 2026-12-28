@@ -529,6 +529,7 @@ export function DraftView({ id }: { id: string }) {
               : d.autoDraft.neutral ? 'Нейтральный черновик составлен по точной теме, без утверждения фактов.'
                 : 'Локальная модель автоматически составила черновик по вашему поручению.'} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
             </p>}
+            {!!d.autoDraft?.omittedTerms?.length && <p role="status" className="notice issue">Проверьте полноту поручения: в текст могли не войти {d.autoDraft.omittedTerms.join(', ')}.</p>}
             {!!d.autoDraft?.sources.length && <div className="stack"><small>Выдержки для сверки:</small>
               {d.autoDraft.sources.map(source => <button className="source" key={source.doc + source.location}
                 onClick={()=>open({type:'document',id:source.doc,ref:source.location})}>{source.name} · {source.location}</button>)}

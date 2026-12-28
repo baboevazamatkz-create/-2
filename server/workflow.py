@@ -682,6 +682,8 @@ def execute(
                     if meta.get("neutral") else
                     "Составлен черновик на выбранном бланке. Проверьте текст, пропуски и основания перед использованием."
                 )
+                if meta.get("omittedTerms"):
+                    result.answer += " Часть поручения могла не войти в текст: " + ", ".join(meta["omittedTerms"]) + "."
             elif not form_error:
                 result.answer = "Локальная модель не смогла безопасно составить текст по поручению. Уточните цель письма или заполните черновик вручную."
     elif intent in FOLLOW:

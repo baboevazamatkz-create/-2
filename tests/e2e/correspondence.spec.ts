@@ -40,7 +40,7 @@ d.save(sys.argv[-1])
   await expect(bases.locator('.base-file').filter({hasText:name})).toBeVisible()
   await bases.getByText('К помощнику').click()
   const prompt = page.getByLabel('Поручение', {exact:true}).last()
-  const question = 'Составь письмо заказчику о недостающих пропусках монтажной бригады'
+  const question = 'Составь письмо заказчику с просьбой оформить пропуска монтажной бригаде'
   const proposed = 'Просим рассмотреть обращение по теме: «о недостающих пропусках монтажной бригады».'
   // CI does not install Qwen. Keep the real command and real save, script only
   // the optional model capability and returned preview for this UI interaction.
@@ -58,11 +58,11 @@ d.save(sys.argv[-1])
   await prompt.press('Enter')
   await openChatDraft(page)
   const draft = page.getByRole('dialog',{name:'Письмо по форме организации'})
-  const body = draft.getByLabel('Текст письма (ввод пользователя, не подтверждённые факты)')
+  const body = draft.getByLabel('Текст письма (черновик, не подтверждённые факты)')
   const userText = 'Просим согласовать оформление пропусков для монтажной бригады.\nСписок передадим отдельно.'
   await expect(body).toBeVisible()
   await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
-  await draft.getByRole('button',{name:'Предложить формулировку локальной моделью'}).click()
+  await draft.getByRole('button',{name:'Предложить нейтральную формулировку'}).click()
   await expect(draft.getByText(proposed,{exact:true})).toBeVisible()
   await expect(body).toHaveValue('')
   await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
@@ -133,7 +133,7 @@ d.save(sys.argv[-1])
   await expect(draft.getByText(/Уточните тему и цель письма/)).toBeVisible()
   await expect(draft.getByRole('button',{name:'Скачать Word'})).toHaveCount(0)
   const message='Просим согласовать размещение кабельных лотков.'
-  await draft.getByLabel('Текст письма (ввод пользователя, не подтверждённые факты)').fill(message)
+  await draft.getByLabel('Текст письма (черновик, не подтверждённые факты)').fill(message)
   await draft.getByRole('button',{name:'Вставить и проверить текст письма'}).click()
   await expect(draft.locator('.paper')).toContainText(message)
   const save = draft.getByRole('button',{name:'Скачать Word'})

@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -188,6 +189,7 @@ class LetterDrafting(unittest.TestCase):
         self.assertFalse(snapshot(self.c,self.p)["project"]["drafts"])
 
     def actual_draft(self, query):
+        started=time.monotonic()
         original = local_intent.complete
         calls = []
         def capture(prompt, schema, mode):
@@ -196,6 +198,7 @@ class LetterDrafting(unittest.TestCase):
             return raw
         with patch.object(local_intent,"complete",side_effect=capture):
             result=self.draft(self.command(query))
+        print(f"Actual synthetic drafting HTTP elapsed: {time.monotonic()-started:.1f}s",flush=True)
         if not result.get("autoDraft"):
             print("Synthetic drafting model outputs:",repr(calls),flush=True)
         return result
@@ -208,11 +211,22 @@ class LetterDrafting(unittest.TestCase):
         self.assertTrue(d.get("autoDraft"), d)
         self.assertIn("помещени", d["correspondenceText"])
         self.assertIn("доступ", d["correspondenceText"])
+        self.assertFalse(d["autoDraft"]["omittedTerms"])
+        self.assertEqual(d["activeTemplate"],self.form["id"])
         self.assertTrue(d["artifact"], d["warnings"])
+        raw=self.c.get(self.p+"/orders/"+d["id"]+"/word").raise_for_status().content
+        self.assertIn("Просим выделить помещение", "\n".join(p.text for p in Document(io.BytesIO(raw)).paragraphs))
 
     @unittest.skipUnless(local_intent.available(), "Pinned local Qwen not installed")
     @synthetic_model_diagnostics
     def test_actual_local_model_supplier_request(self):
+        from test_letter_sample import letter, OLD_SIGNATURE, LOGO
+        self.p=project(self.c,"Проверка реквизитов образца")
+        originals=[]
+        for name,marker in (("Старый Иванов","КАНАРЕЙКА-А"),("Старый Сидоров","КАНАРЕЙКА-Б")):
+            old=upload(self.c,self.p,name+".docx",letter(name,marker,anchored=True),
+                       "organization","company","other",confirm=False)
+            originals.append(old["id"])
         self.toggle(live=True)
         d = self.actual_draft(
             "Подготовь письмо поставщику с просьбой предоставить паспорт вентилятора и уточнить размер упаковки"
@@ -220,7 +234,19 @@ class LetterDrafting(unittest.TestCase):
         self.assertTrue(d.get("autoDraft"), d)
         self.assertIn("паспорт", d["correspondenceText"])
         self.assertIn("упаков", d["correspondenceText"])
+        self.assertFalse(d["autoDraft"]["omittedTerms"])
+        self.assertIn(d["activeTemplate"], originals)
         self.assertTrue(d["artifact"], d["warnings"])
+        raw=self.c.get(self.p+"/orders/"+d["id"]+"/word").raise_for_status().content
+        with ZipFile(io.BytesIO(raw)) as archive:
+            xml=" ".join(archive.read(n).decode() for n in archive.namelist() if n.endswith(".xml"))
+            self.assertIn("паспорт",xml)
+            self.assertIn("упаков",xml)
+            for old in ("КАНАРЕЙКА-А","КАНАРЕЙКА-Б","Иванов","Сидоров","СТАРАЯ ПОДПИСЬ"):
+                self.assertNotIn(old,xml)
+            images=[archive.read(n) for n in archive.namelist() if n.startswith("word/media/")]
+            self.assertIn(LOGO,images)
+            self.assertNotIn(OLD_SIGNATURE,images)
 
     def test_nominal_generic_topics_neutral_even_malformed_or_incomplete_model(self):
         self.toggle()
@@ -276,3 +302,41 @@ class LetterDrafting(unittest.TestCase):
             value=self.command().raise_for_status().json()
         self.assertIsNone(value["result"]["draft"])
         self.assertFalse(value["project"]["drafts"])
+
+    def test_nominal_without_local_qwen_uses_explicit_neutral_draft(self):
+        with patch.object(local_intent,"available",return_value=False),patch.object(
+            local_intent,"complete",side_effect=AssertionError("model absent")
+        ):
+            d=self.draft(self.command("Составь письмо о прекращении работ"))
+        self.assertTrue(d["artifact"], d["warnings"])
+        self.assertEqual(d["autoDraft"]["method"],ld.NEUTRAL_METHOD)
+        self.assertIn("о прекращении работ",d["correspondenceText"])
+        self.assertNotIn("Просим прекратить",d["correspondenceText"])
+
+    def test_model_omits_part_of_request_warns_about_completeness(self):
+        self.toggle()
+        with patch.object(local_intent,"available",return_value=True),patch.object(
+            local_intent,"complete",return_value=json.dumps({"requests":REQUESTS[:1],"statements":[],"evidence":[]})
+        ):
+            d=self.draft(self.command())
+        self.assertIn("согласовать",d["autoDraft"]["omittedTerms"])
+        self.assertTrue(any("не войти" in w for w in d["warnings"]))
+
+    def test_real_model_style_harmless_formatting_and_duplicate_not_hallucinated_fact(self):
+        value=ld.validate(QUERY,[],json.dumps({
+            "requests":[{"anchor":"заказчику с просьбой выделить помещение для хранения оборудования и согласовать режим доступа",
+                         "sentence":"Просим выделить помещение для хранения оборудования и согласовать режим доступа"}],
+            "statements":["Просим выделить помещение для хранения оборудования и согласовать режим доступа"],"evidence":[],
+        }))
+        self.assertTrue(value)
+        self.assertEqual(value["statements"],[])
+        self.assertTrue(value["requests"][0].endswith("."))
+        supplier="Подготовь письмо поставщику с просьбой предоставить паспорт вентилятора и уточнить размер упаковки"
+        value=ld.validate(supplier,[],json.dumps({
+             "requests":[{"anchor":"поставщику с просьбой предоставить паспорт вентилятора","sentence":"Просим поставщика предоставить паспорт вентилятора"},
+                         {"anchor":"поставщику с просьбой уточнить размер упаковки","sentence":"Просим поставщика уточнить размер упаковки"}],
+             "statements":[],"evidence":[]}))
+        self.assertEqual(value["requests"],["Просим предоставить паспорт вентилятора.","Просим уточнить размер упаковки."])
+        self.assertIsNone(ld.validate(supplier,[],json.dumps({
+             "requests":[{"anchor":"поставщику с просьбой предоставить паспорт вентилятора","sentence":"Просим поставщика предоставить паспорт вентилятора"}],
+             "statements":["Оборудование уже доставлено"],"evidence":[]})))

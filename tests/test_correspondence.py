@@ -59,7 +59,7 @@ class Correspondence(unittest.TestCase):
     def create(self, path):
         result = (
             self.c.post(
-                path + "/command", json={"query": self.query, "automatic": True}
+                path + "/command", json={"query": self.query, "automatic": False}
             )
             .raise_for_status()
             .json()
