@@ -155,6 +155,7 @@ def assemble_zip(con, p, draft):
         basis=draft["basis"],
         sharedDependencies=draft.get("sharedDependencies", []),
         fields=draft["fields"],
+        formFieldMap=draft.get("formFieldMap", []),
         missing=draft["missing"],
         linkEvidence=draft.get("linkEvidence", []),
         profilePurpose=draft.get("profilePurpose"),
