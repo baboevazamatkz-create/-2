@@ -845,6 +845,9 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             "Проект изменился. Обновите страницу.",
             409,
         )
+        if (intent in {"letter", "delay"} and not data.task and not data.proposal
+                and correspondence.prefer_native_stationery(workflow.Evidence(p, query), intent)):
+            intent, method = "correspondence", "Подбор собственного бланка письма независимо от темы"
         enabled = (
             p.get("localPlanner", False)
             and data.automatic

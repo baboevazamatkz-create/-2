@@ -77,6 +77,28 @@ def eligible(graph, doc):
     )
 
 
+def prefer_native_stationery(graph, intent):
+    """A specialized letter intent must not bypass a user's local stationery."""
+    from .evidence import current_document
+    from .letter_sample import possible
+    dedicated = "pause_form" if intent == "letter" else "delay_form"
+    if any(d["kind"] == dedicated and own_scope_document(graph,d)
+           and current_document(graph.p["id"],d) for d in graph.docs):
+        return False
+    if any(own_scope_document(graph,d) and
+           (d["kind"] == "letter_form" or possible(d))
+           for d in graph.docs + graph.pending):
+        return True
+    # A blank real project has no educational scenario to fall back on.
+    # Explicit organization-base placement likewise takes precedence over
+    # a generic built-in form, even when the file requires clarification.
+    return (len(graph.blocks) == 1 or any(
+        d["scope"] == "organization" and not d.get("shared")
+        and d.get("scopeExplicit") and d["status"] in {"review","confirmed"}
+        for d in graph.p["docs"]
+    ))
+
+
 def assertion(value):
     return {
         "id": "request",
@@ -264,7 +286,7 @@ def recognize_sample(graph, load_original):
     # Identical stationery geometry/branding (including any top image hash) permit
     # use of a representative; never select based on its old content.
     doc, raw, sample = min(inspected,key=lambda x:x[0]["id"])
-    derived = letter_sample.derive(raw, preserve_logo=len(inspected)>1, company_name=company_name)
+    derived = letter_sample.derive(raw, preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))), company_name=company_name)
     if not derived:
         return None
     doc["letterDerived"] = dict(

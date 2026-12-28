@@ -44,6 +44,22 @@ class ImplicitOrganizationBase(unittest.TestCase):
         self.assertFalse(any("НЕ ПЕРЕНОСИТЬ" in x.text for x in doc.paragraphs))
         self.assertEqual(c.get(p+"/docs/"+key+"/file").content,raw)
 
+    def test_specialized_letter_actions_use_same_own_layout(self):
+        c=session();p=self.fresh(c)
+        raw=letter("Специалист","НЕ ПЕРЕНОСИТЬ",anchored=True)
+        key=self.put(c,p,"Исходящий документ.docx",raw,"organization")
+        for query in ("Подготовь письмо о приостановлении работ",
+                      "Составь уведомление о переносе сроков"):
+            r=self.ask(c,p,query)
+            self.assertEqual(r["result"]["kind"],"draft",r["result"])
+            self.assertEqual(r["result"]["intent"],"correspondence")
+            d=next(x for x in r["project"]["drafts"] if x["id"]==r["result"]["draft"])
+            self.assertEqual(d["activeTemplate"],key)
+            source=c.get(p+"/docs/"+key).raise_for_status().json()
+            self.assertTrue(source["letterDerived"]["logoRetained"])
+            self.assertFalse(r["project"].get("own"))
+            self.assertEqual(c.get(p+"/docs/"+key+"/file").content,raw)
+
     def test_no_fallback_to_participant_or_auto_scope(self):
         c=session();p=self.fresh(c,[{"id":"other","type":"organization","kind":"Генподрядчик","name":"Сторонний контрагент"}])
         raw=letter("Специалист","ЧУЖОЙ")
