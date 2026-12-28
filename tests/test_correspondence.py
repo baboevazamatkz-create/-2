@@ -207,3 +207,69 @@ class Correspondence(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PlainStationery(unittest.TestCase):
+    def test_real_empty_body_auto_mapping_and_optional_review_never_sample(self):
+        c = session()
+        p = project(c, "Учебное строительство")
+        doc = Document()
+        doc.sections[0].header.paragraphs[0].text = "ООО Учебное строительство"
+        doc.add_paragraph("Исходящая корреспонденция")
+        doc.add_paragraph()
+        doc.add_paragraph("Исполнитель:")
+        raw = io.BytesIO()
+        doc.save(raw)
+        source = upload(c, p, "Фирменный бланк письма.docx", raw.getvalue(),
+                        "organization", "company", "letter_form", confirm=False)
+        self.assertEqual(source["kind"], "letter_form")
+        q = "Сделать письмо в адрес заказчика"
+        candidates = [s for s in source["slots"] if s.get("plainBody")]
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["key"], "")
+        self.assertFalse(any(l["ref"] == candidates[0]["ref"] and l["text"] for l in source["lines"]))
+        self.assertFalse(any(f["ref"] == candidates[0]["ref"] for f in source["facts"]))
+        attempt = c.post(p + "/command", json={"query": q, "automatic": True}).raise_for_status().json()
+        self.assertEqual(attempt["result"]["kind"], "draft")
+        self.assertEqual(attempt["project"]["drafts"][0]["activeTemplate"], source["id"])
+        source = c.get(p + "/docs/" + source["id"]).raise_for_status().json()
+        self.assertEqual(source["status"], "review")
+        # Explicit human review remains available, but no longer mandatory for drafts.
+        c.post(p + "/docs/" + source["id"] + "/review", json={
+            "kind":"letter_form", "scope":"organization", "status":"confirmed",
+            "version":source["revision"], "mapping":{candidates[0]["id"]:"Текст письма"},
+            "facts":[{"key":f["key"],"ref":f["ref"],"value":f["value"],"state":"confirmed"} for f in source["facts"]]}).raise_for_status()
+        # A separate confirmed library form from the training fixture must not win.
+        upload(c,p,"Учебный образец письма.docx",stationery(),"knowledge","rules","letter_form")
+        result = c.post(p + "/command", json={"query":q,"automatic":True}).raise_for_status().json()
+        self.assertEqual(result["result"]["intent"], "correspondence", result["result"])
+        d = result["project"]["drafts"][-1]
+        self.assertEqual(d["activeTemplate"], source["id"])
+        message = "Просим согласовать место разгрузки материалов."
+        c.post(p+"/orders", params={"key":d["id"],"version":snapshot(c,p)["project"]["version"]},json={
+            "type":"correspondence","query":q,"template":source["id"],"templateRevision":d["templates"][0]["revision"],
+            "partial":True,"correspondenceText":message}).raise_for_status()
+        output = c.get(p+"/orders/"+d["id"]+"/word").raise_for_status().content
+        rendered=Document(io.BytesIO(output))
+        self.assertIn("ООО Учебное строительство",rendered.sections[0].header.paragraphs[0].text)
+        self.assertIn(message,"\n".join(p.text for p in rendered.paragraphs))
+        self.assertIn("Исполнитель:", "\n".join(p.text for p in rendered.paragraphs))
+
+    def test_specialized_letter_does_not_implicitly_use_knowledge_sample(self):
+        c = session()
+        p = project(c, "Стенд")
+        sample = Document()
+        sample.add_paragraph("Бланк переноса сроков")
+        sample.add_paragraph("{{Текст письма}}")
+        buf = io.BytesIO()
+        sample.save(buf)
+        upload(c,p,"Учебный перенос.docx",buf.getvalue(),"knowledge","rules","delay_form")
+        q = "Подготовь письмо заказчику о переносе сроков"
+        no_form = c.post(p+"/command",json={"query":q,"automatic":True}).raise_for_status().json()
+        draft = no_form["project"]["drafts"][-1]
+        self.assertEqual(draft["stage"],"blocked")
+        self.assertFalse(draft["activeTemplate"])
+        real = upload(c,p,"Фирменный бланк.docx",stationery(),"organization","company","letter_form")
+        answer = c.post(p+"/command",json={"query":q,"automatic":True}).raise_for_status().json()
+        draft = answer["project"]["drafts"][-1]
+        self.assertEqual(draft["type"],"delay")
+        self.assertEqual(draft["activeTemplate"],real["id"])

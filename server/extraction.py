@@ -1,11 +1,13 @@
 """Local-only text extraction. The web process launches this module in a bounded worker."""
 
 import io
+import ctypes
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import zipfile
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -15,7 +17,9 @@ from .projects import require
 
 DATA = Path(__file__).resolve().parents[1] / ".data" / "tessdata"
 EXTENSIONS = {"pdf", "doc", "docx", "xlsx", "png", "jpg", "jpeg", "txt", "csv"}
-MAX_BYTES = 12 * 1024 * 1024
+MAX_FILE_MIB = 50
+MAX_BYTES = MAX_FILE_MIB * 1024 * 1024
+MAX_FILE_MESSAGE = f"Один файл — не больше {MAX_FILE_MIB} МБ"
 KEYS = {
     "Субподрядчик": ["организация субподрядчика", "исполнитель субподряда"],
     "Сумма": [
@@ -131,6 +135,98 @@ def cell(value):
     return "" if value is None else str(value).strip()
 
 
+PDF_MAX_PAGES = 300
+PDF_BATCH_PAGES = 8
+PDF_NATIVE_BATCH_PAGES = 40
+PDF_GLOBAL_SECONDS = 1200
+# Aggregate bounds are distinct from the smaller isolated-worker budgets.
+PDF_TOTAL_TEXT_CHARS = 1_200_000
+PDF_TOTAL_TEXT_LINES = 20_000
+MAX_TEXT_CHARS = 150000
+MAX_TEXT_LINES = 3501
+
+
+class TextBudgetExceeded(ValueError):
+    pass
+
+
+def pdf_native_needs_raster(text_page):
+    """Invisible/transparent/white-only PDF text is not direct visual evidence.
+
+    A text layer can be legitimate OCR or arbitrary invisible content. For any
+    suspicious paint mode use only rendered pixels for the entire page. This
+    does not prove visibility of arbitrary overlays or clipping paths.
+    """
+    import pypdfium2 as pdf
+    raw = pdf.raw
+    seen = set()
+    for i in range(text_page.count_chars()):
+        obj = raw.FPDFText_GetTextObject(text_page.raw, i)
+        if not obj:
+            continue
+        key = ctypes.cast(obj, ctypes.c_void_p).value
+        if key in seen:
+            continue
+        seen.add(key)
+        mode = raw.FPDFTextObj_GetTextRenderMode(obj)
+        if mode in (3, 7):
+            return True
+        methods = []
+        if mode in (0, 2, 4, 6):
+            methods.append(raw.FPDFPageObj_GetFillColor)
+        if mode in (1, 2, 5, 6):
+            methods.append(raw.FPDFPageObj_GetStrokeColor)
+        paints = []
+        for method in methods:
+            rgba = [ctypes.c_uint() for _ in range(4)]
+            if method(obj, *(ctypes.byref(x) for x in rgba)):
+                r,g,b,a = [x.value for x in rgba]
+                paints.append(a == 0 or (r,g,b) == (255,255,255))
+            else:
+                paints.append(False)
+        if paints and all(paints):
+            return True
+    return False
+
+
+def xlsx_visibility(z, path):
+    """Read only sheet display/formula metadata, not another worksheet copy."""
+    from lxml.etree import iterparse
+    from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
+
+    hidden_rows, hidden_cols, formulas = set(), set(), set()
+    default_hidden = False
+    explicit_visible_rows = set()
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with z.open(path.lstrip("/")) as source:
+        parser = iterparse(source, events=("end",), resolve_entities=False, load_dtd=False, no_network=True)
+        for _, node in parser:
+            if node.tag == ns + "sheetFormatPr":
+                default_hidden = node.get("zeroHeight") in ("1", "true")
+            elif node.tag == ns + "row":
+                r = int(node.get("r", 0))
+                if 1 <= r <= 5001:
+                    if node.get("hidden") in ("1", "true") or node.get("ht") in ("0", "0.0"):
+                        hidden_rows.add(r)
+                    elif node.get("hidden") in ("0", "false"):
+                        explicit_visible_rows.add(r)
+                node.clear()
+            elif node.tag == ns + "col":
+                if node.get("hidden") in ("1", "true") or node.get("width") in ("0", "0.0"):
+                    hidden_cols.update(range(max(1, int(node.get("min",1))), min(120, int(node.get("max",120)))+1))
+                node.clear()
+            elif node.tag == ns + "c":
+                if node.find(ns + "f") is not None and node.get("r"):
+                    col, row = coordinate_from_string(node.get("r"))
+                    col = column_index_from_string(col)
+                    if row <= 5001 and col <= 120:
+                        formulas.add((row,col))
+                node.clear()
+        if parser.root.getroottree().docinfo.doctype:
+            raise ValueError("Недопустимая разметка Excel")
+    return hidden_rows, hidden_cols, formulas, default_hidden, explicit_visible_rows
+
+
 class Reader:
     def __init__(self):
         self.lines = []
@@ -142,6 +238,11 @@ class Reader:
         self.ocr = False
         self.uncertain = []
         self.warnings = set()
+        self.ocr_calls = 0
+        self.ocr_budget_hit = False
+        self.pdf_coverage = None
+        # Bound the total OCR budget as well as each external call.
+        self.ocr_deadline = time.monotonic() + 32
 
     def line(self, ref, raw, extract_pairs=True):
         for n, l in enumerate(raw.splitlines(), 1):
@@ -149,8 +250,8 @@ class Reader:
             if not text:
                 continue
             self.chars += len(text)
-            if self.chars > 150000 or len(self.lines) > 3500:
-                raise ValueError("Слишком много текста. Разделите файл на части.")
+            if self.chars > MAX_TEXT_CHARS or len(self.lines) >= MAX_TEXT_LINES:
+                raise TextBudgetExceeded("Слишком много текста. Разделите файл на части.")
             loc = f"{ref} · {n}" if "\n" in raw else ref
             self.lines.append(dict(ref=loc, text=text))
             if (
@@ -196,10 +297,11 @@ class Reader:
                 )
             )
 
-    def table(self, rows, prefix):
+    def table(self, rows, prefix, strict_pairs=False):
         currency = {}
         header = {}
         columns = {}
+        pair_group = ""
         for n, row in enumerate(rows, 1):
             if n > 5000:
                 raise ValueError("Разделите таблицу на части до 5000 строк.")
@@ -215,6 +317,33 @@ class Reader:
                 for i, k in enumerate(labels)
             }
             keys.update({i: "сумма" for i, m in money.items() if m})
+            # A row consisting of explicit label/value pairs is not a
+            # column header. Preserve each cell's exact row citation, and keep
+            # vertically continued fields bound only to an explicit work anchor.
+            populated = [(i, v) for i, v in enumerate(values) if v]
+            explicit = []
+            if len(populated) >= 2 and len(populated) % 2 == 0:
+                for (i, label), (j, value) in zip(populated[::2], populated[1::2]):
+                    key = labels[i]
+                    if (strict_pairs and j != i+1) or key not in ALIASES or value.lower().strip(" .:") in ALIASES:
+                        explicit = []
+                        break
+                    explicit.append((key, value))
+            # Once a header is established, two-column data may coincidentally
+            # look like key/value cells, so only reset for multiple explicit pairs.
+            if explicit and (not columns or len(explicit) >= 2):
+                columns, header, currency = {}, {}, {}
+                anchors = [v for k, v in explicit if ALIASES[k] == "Работы"]
+                if anchors:
+                    pair_group = ref if len(anchors) == 1 else ""
+                self.line(ref, " | ".join(values), extract_pairs=False)
+                if len(anchors) > 1:
+                    self.warnings.add(ref + " · несколько видов работ в одной строке: проверьте связи вручную")
+                    continue
+                for key, value in explicit:
+                    self.fact(key, value, ref, pair_group)
+                continue
+            pair_group = ""
             if any(money.values()):
                 currency = {i: m[1] for i, m in money.items() if m}
             self.line(
@@ -222,7 +351,9 @@ class Reader:
                 " | ".join(values).strip(" |"),
                 extract_pairs=not (columns or header or len(keys) >= 2),
             )
-            if len(keys) >= 2 and any(
+            if len(keys) >= 2 and (
+                (any(ALIASES.get(k) == "Работы" for k in keys.values()) and not any(ALIASES.get(k) in {"Объём", "Сумма"} for k in keys.values()))
+                or any(
                 k
                 in (
                     "дата",
@@ -234,6 +365,7 @@ class Reader:
                     "полномочия",
                 )
                 for k in keys.values()
+                )
             ):
                 header = {}
                 columns = keys
@@ -282,8 +414,14 @@ class Reader:
         if len(self.items) > 1000:
             raise ValueError("Разделите ведомость на части до 1000 позиций.")
 
-    def image(self, image, ref):
+    def image(self, image, ref, first=1):
         self.ocr = True
+        remaining = self.ocr_deadline - time.monotonic()
+        if self.ocr_calls >= 12 or remaining < 2:
+            self.ocr_budget_hit = True
+            self.warnings.add(ref + " · не выполнено OCR: исчерпан лимит распознавания страницы")
+            return 0
+        self.ocr_calls += 1
         if image.width * image.height > 22_000_000:
             raise ValueError("Слишком большое изображение")
         image.thumbnail((2700, 2700))
@@ -303,15 +441,20 @@ class Reader:
             "tessedit_create_tsv=1",
         ]
         if not (DATA / "rus.traineddata").is_file():
-            raise ValueError("Не установлен русский язык OCR")
-        proc = subprocess.run(
-            cmd,
-            input=out.getvalue(),
-            capture_output=True,
-            timeout=18,
-            check=True,
-            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
-        )
+            self.warnings.add(ref + " · OCR не завершено: не установлен русский язык OCR")
+            return 0
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=out.getvalue(),
+                capture_output=True,
+                timeout=min(18, remaining),
+                check=True,
+                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+            )
+        except (subprocess.SubprocessError, OSError):
+            self.warnings.add(ref + " · OCR не завершено: проверьте оригинал")
+            return 0
         # TSV confidence describes recognition, not factual correctness.
         groups = {}
         for row in proc.stdout.decode().splitlines()[1:]:
@@ -321,13 +464,62 @@ class Reader:
             groups.setdefault(tuple(parts[1:5]), []).append(
                 (parts[11], float(parts[10]))
             )
-        for n, words in enumerate(groups.values(), 1):
+        for n, words in enumerate(groups.values(), first):
             loc = f"{ref} · {n}"
             self.line(loc, " ".join(word for word, _ in words))
             if min(conf for _, conf in words) < 75:
                 self.uncertain.append(loc)
+        return len(groups)
 
-    def read(self, ext, data):
+    def mixed_pdf_images(self, page, sheet, ref, text):
+        """Read raster areas without a native text layer, not duplicated PDF text."""
+        if not sheet.images:
+            return
+        w, h = page.get_size()
+        if abs(w - sheet.width) > 2 or abs(h - sheet.height) > 2:
+            self.warnings.add(ref + " · графика не прочитана: координаты страницы различаются")
+            return
+        # pdfplumber positions reflect page rotation. Render the same physical page.
+        ox, oy = sheet.bbox[:2]
+        regions = []
+        for item in sheet.images:
+            x0, y0, x1, y1 = item["x0"], item["top"], item["x1"], item["bottom"]
+            x0, y0 = max(ox, x0), max(oy, y0)
+            x1, y1 = min(ox+w, x1), min(oy+h, y1)
+            area = max(0, x1-x0) * max(0, y1-y0)
+            if area >= .08*w*h:
+                regions.append((area, (x0,y0,x1,y1)))
+        if not regions:
+            self.warnings.add(ref + " · проверьте графику рядом с текстом")
+            return
+        if len(regions) > 4:
+            self.warnings.add(ref + " · OCR ограничено четырьмя крупными областями")
+        rendered = None
+        seen = []
+        number = len(text.splitlines()) + 1
+        for area, bounds in sorted(regions, reverse=True)[:4]:
+            x0,y0,x1,y1 = bounds
+            if any(x0 >= a and y0 >= b and x1 <= c and y1 <= d for a,b,c,d in seen):
+                continue
+            seen.append(bounds)
+            # Existing visible or hidden text in this raster region could be a
+            # text layer for the scan. Never create competing OCR facts from it.
+            if any(x0 <= (c["x0"]+c["x1"])/2 <= x1 and y0 <= (c["top"]+c["bottom"])/2 <= y1
+                   for c in sheet.chars if c.get("text", "").strip()):
+                self.warnings.add(ref + " · графика пересекается с текстовым слоем: сверьте оригинал")
+                continue
+            if rendered is None:
+                rendered = page.render(scale=min(2.6, 2600/max(w,h))).to_pil().copy()
+            sx,sy = rendered.width/w, rendered.height/h
+            crop = rendered.crop(tuple(round(v) for v in ((x0-ox)*sx,(y0-oy)*sy,(x1-ox)*sx,(y1-oy)*sy)))
+            count = self.image(crop, ref, number)
+            number += count
+            if not count:
+                self.warnings.add(ref + " · текст графической области не распознан")
+            else:
+                self.warnings.add(ref + " · смешанная страница: текст и OCR графики, сверьте оригинал")
+
+    def read(self, ext, data, first_page=1, last_page=None):
         stream = io.BytesIO(data)
         if ext in ("docx", "xlsx"):
             with zipfile.ZipFile(stream) as z:
@@ -348,16 +540,172 @@ class Reader:
             doc = Document(stream)
             from PIL import Image
 
-            from .forms import inspect_word
+            from fastapi import HTTPException
+            from .forms import PART, inspect_word, visible_text_styles, xml
 
             self.layout, self.slots = inspect_word(data, ALIASES)
+            # A reviewed upload may still contain Word-hidden native text,
+            # including styles inherited from used ancestors. Do not index any
+            # text, facts, table context or OCR from that ambiguous document.
+            # Retain form coordinates only so the existing passive-render
+            # validation can explain why its original layout cannot be used.
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                try:
+                    visible_text_styles(
+                        z, [xml(z.read(path)) for path in z.namelist() if PART.fullmatch(path)]
+                    )
+                except HTTPException:
+                    self.warnings.add(
+                        "Word содержит скрытый текст или скрытый используемый стиль. "
+                        "Текст, таблицы и факты не включены в поиск; загрузите копию без скрытия текста."
+                    )
+                    return dict(
+                        lines=[], layout=self.layout if self.slots else [], slots=self.slots,
+                        facts=[], items=[], ocr=False, uncertain=[], warnings=sorted(self.warnings),
+                    )
             for line in self.layout:
                 if " · ячейка" not in line["ref"]:
                     self.line(line["ref"], line["text"])
+            image_locations = {}
+            from docx.table import _Cell
+            from docx.oxml.ns import qn
+
+            def table_rows(table, prefix, depth=0):
+                """Read physical cells, preserving columns and vertical merge anchors."""
+                metadata = {}
+                heading = None
+                header_cells = []
+                previous = None
+                vertical = {}
+                anchor_text = {}
+                nested = []
+                grid_width = len(table.columns)
+                if depth > 3 or grid_width > 120 or len(prefix) > 120:
+                    self.warnings.add("Слишком сложная вложенная таблица Word не прочитана; проверьте оригинал.")
+                    return
+
+                def physical_rows():
+                    nonlocal heading, previous, header_cells
+                    for r, row in enumerate(table.rows, 1):
+                        loc = f"{prefix} · строка {r}"
+                        col = row.grid_cols_before
+                        if not 0 <= col <= 120:
+                            raise ValueError("Слишком широкая таблица Word")
+                        values = [""] * col
+                        cells = []
+                        active = {}
+                        for tc in row._tr.tc_lst:
+                            c = _Cell(tc, table)
+                            width = tc.grid_span
+                            if width < 1 or col + width > 120:
+                                raise ValueError("Слишком широкая таблица Word")
+                            ref = f"{loc} · ячейка {col + 1}"
+                            raw = " ".join(c.text.split())
+                            merge = tc.vMerge
+                            anchor = vertical.get(col) if merge == "continue" else ref
+                            if width > 1 or merge:
+                                self.warnings.add(f"{prefix} · объединённые ячейки прочитаны один раз; проверьте связи строк")
+                            if merge == "continue":
+                                raw = ""
+                            elif merge == "restart" and raw:
+                                anchor_text[ref] = raw
+                            if merge:
+                                for x in range(col, col + width):
+                                    active[x] = anchor
+                            cells.append(dict(ref=ref, column=col + 1, span=width,
+                                              text=raw, anchor=anchor or ref))
+                            values += [raw] + [""] * (width - 1)
+                            for b in tc.iter(qn("a:blip")):
+                                if next(b.iterancestors(qn("w:tc")), None) is not tc:
+                                    continue
+                                embed = b.get(qn("r:embed"))
+                                if embed and embed in doc.part.related_parts:
+                                    path = str(doc.part.related_parts[embed].partname).lstrip("/")
+                                    image_locations.setdefault(path, set()).add(ref)
+                            for j, child in enumerate(c.tables, 1):
+                                nested.append((child, f"{ref} · таблица {j}"))
+                            col += width
+                        vertical.clear()
+                        vertical.update(active)
+                        values += [""] * max(0, grid_width - len(values))
+                        populated = [c for c in cells if c["text"]]
+                        context = []
+                        relation = None
+                        if heading:
+                            context.append(heading)
+                        for c in cells:
+                            a = c["anchor"]
+                            if a != c["ref"] and a in anchor_text and len(anchor_text[a]) <= 150:
+                                entry = dict(ref=a, text=anchor_text[a], relation="merged-above")
+                                if entry not in context:
+                                    context.append(entry)
+                        # A full-width lone cell is a structural heading candidate,
+                        # not a claim that the document calls it a heading.
+                        if len(populated) == 1 and populated[0]["span"] == grid_width:
+                            current = populated[0]
+                            if (len(current["text"]) <= 120 and current["text"].casefold().strip(" .:") not in ALIASES
+                                    and not re.search(r"[.!?:]$", current["text"])):
+                                heading_candidate = dict(ref=current["ref"], text=current["text"], relation="section")
+                            else:
+                                heading_candidate = None
+                        else:
+                            heading_candidate = None
+                        # Adjacent rows with one cell occupying the same column span
+                        # can be a label/value pair. For unknown labels only offer
+                        # searchable context: no field or fact is fabricated.
+                        if previous and len(populated) == 1:
+                            current = populated[0]
+                            label = previous["text"].strip(" .:")
+                            if (previous["column"] == current["column"] and previous["span"] == current["span"]
+                                    and len(label) <= 100 and len(current["text"]) <= 500
+                                    and (previous["text"].endswith(":") or label.casefold() in ALIASES)
+                                    and not current["text"].endswith(":")
+                                    and current["text"].casefold().strip(" .:") not in ALIASES):
+                                relation = (label, current["text"])
+                                context.append(dict(ref=previous["ref"], text=previous["text"], relation="label-above"))
+                        # Explicit repeated table headers or rows consisting of
+                        # multiple labelled columns provide alignment, not facts.
+                        props = row._tr.find(qn("w:trPr"))
+                        flag = props.find(qn("w:tblHeader")) if props is not None else None
+                        explicit_header = flag is not None and flag.get(qn("w:val"), "true").lower() not in ("false", "0", "off")
+                        labelled_columns = len(populated) >= 2 and all(
+                            len(c["text"]) <= 100 and (c["text"].endswith(":") or c["text"].casefold().strip(" .:") in ALIASES)
+                            for c in populated
+                        )
+                        if heading_candidate and not relation:
+                            context = [c for c in context if c["relation"] != "section"]
+                            heading = heading_candidate
+                            header_cells = []
+                        elif explicit_header or labelled_columns:
+                            header_cells = populated if len(populated) >= 2 else []
+                        else:
+                            for c in populated:
+                                column_header = next((h for h in header_cells if h["column"] == c["column"] and h["span"] == c["span"]), None)
+                                if column_header:
+                                    c["header"] = column_header["ref"]
+                                    context.append(dict(ref=column_header["ref"], text=column_header["text"], relation="column-header"))
+                        previous = populated[0] if len(populated) == 1 and not relation else None
+                        metadata[loc] = (cells, context, relation)
+                        yield values
+
+                before = len(self.lines)
+                self.table(physical_rows(), prefix)
+                for line in self.lines[before:]:
+                    if line["ref"] not in metadata:
+                        continue
+                    cells, context, relation = metadata[line["ref"]]
+                    line["cells"] = cells
+                    if context:
+                        line["context"] = context[:6]
+                    if relation and not any(f["ref"] == line["ref"] for f in self.facts):
+                        # A vertical pair at explicit coordinates remains pending.
+                        # Bind only to its own row, never the neighbouring act.
+                        self.fact(*relation, line["ref"], line["ref"])
+                for child, child_prefix in nested:
+                    table_rows(child, child_prefix, depth + 1)
+
             for i, table in enumerate(doc.tables, 1):
-                self.table(
-                    ([c.text for c in row.cells] for row in table.rows), f"Таблица {i}"
-                )
+                table_rows(table, f"Таблица {i}")
             # Keep table coordinates for maps, even when a label was in another cell.
             for l in self.layout:
                 if " · ячейка" in l["ref"] and any(
@@ -374,7 +722,13 @@ class Reader:
                         self.warnings.add("Проверены первые 8 встроенных изображений.")
                         break
                     ref = f"Рисунок Word {i + 1}"
+                    locations = sorted(image_locations.get(name, ()))
+                    if len(locations) == 1 and len(locations[0]) <= 100:
+                        ref += " · " + locations[0]
+                    elif locations:
+                        self.warnings.add(ref + " · изображение используется в нескольких ячейках; точная связь не установлена")
                     before = len(self.lines)
+                    start_facts = len(self.facts)
                     try:
                         image = Image.open(io.BytesIO(z.read(name)))
                         self.image(image, ref)
@@ -385,6 +739,12 @@ class Reader:
                         Image.DecompressionBombError,
                     ):
                         pass
+                    image_facts = self.facts[start_facts:]
+                    anchors = sum(f["key"] == "Работы" for f in image_facts)
+                    for f in image_facts:
+                        f["group"] = ref if anchors <= 1 else f["ref"]
+                    if image_facts:
+                        self.warnings.add(ref + " · OCR текста рисунка; связь с соседней строкой акта не установлена")
                     if len(self.lines) == before:
                         self.warnings.add(ref + " · текст не распознан")
         elif ext == "xlsx":
@@ -395,16 +755,51 @@ class Reader:
                     self.warnings.add("Встроенная графика Excel не прочитана.")
                     break
             wb = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
-            for sheet in wb:
-                if sheet.sheet_state != "visible":
-                    self.warnings.add(sheet.title + " · скрытый лист не прочитан")
-                else:
-                    self.table(
-                        sheet.iter_rows(
-                            values_only=True, max_col=min(120, sheet.max_column or 120)
-                        ),
-                        sheet.title,
-                    )
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for sheet in wb:
+                    if sheet.sheet_state != "visible":
+                        self.warnings.add(sheet.title + " · скрытый лист не прочитан")
+                        continue
+                    hidden_rows, hidden_cols, formulas, default_hidden, explicit = xlsx_visibility(z, sheet._worksheet_path)
+                    if hidden_rows or hidden_cols or default_hidden:
+                        self.warnings.add(sheet.title + " · скрытые строки и столбцы исключены из поиска")
+                    formula_rows = set()
+                    missing_formula = False
+                    hidden_format = False
+
+                    def visible_rows():
+                        nonlocal missing_formula, hidden_format
+                        for r, row in enumerate(sheet.iter_rows(
+                            values_only=False, max_col=min(120, sheet.max_column or 120)
+                        ), 1):
+                            if r in hidden_rows or (default_hidden and r not in explicit):
+                                yield []  # Keep the real physical row number.
+                                continue
+                            values = []
+                            for c, value in enumerate(row, 1):
+                                if c in hidden_cols:
+                                    values.append(None)
+                                    continue
+                                if str(getattr(value,"number_format","")).replace(" ","") == ";;;":
+                                    hidden_format = True
+                                    values.append(None)
+                                    continue
+                                if (r,c) in formulas:
+                                    formula_rows.add(r)
+                                    if value.value is None:
+                                        missing_formula = True
+                                values.append(value.value)
+                            yield values
+                    before = len(self.lines)
+                    self.table(visible_rows(), sheet.title, strict_pairs=True)
+                    if hidden_format:
+                        self.warnings.add(sheet.title + " · ячейки со скрывающим форматом исключены из поиска")
+                    if formula_rows:
+                        self.warnings.add(sheet.title + " · значения формул из сохранённого кэша, не пересчитаны; сверьте оригинал")
+                        formula_refs = {f"{sheet.title} · строка {r}" for r in formula_rows}
+                        self.uncertain.extend(l["ref"] for l in self.lines[before:] if l["ref"] in formula_refs)
+                    if missing_formula:
+                        self.warnings.add(sheet.title + " · часть формул не имеет сохранённого значения; эти ячейки пропущены")
                     if (sheet.max_column or 0) > 120:
                         self.warnings.add("Прочитаны первые 120 столбцов.")
             wb.close()
@@ -412,36 +807,79 @@ class Reader:
             import pdfplumber
             import pypdfium2 as pdf
 
-            with pdf.PdfDocument(data) as doc, pdfplumber.open(stream) as tabular:
-                if len(doc) > 100:
-                    raise ValueError("До 100 страниц в одном PDF")
-                for i in range(len(doc)):
-                    page = doc[i]
-                    text = page.get_textpage().get_text_bounded()
-                    ref = f"Стр. {i + 1}"
-                    before = len(self.lines)
-                    if text.strip():
-                        self.line(ref, text)
-                        if re.search(
-                            r"(?i)наименование|объ[её]м|количество|единиц|кол-во|дата работ",
-                            text,
-                        ):
-                            for n, table in enumerate(
-                                tabular.pages[i].extract_tables(), 1
+            with pdf.PdfDocument(data) as doc:
+                total = len(doc)
+                limit = min(total, PDF_MAX_PAGES, last_page or PDF_MAX_PAGES)
+                if not 1 <= first_page <= limit:
+                    raise ValueError("Нет запрошенной страницы PDF")
+                with pdfplumber.open(stream, pages=range(first_page, limit + 1)) as tabular:
+                    completed = first_page - 1
+                    incomplete = []
+                    deadline = time.monotonic() + 38
+                    for i in range(first_page - 1, limit):
+                        if time.monotonic() > deadline or (i > first_page - 1 and (self.ocr_calls >= 12 or time.monotonic() > self.ocr_deadline - 2)):
+                            break
+                        page = doc[i]
+                        sheet = tabular.pages[i - first_page + 1]
+                        ref = f"Стр. {i + 1}"
+                        before = len(self.lines)
+                        self.ocr_budget_hit = False
+                        warnings_before = self.warnings.copy()
+                        checkpoint = (self.chars, len(self.lines), len(self.facts), len(self.items), len(self.uncertain))
+                        try:
+                            text_page = page.get_textpage()
+                            try:
+                                text = text_page.get_text_bounded()
+                                if text.strip() and pdf_native_needs_raster(text_page):
+                                    self.warnings.add(ref + " · невидимый или маскированный текстовый слой не включён; OCR изображения страницы")
+                                    text = ""
+                            finally:
+                                text_page.close()
+                            if text.strip():
+                                self.line(ref, text)
+                                if re.search(
+                                    r"(?i)наименование|объ[её]м|количество|единиц|кол-во|дата работ|работы|материал|сертификат",
+                                    text,
+                                ):
+                                    for n, table in enumerate(sheet.extract_tables(), 1):
+                                        self.table(table, f"{ref} · таблица {n}")
+                            else:
+                                self.image(
+                                    page.render(scale=min(2.6, 2600 / max(page.get_size()))).to_pil(),
+                                    ref,
+                                )
+                            if len(self.lines) == before:
+                                self.warnings.add(ref + " · текст не распознан")
+                            if text.strip() and sheet.images:
+                                self.mixed_pdf_images(page, sheet, ref, text)
+                            if self.ocr_budget_hit and i > first_page - 1:
+                                # Retry this page in a fresh process, not a partial merge.
+                                raise TextBudgetExceeded("Лимит OCR текущей части")
+                            if len(self.lines) == before or any(
+                                any(mark in w for mark in ("не выполнено OCR", "OCR не завершено", "не распознан", "графика не прочитана", "OCR ограничено"))
+                                for w in self.warnings - warnings_before
                             ):
-                                self.table(table, f"{ref} · таблица {n}")
-                    else:
-                        self.image(
-                            page.render(
-                                scale=min(2.6, 2600 / max(page.get_size()))
-                            ).to_pil(),
-                            ref,
+                                incomplete.append(i + 1)
+                        except TextBudgetExceeded:
+                            # Never leave a partially indexed page looking complete.
+                            self.chars, a, b, c, d = checkpoint
+                            del self.lines[a:]
+                            del self.facts[b:]
+                            del self.items[c:]
+                            del self.uncertain[d:]
+                            self.warnings = warnings_before
+                            break
+                        finally:
+                            page.close()
+                            sheet.close()
+                        completed = i + 1
+                    self.pdf_coverage = dict(total=total, first=first_page, completed=completed, incomplete=incomplete)
+                    if last_page is None and completed < total:
+                        self.warnings.add(
+                            f"PDF прочитан частично: обработано страниц {completed} из {total}. "
+                            f"Страницы {completed + 1}–{total} не прочитаны. "
+                            "Для полного чтения загрузите оставшиеся страницы отдельным PDF; оригинал сохранён."
                         )
-                    if len(self.lines) == before:
-                        self.warnings.add(ref + " · текст не распознан")
-                    if text.strip() and tabular.pages[i].images:
-                        self.warnings.add(ref + " · проверьте графику рядом с текстом")
-                    page.close()
         elif ext in ("jpg", "jpeg", "png"):
             from PIL import Image, ImageOps
 
@@ -476,6 +914,7 @@ class Reader:
             ocr=self.ocr,
             uncertain=self.uncertain,
             warnings=sorted(self.warnings),
+            **({"pdf_coverage": self.pdf_coverage} if self.pdf_coverage else {}),
         )
 
 
@@ -491,36 +930,121 @@ def parser_environment():
     return env
 
 
-def extract(name, data):
+def extract(name, data, progress=None):
     ext = name.rsplit(".", 1)[-1].lower()
     require(
         ext in EXTENSIONS and "." in name,
         "Нужен PDF, DOC, DOCX, XLSX, CSV, TXT, PNG или JPEG",
     )
-    require(0 < len(data) <= MAX_BYTES, "Файл должен быть непустым и не больше 12 МБ")
+    require(bool(data), "Файл пуст")
+    require(len(data) <= MAX_BYTES, MAX_FILE_MESSAGE, 413)
+    if ext in {"docx", "xlsx"}:
+        require(zipfile.is_zipfile(io.BytesIO(data)),
+                "Расширение файла не соответствует формату Office или файл повреждён. Сохраните его как " + ext.upper() + ".", 400)
+    try:
+        if ext == "pdf":
+            return extract_pdf(data, progress)
+        return parse_worker(ext, data)
+    except ValueError as exc:
+        require(False, str(exc))
+
+
+def parse_worker(ext, data, *args, timeout=60):
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "server.extraction", ext],
+            [sys.executable, "-m", "server.extraction", ext, *map(str, args)],
             input=data,
             capture_output=True,
             check=False,
-            timeout=60,
+            timeout=timeout,
             env=parser_environment(),
         )
-    except subprocess.TimeoutExpired:
-        require(False, "Обработка заняла больше минуты. Разделите файл.")
-    require(
-        proc.returncode == 0,
-        "Не удалось прочитать файл. Проверьте формат, размер и защиту паролем.",
-    )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Обработка части заняла больше минуты.") from exc
+    if proc.returncode != 0:
+        raise ValueError("Не удалось прочитать файл. Проверьте формат, размер и защиту паролем.")
     result = json.loads(proc.stdout)
-    require("error" not in result, result.get("error"))
+    if "error" in result:
+        raise ValueError(result["error"])
+    return result
+
+
+def extract_pdf(data, progress=None):
+    """Only child workers parse the PDF. Merge whole physical pages, in order."""
+    result = dict(lines=[], layout=[], slots=[], facts=[], items=[], ocr=False, uncertain=[], warnings=[])
+    warnings = set()
+    incomplete = []
+    deadline = time.monotonic() + PDF_GLOBAL_SECONDS
+    total = None
+    first = 1
+    chars = 0
+    batch_size = PDF_BATCH_PAGES
+    while first <= min(total or PDF_MAX_PAGES, PDF_MAX_PAGES):
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            break
+        stop = min(first + batch_size - 1, total or PDF_MAX_PAGES, PDF_MAX_PAGES)
+        try:
+            part = parse_worker("pdf", data, first, stop, timeout=min(60, remaining))
+        except (ValueError, json.JSONDecodeError):
+            if total is None:
+                raise
+            warnings.add(f"Стр. {first}–{stop} · обработка части не завершена")
+            break
+        coverage = part["pdf_coverage"]
+        if total is None:
+            total = coverage["total"]
+        if coverage["total"] != total or coverage["first"] != first or not first <= coverage["completed"] + 1 <= stop + 1:
+            raise ValueError("Некорректный результат чтения PDF")
+        if coverage["completed"] < first:
+            break
+        # All line/fact/item/uncertainty references start with the physical page.
+        # Keep a page atomic under the global character/line/position limits.
+        page_rows = {n: {k: [] for k in ("lines", "facts", "items", "uncertain")} for n in range(first, coverage["completed"] + 1)}
+        for key in ("lines", "facts", "items", "uncertain"):
+            for entry in part[key]:
+                ref = entry if key == "uncertain" else entry["ref"]
+                match = re.match(r"Стр\. (\d+)(?: · |$)", ref)
+                if not match or int(match[1]) not in page_rows:
+                    raise ValueError("Некорректная ссылка на страницу PDF")
+                page_rows[int(match[1])][key].append(entry)
+        for n, rows in page_rows.items():
+            page_chars = sum(len(l["text"]) for l in rows["lines"])
+            if chars + page_chars > PDF_TOTAL_TEXT_CHARS or len(result["lines"]) + len(rows["lines"]) > PDF_TOTAL_TEXT_LINES or len(result["items"]) + len(rows["items"]) > 1000:
+                break
+            chars += page_chars
+            for key in ("lines", "items", "uncertain"):
+                result[key].extend(rows[key])
+            space = 250 - len(result["facts"])
+            if len(rows["facts"]) > space:
+                warnings.add("Извлечены первые 250 полей. Остальные доступны как текст, проверьте оригинал.")
+            result["facts"].extend(rows["facts"][:space])
+            if n in coverage["incomplete"]:
+                incomplete.append(n)
+            first = n + 1
+        warnings.update(w for w in part["warnings"] if not w.startswith("Текст не найден."))
+        result["ocr"] |= part["ocr"]
+        batch_size = PDF_BATCH_PAGES if part["ocr"] else PDF_NATIVE_BATCH_PAGES
+        if progress:
+            progress(first - 1, total)
+        if first <= coverage["completed"]:
+            break
+    if total is None:
+        raise ValueError("Не удалось определить количество страниц PDF")
+    if first <= total:
+        warnings.add(f"PDF прочитан частично: обработано страниц {first - 1} из {total}. Страницы {first}–{total} не прочитаны. Для полного чтения загрузите оставшиеся страницы отдельным PDF; оригинал сохранён.")
+    if incomplete:
+        warnings.add("PDF: неполное распознавание страниц " + ", ".join(map(str, incomplete)) + ". Сверьте оригинал.")
+    result["pdf_coverage"] = dict(total=total, first=1, completed=first - 1, incomplete=incomplete)
+    if not result["lines"]:
+        warnings.add("Текст не найден. Проверьте оригинал или добавьте поля вручную.")
+    result["warnings"] = sorted(warnings)
     return result
 
 
 def render_scan(data, ext, page):
     require(
-        ext in ("png", "jpg", "jpeg", "pdf") and 1 <= page <= 100,
+        ext in ("png", "jpg", "jpeg", "pdf") and 1 <= page <= PDF_MAX_PAGES,
         "Нет изображения страницы",
     )
     try:
@@ -574,13 +1098,13 @@ if __name__ == "__main__":
     try:
         print(
             json.dumps(
-                Reader().read(sys.argv[1], sys.stdin.buffer.read()), ensure_ascii=False
+                Reader().read(sys.argv[1], sys.stdin.buffer.read(), *map(int, sys.argv[2:])), ensure_ascii=False
             )
         )
     except (ValueError, IndexError) as e:
         message = (
             str(e)
-            if type(e) is ValueError and str(e) and str(e)[0].isupper()
+            if type(e) in (ValueError, TextBudgetExceeded) and str(e) and str(e)[0].isupper()
             else "Файл повреждён или имеет неверный формат."
         )
         print(json.dumps(dict(error=message[:160])))

@@ -72,6 +72,7 @@ def address(part, i, p):
 def inspect_word(data, aliases):
     lines = []
     slots = []
+    blank_body = []
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         for part in sorted(filter(PART.fullmatch, z.namelist())):
             root = xml(z.read(part))
@@ -80,6 +81,17 @@ def inspect_word(data, aliases):
                 ref = address(part, i, p)
                 if value.strip():
                     lines.append({"ref": ref, "text": value})
+                # Ordinary stationery often has a blank body, instead of template tags.
+                # Offer coordinates only: never infer which empty paragraph is the letter body.
+                if (
+                    part == "word/document.xml"
+                    and p.getparent().tag == W + "body"
+                    and not value.strip()
+                    and all(n.tag in {W + x for x in ("p", "r", "t", "pPr", "rPr")}
+                            or any(a.tag in {W + "pPr", W + "rPr"} for a in n.iterancestors())
+                            for n in p.iter())
+                ):
+                    blank_body.append((i, ref, len(lines)))
                 markers = list(SLOT.finditer(value))
                 label = ""
                 # First empty paragraph in a table cell following a known label.
@@ -123,6 +135,19 @@ def inspect_word(data, aliases):
                     )
                     if len(slots) > 250:
                         raise ValueError("Более 250 мест заполнения. Разделите форму.")
+    letter_heading = any(re.search(r"письм|исходящ|корреспонденц|бланк", l["text"], re.I) for l in lines[:30])
+    company_frame = any(
+        "колонтитул" in l["ref"].lower()
+        and re.search(r"\b(?:ООО|АО|ОАО|ПАО|ИП|ТОО|ИНН|КПП|БИН)\b|фирменн|организаци|компани|@|телефон", l["text"], re.I)
+        for l in lines
+    )
+    if (not slots or letter_heading or company_frame) and not any(s["key"] == "Текст письма" for s in slots):
+        for i, ref, index in reversed(blank_body[:20]):
+            # The blank location is metadata, never a fabricated OCR/source line.
+            lines.insert(index, {"ref": ref, "text": ""})
+            slots.append(dict(id=f"word/document.xml:{i}:body", part="word/document.xml",
+                              paragraph=i, start=0, raw="", label="Пустой абзац",
+                              key="", ref=ref, plainBody=True))
     return lines, slots
 
 
@@ -360,4 +385,7 @@ def form_text(lines, slots):
             rows[s["ref"]] = (
                 text[:pos] + tag + text[pos + len(s["raw"]) :] if s["raw"] else tag
             )
+    for slot in slots:
+        if slot.get("plainBody") and not slot["key"]:
+            rows.pop(slot["ref"], None)
     return "\n".join(rows.values())

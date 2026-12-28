@@ -68,16 +68,17 @@ def candidates(p, query):
 
 
 def wants(p, query, intent):
-    if not matching.creation(query) or not (
+    if matching.form_reference(query) or not matching.creation(query) or not (
         intent in {"search", "purpose", "partial", "cost"}
         or intent.startswith("suggest_")
     ):
         return []
     # Preserve all exact approved form routes, including older unprofiled forms.
+    graph = Evidence(p, query)
     if any(
         d["kind"] == "custom_form" and matching.title_score(d, query)
-        for d in Evidence(p, query).docs
-    ):
+        for d in graph.docs
+    ) or matching.pending_layouts(graph):
         return []
     return candidates(p, query)
 

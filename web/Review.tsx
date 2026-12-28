@@ -3,7 +3,7 @@ import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-rea
 import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
-import { request, useApp, type Detail, type Fact, type Order, sharedOutputBlocked } from './model'
+import { request, useApp, type Detail, type Fact, type Order, sharedOutputBlocked, readingIncomplete } from './model'
 
 function Scan({ doc, active }: { doc: Detail; active: string }) {
   const { base } = useApp()
@@ -225,7 +225,14 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
                 {l.ref}
                 {doc.uncertain?.includes(l.ref) && ' · Низкая уверенность OCR'}
               </small>
-              {l.text}
+              {l.cells?.length ? <span className="extracted-row" aria-label="Ячейки таблицы">{l.cells.map(c=><span key={c.ref} style={{flexGrow:c.span,flexBasis:0}} title={c.ref}>{c.text || (c.anchor !== c.ref ? '↳ объединено' : '—')}</span>)}</span> : l.text}
+              {!!l.context?.length && <small className="extracted-context">Связанный контекст: {l.context.map(c=>c.text).join(' · ')}</small>}
+            </button>
+          ))}
+          {settings.kind === 'letter_form' && (doc.slots || []).filter(s => s.plainBody).map(s => (
+            <button type="button" key={s.id} className={active === s.ref ? 'marked' : ''} onClick={() => select(s.ref)}>
+              <small>{s.ref} · место заполнения, не извлечённый текст</small>
+              Пустой абзац
             </button>
           ))}
           {doc.lines.length === 0 && <p>Извлечённого текста нет.</p>}
@@ -301,6 +308,17 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           )}
           <SourceSetup doc={doc} settings={settings} change={change} focus={select} />
           <h3>Проверка данных</h3>
+          <small>
+            Извлечено строк: {doc.lines.filter((line) => line.text.trim()).length} ·
+            найдено полей: {doc.facts.length} · позиций: {doc.items.length}
+          </small>
+          {readingIncomplete(doc) && (
+            <div className="notice issue" role="alert">
+              Документ прочитан не полностью. Сверьте указанные ниже страницы с оригиналом;
+              при необходимости разделите файл или добавьте недостающие поля. Подтверждение
+              найденных данных не означает полного чтения документа.
+            </div>
+          )}
           {doc.ocr && (
             <div className="notice">
               Текст распознан с изображения. Сверьте значения с оригиналом. Строки с низкой уверенностью
@@ -488,7 +506,7 @@ export function DraftView({ id }: { id: string }) {
         <button
           className="source"
           disabled={busy}
-          onClick={() => command(d.stage === 'paused' ? 'Возобнови поручение' : 'Приостанови поручение', id)}
+          onClick={() => command(d.stage === 'paused' ? 'Возобнови поручение' : 'Приостанови поручение', id, undefined, undefined, true)}
         >
           {d.stage === 'paused' ? 'Возобновить' : 'Пауза'}
         </button>
@@ -505,6 +523,8 @@ export function DraftView({ id }: { id: string }) {
             </p>
           )}
           {type === 'correspondence' && <div className="stack map-panel">
+            <b>Бланк: {d.templates.find(t => t.id === d.activeTemplate)?.name || 'не выбран'}</b>
+            {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без темы помощник не придумывает содержание.</p>}
             <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить формулировку локальной моделью'}</button>
             {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
             {wordingError && <p role="alert" className="notice issue">{wordingError}</p>}
@@ -763,7 +783,7 @@ export function DraftView({ id }: { id: string }) {
                   (d.type === 'aosr' || d.type === 'custom' || d.type === 'correspondence') && missing && !d.partial
                     ? 'Сделай из того, что есть'
                     : 'Повтори сборку',
-                  id,
+                  id, undefined, undefined, true,
                 )
               }
             >

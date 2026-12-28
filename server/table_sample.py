@@ -1,0 +1,397 @@
+"""Safe layout-only derivation from completed tabular native DOCX specimens.
+
+No previous cell values, names, signatures, comments or pictures survive. A
+fresh package retains structural grid, cells and merges, page geometry and
+safe formatting. Recognised schema labels/explicit slots are carried as empty
+editable fields; unknown contents are removed, never treated as evidence.
+"""
+import io
+import json
+import re
+import zipfile
+from copy import deepcopy
+from hashlib import sha256
+
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Emu
+from fastapi import HTTPException
+
+from . import correspondence, forms, matching
+from .evidence import current_document, mentioned, norm, ref
+from .extraction import ALIASES
+
+W=forms.W
+TITLE=re.compile(r"^(?:акт|протокол|лист|карточка|ведомость|журнал|отч[её]т|форма|наряд|справка|записка|реестр|чек-лист|опись|таблица|заключение|план|график|заявка|приложение)\b",re.I)
+SCHEMA_WORD=re.compile(r"\b(?:представител|наименование|номер|дата|сведени|документ|основани|перечен|подпис|результат|характеристик|вид|место|примечани|объект|организаци|лицо)\w*",re.I)
+R="{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+MAX_CELLS=4000
+MAX_ROWS=250
+
+
+def _title(raw):
+    text=" ".join(raw.split())
+    text=re.split(r"\s*(?:№|N[°o]\.?|от\s+\d)\s*",text,maxsplit=1,flags=re.I)[0].strip(" :;.-")
+    if not TITLE.match(text) or not 3<=len(text)<=120 or re.search(r"\d|[«»@]|\b(?:ООО|АО|ИП|ТОО)\b",text):
+        return ""
+    return text
+
+
+def _title_matches(title,query):
+    if not title:
+        return False
+    q=norm(query)
+    if re.search(r"\bаоср\b|\bакт\w*\s+скрыт\w*\s+работ",q) and re.search(r"акт\s+освидетельствовани\w*\s+скрыт\w*\s+работ",norm(title)):
+        return True
+    # A bare document-family word is never a match for a more specific
+    # deliverable (e.g. "Акт" cannot decide "акт монтажа опоры").
+    if len(matching.terms(title))<=1:
+        return False
+    return bool(matching.title_score({"layout":[{"ref":"Абзац 1","text":title}]},query))
+
+
+def _generic(query,title):
+    match=matching.CREATE.search(norm(query))
+    if not match:
+        return False
+    tail=norm(query)[match.end():].strip()
+    tail=re.split(r"\s+по (?:образцу|форме|бланку)\s+",tail,maxsplit=1)[0].strip()
+    return bool(re.fullmatch(r"(?:мне\s+)?(?:акт|лист|форму|ведомость|протокол|карточку|журнал|отч[её]т|наряд|справку|записку|реестр|заявку|опись)(?:\s+с пропусками)?",tail)
+                and matching.terms(tail.split()[0]) & matching.terms(title.split()[0]))
+
+
+def _source_candidates(graph):
+    if graph.blocked or not matching.creation(graph.query):
+        return []
+    root=graph.p["blocks"][0]["id"]
+    replaced={d.get("replaces") for d in graph.p["docs"]}
+    result=[]
+    eligible=[]
+    # A filled specimen intentionally may come from an old object. It is not
+    # admitted to Evidence and contributes zero facts; use only the authorized
+    # native form base, not the graph's fact-filtered document list.
+    for d in graph.p["docs"]:
+        if d.get("shared") or d["id"] in replaced or d["status"] not in {"review","confirmed"} or not d["name"].lower().endswith(".docx"):
+            continue
+        own=correspondence.own_scope_document(graph,d)
+        knowledge=(d["scope"]=="knowledge" and
+                   (d.get("scopeExplicit",True) or any(b["type"]=="knowledge" and b["id"] in d["blocks"] for b in graph.blocks.values()))
+                   and all(b["type"] in {"knowledge","project"} for b in graph.blocks.values() if b["id"] in d["blocks"]))
+        if not (own or knowledge):
+            continue
+        eligible.append(d)
+        # No need to scan unrelated sources without a plausible table-form
+        # title in name or extracted first lines. Explicit filename is allowed.
+        texts=[d["name"].rsplit(".",1)[0]]+[l["text"] for l in (d.get("layout",[]) or d.get("lines",[]))[:40]]
+        direct=any(_title_matches(_title(t),graph.query) or _generic(graph.query,_title(t) or "") for t in texts if _title(t))
+        # A table extractor may join the title with neighbouring cells.
+        possible=any(TITLE.match(" ".join(t.split())) for t in texts)
+        if direct or possible or mentioned(d["name"],graph.query):
+            result.append(d)
+    # Real forms frequently place their title after multiple participant rows;
+    # if the extraction projection gives no plausible title, try the bounded
+    # explicit base itself rather than assume the document is absent.
+    return eligible if len(eligible)<=12 else result
+
+
+def _properties(parent, source, names):
+    if source is None:
+        return
+    keep=OxmlElement("w:"+ET_LOCAL(source.tag))
+    for node in source:
+        if ET_LOCAL(node.tag) not in names:
+            continue
+        if any((n.text or "").strip() or any(a.startswith(R) for a in n.attrib) for n in node.iter()):
+            continue
+        keep.append(deepcopy(node))
+    if len(keep):
+        parent.append(keep)
+
+
+def ET_LOCAL(tag):
+    return tag.rsplit("}",1)[-1]
+
+
+def _paragraph(target, old, text):
+    p=OxmlElement("w:p")
+    if old is not None:
+        _properties(p,old.find(W+"pPr"),{"jc","spacing","ind","keepNext","keepLines","pageBreakBefore","widowControl","tabs","pBdr","shd","textAlignment"})
+    if text:
+        run=OxmlElement("w:r")
+        if old is not None:
+            old_run=next((r for r in old.iter(W+"r") if any((n.text or "").strip() for n in r.iter(W+"t"))),None)
+            if old_run is not None:
+                _properties(run,old_run.find(W+"rPr"),{"rFonts","b","i","sz","szCs","u","color","highlight","vertAlign","spacing","position"})
+        t=OxmlElement("w:t")
+        t.set("{http://www.w3.org/XML/1998/namespace}space","preserve")
+        t.text=text
+        run.append(t);p.append(run)
+    target.append(p)
+
+
+def _cell_text(tc):
+    return "\n".join(forms.content(p) for p in tc if p.tag==W+"p").strip()
+
+
+SCHEMA_HINT=re.compile(r"\b(?:наименование|указать|указывается|сведения|перечень|следующ|представител|лицо|место|характеристик|результат|документ|номер|фамили|должност|дата|подпис)\w*",re.I)
+
+
+def _safe_schema_label(label):
+    """Recognise only structural wording, not a previous cell's value."""
+    label=label.strip()
+    # Leading item numbers are schema numbering, not a date/quantity.
+    core=re.sub(r"^\d{1,2}[.)]\s+","",label)
+    if not 4<=len(core)<=180 or not SCHEMA_HINT.search(core):
+        return False
+    if re.search(r"\d|[«»@:/;]|\b(?:ООО|АО|ИП|ТОО|мы|нами|уже|выполнили|передали)\b",core,re.I):
+        return False
+    words=re.findall(r"[^\W_]+",core)
+    if any(w[:1].isupper() and w not in {"ИНН","КПП","ОГРН","СРО","ФИО","РФ","БИН"} for w in words[1:]):
+        return False
+    return True
+
+
+def _schema(text):
+    value=" ".join(text.split()).strip()
+    if not value:
+        return ("","",False)
+    explicit=[]
+    for mark in forms.SLOT.finditer(value):
+        key=ALIASES.get((mark[1] or mark[2] or "").strip().casefold())
+        if key:
+            explicit.append(key)
+    if explicit:
+        return (" ".join("{{"+k+"}}" for k in dict.fromkeys(explicit)),"",True)
+    key=ALIASES.get(value.strip(" :.").casefold())
+    if key:
+        return (value.strip(),key,False)
+    if ":" in value:
+        label,rest=value.split(":",1)
+        key=ALIASES.get(label.strip(" .").casefold())
+        if key:
+            return (label.strip()+": {{"+key+"}}" if rest.strip() else label.strip()+":",key if not rest.strip() else "",bool(rest.strip()))
+        # Unmapped static schema label only when clearly a label, never its old
+        # value, numbers, names, or arbitrary prose. Its value stays manual.
+        if _safe_schema_label(label):
+            return (label.strip()+": ⟦Уточнить значение⟧" if rest.strip() else label.strip()+":","",True)
+    # Common printed form annotations in parentheses and numbered schema
+    # prompts are retained only after structural validation. Never copy free
+    # unlabelled prose or other cell values.
+    if (re.fullmatch(r"\([^()]+(?:\([^()]+\)[^()]*)?\)",value)
+        or re.match(r"^\d{1,2}[.)]\s+",value)) and _safe_schema_label(value):
+        return (value,"",True)
+    return ("","",False)
+
+
+QUALIFIER=re.compile(r"^(?:освидетельствовани|при[её]мк|провер|испытан|контрол|обследован|осмотр|монтаж|выполнени|выполненн|передач|уч[её]т|инспекц|температур|техническ|согласован|регистрац|качеств|измерени|замер|комисси|дефект|входн|выходн|допуск|обслуживан|ремонт|работ)\w*",re.I)
+
+
+def _qualifier(raw):
+    text=" ".join(raw.split())
+    text=re.split(r"\s*(?:№|N[°o]\.?|от\s+\d)\s*",text,maxsplit=1,flags=re.I)[0].strip(" :;.-")
+    if not QUALIFIER.match(text) or not 5<=len(text)<=100:
+        return ""
+    if not re.fullmatch(r"[А-Яа-яЁё -]+",text) or re.search(r"\b(?:ООО|АО|ИП|ТОО|по договору)\b",text,re.I):
+        return ""
+    return text
+
+
+def _row_cells(row):
+    """Use physical grid coordinates, including sparse rows and merged spans."""
+    before=row.find(W+"trPr/"+W+"gridBefore")
+    col=int(before.get(W+"val","0")) if before is not None else 0
+    result=[]
+    for tc in row.findall(W+"tc"):
+        grid=tc.find(W+"tcPr/"+W+"gridSpan")
+        span=int(grid.get(W+"val","1")) if grid is not None else 1
+        if span<1:
+            return []
+        result.append((col,span,tc));col+=span
+    return result
+
+
+def _headings(doc):
+    """First structural heading per document family, never later body references."""
+    found={}
+    def add(node,raw,next_node=None,next_text=""):
+        title=_title(raw)
+        if not title:
+            return
+        family=norm(title).split()[0]
+        if family in found:
+            return
+        parts={node:title}
+        if len(matching.terms(title))==1 and next_node is not None:
+            qualifier=_qualifier(next_text)
+            if qualifier:
+                parts[next_node]=qualifier
+                title=title+" "+qualifier
+        found[family]=(title,parts)
+    children=list(doc._element.body)
+    for i,child in enumerate(children):
+        if child.tag==W+"p":
+            following=children[i+1] if i+1<len(children) and children[i+1].tag==W+"p" else None
+            add(child,forms.content(child),following,forms.content(following) if following is not None else "")
+        elif child.tag==W+"tbl":
+            rows=child.findall(W+"tr")[:40]
+            grid=[_row_cells(row) for row in rows]
+            for ri,cells in enumerate(grid):
+                below=grid[ri+1] if ri+1<len(grid) else []
+                for col,span,tc in cells:
+                    next_cell=next((n for c,s,n in below if c==col and min(c+s,col+span)>col),None)
+                    add(tc,_cell_text(tc),next_cell,_cell_text(next_cell) if next_cell is not None else "")
+    # The first non-wrapper qualified heading is the specimen's purpose.
+    # Other kinds mentioned below it are references, not alternative titles.
+    primary=[item for family,item in found.items() if family not in {"приложение","форма"}]
+    strong=[item for item in primary if len(matching.terms(item[0]))>1]
+    return strong[:1] or primary[:1] or list(found.values())[:1]
+
+
+def inspect(raw,query,named=False):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        forms.verify_passive(z)
+    doc=Document(io.BytesIO(raw))
+    if len(doc.sections)!=1 or not 1<=len(doc.tables)<=8:
+        return None
+    nrows=sum(len(t._tbl.findall(W+"tr")) for t in doc.tables)
+    ncells=sum(len(t._tbl.findall(".//"+W+"tc")) for t in doc.tables)
+    if nrows>MAX_ROWS or ncells>MAX_CELLS or any(t._tbl.findall(".//"+W+"tbl") for t in doc.tables):
+        return None
+    headings=_headings(doc)
+    matches=[(t,parts) for t,parts in headings if _title_matches(t,query)]
+    if named and not matches:
+        matches=[(t,parts) for t,parts in headings if _generic(query,t)]
+        lead=re.split(r"по (?:образцу|форме|бланку)\s+",matching.delivery_tail(query),maxsplit=1)[0].strip()
+        if not matches and lead in {"","документ","форму","бланк","черновик"} and len(headings)==1:
+            matches=headings
+    if not matches:
+        matches=[(t,parts) for t,parts in headings if _generic(query,t)]
+    if len(matches)!=1:
+        return None
+    return doc,matches[0][0],matches[0][1]
+
+def derive(raw,query,named=False):
+    inspected=inspect(raw,query,named)
+    if inspected is None:
+        return None
+    old,title,title_parts=inspected
+    out=Document()
+    for k in ("page_width","page_height","top_margin","bottom_margin","left_margin","right_margin","header_distance","footer_distance"):
+        if getattr(old.sections[0],k) is not None:
+            setattr(out.sections[0],k,getattr(old.sections[0],k))
+    body=out._element.body
+    sect=body.find(W+"sectPr")
+    removed=0
+    title_written=set()
+    for child in old._element.body:
+        if child.tag==W+"p":
+            original=forms.content(child)
+            if child in title_parts:
+                text=title_parts[child];title_written.add(child)
+            else:
+                text,key,_=_schema(original)
+                if key:
+                    text+=" {{"+key+"}}"
+                if original.strip() and not text:
+                    removed+=1
+            holder=OxmlElement("w:customXml")
+            _paragraph(holder,child,text)
+            sect.addprevious(holder[0])
+        elif child.tag==W+"tbl":
+            table=OxmlElement("w:tbl")
+            _properties(table,child.find(W+"tblPr"),{"tblW","jc","tblInd","tblBorders","shd","tblLayout","tblCellMar","tblLook","bidiVisual","tblCellSpacing"})
+            grid=child.find(W+"tblGrid")
+            if grid is not None:
+                _properties(table,grid,{"gridCol"})
+            for row in child.findall(W+"tr"):
+                tr=OxmlElement("w:tr")
+                _properties(tr,row.find(W+"trPr"),{"trHeight","cantSplit","tblHeader","gridBefore","gridAfter","wBefore","wAfter","jc","tblCellSpacing"})
+                cells=row.findall(W+"tc")
+                rendered=[]
+                for cell in cells:
+                    original=_cell_text(cell)
+                    if cell in title_parts:
+                        result=(title_parts[cell],"",True);title_written.add(cell)
+                    else:
+                        result=_schema(original)
+                    rendered.append(list(result))
+                # Convert a recognized label and its immediate value cell to
+                # a named blank, preserving both physical cells and span.
+                for i,(text,key,_) in enumerate(rendered):
+                    if not key:
+                        continue
+                    if i+1<len(cells) and not rendered[i+1][0] and _cell_text(cells[i+1]).strip():
+                        rendered[i+1][0]="{{"+key+"}}"
+                    else:
+                        rendered[i][0]=text+" {{"+key+"}}"
+                for cell,(text,key,_) in zip(cells,rendered):
+                    if _cell_text(cell).strip() and not text:
+                        removed+=1
+                    tc=OxmlElement("w:tc")
+                    _properties(tc,cell.find(W+"tcPr"),{"tcW","gridSpan","vMerge","hMerge","tcBorders","shd","tcMar","vAlign","textDirection","noWrap","fitText","hideMark"})
+                    first=cell.find(W+"p")
+                    _paragraph(tc,first,text)
+                    tr.append(tc)
+                table.append(tr)
+            sect.addprevious(table)
+    if title_written!=set(title_parts):
+        return None
+    out.sections[0].header.paragraphs[0].text="ЧЕРНОВИК · производная разметка формы"
+    out.core_properties.author=""
+    out.core_properties.title="Производная разметка формы"
+    buf=io.BytesIO();out.save(buf);clean=buf.getvalue()
+    layout,slots=forms.inspect_word(clean,ALIASES)
+    # A complex historical form may have no field names in today's ontology.
+    # Still provide the clean editable physical layout, without fabricating
+    # field identities. Unassigned blank-paragraph candidates are not slots.
+    slots=[s for s in slots if s["key"]]
+    with zipfile.ZipFile(io.BytesIO(clean)) as z:
+        fingerprint=sha256(z.read("word/document.xml")).hexdigest()
+    return dict(raw=clean,title=title,layout=layout,slots=slots,
+                fingerprint=fingerprint,removed=removed)
+
+
+def recognize(graph,load_original):
+    docs=_source_candidates(graph)
+    named=[d for d in docs if mentioned(d["name"],graph.query)]
+    if len(named)>1:
+        return None
+    docs=named or docs
+    if not 1<=len(docs)<=12 or sum(d["size"] for d in docs)>48*1024*1024:
+        return None
+    candidates=[]
+    for d in docs:
+        try:
+            result=derive(load_original(d),graph.query,bool(named))
+        except (ValueError,TypeError,KeyError,AttributeError,zipfile.BadZipFile,HTTPException):
+            result=None
+        if result:
+            candidates.append((d,result))
+        elif named or any(_title_matches(_title(t),graph.query) or _generic(graph.query,_title(t))
+                          for t in [d["name"].rsplit(".",1)[0]]+[l["text"] for l in (d.get("layout",[]) or d.get("lines",[]))[:40]] if _title(t)):
+            # A specifically plausible but unsupported specimen is ambiguous,
+            # not authority to choose another layout.
+            return None
+    if len(candidates)!=1:
+        return None
+    d,result=candidates[0]
+    d["tableDerived"]=dict(revision=d["revision"],digest=d["digest"],blocks=sorted(d["blocks"]),
+                           scope=d["scope"],query=graph.query,title=result["title"],
+                           layout=result["layout"],slots=result["slots"],
+                           fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named))
+    return d
+
+
+def derived_layouts(graph,selected=""):
+    result=[]
+    for d in _source_candidates(graph):
+        meta=d.get("tableDerived")
+        if not meta or selected and d["id"]!=selected or (
+            meta["revision"]!=d["revision"] or meta["digest"]!=d["digest"] or meta["scope"]!=d["scope"]
+            or meta["blocks"]!=sorted(d["blocks"]) or norm(meta["query"])!=norm(graph.query)
+        ):
+            continue
+        result.append(dict(d,kind="custom_form",status="review",facts=[],layout=meta["layout"],
+                           lines=meta["layout"],slots=meta["slots"],formProfile=None,derivedTable=True))
+    return result

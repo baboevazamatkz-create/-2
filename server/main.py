@@ -27,6 +27,8 @@ from . import (
     auth,
     collaboration,
     collaboration_sources,
+    correspondence,
+    conversation,
     correspondence_suggestion,
     decisions,
     dossier,
@@ -35,13 +37,17 @@ from . import (
     form_profiles,
     knowledge,
     local_intent,
+    matching,
     organizations,
     preview,
     projections,
+    provisional,
     rag,
     semantic_lookup,
     shared_library,
+    table_sample,
     voice,
+    upload_progress,
     workflow,
 )
 from . import orchestrator as tasks
@@ -58,7 +64,7 @@ from .documents import (
     attach,
     review,
 )
-from .extraction import KEYS, MAX_BYTES, extract, render_scan
+from .extraction import KEYS, MAX_BYTES, MAX_FILE_MESSAGE, extract, render_scan
 from .integrations import router as integrations
 from .projects import find, require
 from .storage import LAB, Owner, database, project
@@ -150,8 +156,17 @@ async def headers(request: Request, call_next):
         size = request.headers.get(
             "content-length", "0" if request.method == "DELETE" else ""
         )
-        if not size.isdecimal() or int(size) > MAX_BYTES + 65536:
-            return JSONResponse({"detail": "Слишком большой запрос"}, 413)
+        upload_request = (
+            request.method == "POST"
+            and path.startswith("/api/p/")
+            and path.count("/") == 4
+            and path.endswith("/upload")
+        )
+        max_request = MAX_BYTES if upload_request else 12 * 1024 * 1024
+        if not size.isdecimal() or int(size) > max_request + 65536:
+            return JSONResponse(
+                {"detail": MAX_FILE_MESSAGE if upload_request else "Слишком большой запрос"}, 413
+            )
     response = await call_next(request)
     # Do not return a protected read after a session was revoked during processing.
     # In-flight writes already authorized can finish; this is not cancellation.
@@ -230,7 +245,7 @@ def snapshot(con, owner, p=None):
     view = shared_library.project_view(con, owner, p, strict=False)
     ready = rag.indexed(con, view)
     compact = {
-        **p,
+        **{k: v for k, v in p.items() if k not in {"lastCommand", "chatReceipts"}},
         "vectors": ready,
         "docs": [
             {
@@ -573,13 +588,16 @@ def connect(
 
 
 @app.post(BASE + "/upload")
-def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str = ""):
+def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks, block: str = "", scope: str = "", job: str = ""):
+    require(not job or upload_progress.valid(job), "Некорректный идентификатор загрузки")
     require(not scope or scope in SCOPES, "Неизвестная база")
     with database() as con:
         project(con, owner, pid)
     name = Path((file.filename or "").replace("\\", "/")).name.strip()
     require(0 < len(name) <= 180 and name.isprintable(), "Проверьте имя файла")
     data = file.file.read(MAX_BYTES + 1)
+    require(bool(data), "Файл пуст")
+    require(len(data) <= MAX_BYTES, MAX_FILE_MESSAGE, 413)
     digest = sha256(data).hexdigest()
     with database() as con:
         p = project(con, owner, pid)
@@ -594,8 +612,13 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
     if existing:
         # Duplicate bytes do not automatically authorise an additional site.
         return dict(**snapshot_for(owner, p), uploaded=existing["id"], duplicate=True)
+    # Reject an already impossible upload before spending minutes on OCR.
+    # add_document still rechecks quota and graph placement transactionally.
+    require(not block or any(b["id"] == block for b in p["blocks"]), "Выберите существующий блок")
+    require(len(p["docs"]) < 100 and sum(d["size"] for d in p["docs"]) + len(data) <= 150 * 1024 * 1024,
+            "Лимит тестового проекта — 100 файлов и 150 МБ")
     with workers:
-        parsed = extract(name, data)
+        parsed = extract(name, data, progress=lambda done,total: upload_progress.publish(owner,pid,job,done,total)) if job else extract(name, data)
     with edit(owner, pid) as (con, p):
         require(
             not any(
@@ -609,6 +632,7 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
             if block
             else graph.suggest(p, name, "\n".join(l["text"] for l in parsed["lines"]))
         )
+        parsed["scopeExplicit"] = bool(scope)
         if scope:
             parsed["scope"] = scope
             # Role labels on a blank form are field names, not ownership links.
@@ -627,7 +651,17 @@ def upload(pid: str, file: UploadFile, owner: Owner, block: str = "", scope: str
         doc, created = add_document(p, name, data, parsed, blocks)
         if created:
             con.execute("INSERT INTO files VALUES (?,?,?)", (pid, doc["id"], data))
+    if created:
+        background.add_task(provisional.prewarm, owner, pid, doc["id"], doc["revision"])
     return dict(**snapshot_for(owner, p), uploaded=doc["id"], duplicate=not created)
+
+
+@app.get(BASE + "/uploads/{job}/progress")
+def upload_status(pid: str, job: str, owner: Owner):
+    require(upload_progress.valid(job), "Некорректный идентификатор загрузки")
+    with database() as con:
+        project(con, owner, pid)
+    return upload_progress.read(owner, pid, job)
 
 
 @app.get(BASE + "/docs/{key}")
@@ -809,8 +843,25 @@ def set_local_setting(pid, data, owner, request, key):
 
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
-    intent, method = workflow.interpret(data.query, data.proposal)
     query = data.query.strip()
+    if conversation.requested(query):
+        # Explicit contextual references cannot fall through to a broad search,
+        # draft action or model. Revalidate the exact owner-local source receipt.
+        with edit(owner, pid) as (con, p):
+            require(data.version is None or p["version"] == data.version,
+                    "Проект изменился. Обновите страницу.", 409)
+            view = shared_library.project_view(con, owner, p)
+            result, graph = conversation.resolve(con, owner, p, view, data)
+            if graph is not None:
+                conversation.mint(con, owner, p, graph, result)
+                used = {source.get("doc") for source in result.sources}
+                if any(d["id"] in used and d.get("warnings") for d in view["docs"]):
+                    result.answer += "\nВнимание: есть предупреждения чтения. Проверьте оригинал."
+            # A contextual answer is not a request for partial draft approval.
+            p["lastCommand"] = {"kind": result.kind, "draft": None,
+                                "awaitingPartial": False, "version": p["version"]+1}
+        return dict(**snapshot_for(owner, p), result=result.model_dump())
+    intent, method = workflow.interpret(data.query, data.proposal)
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
@@ -819,6 +870,9 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             "Проект изменился. Обновите страницу.",
             409,
         )
+        if (intent in {"letter", "delay"} and not data.task and not data.proposal
+                and correspondence.prefer_native_stationery(workflow.Evidence(p, query), intent)):
+            intent, method = "correspondence", "Подбор собственного бланка письма независимо от темы"
         enabled = (
             p.get("localPlanner", False)
             and data.automatic
@@ -926,6 +980,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 409,
             )
         confirmed_form = ""
+        correspondence_template = ""
+        table_template = ""
         if data.formChoice:
             require(
                 not data.task and not data.proposal and intent != "restricted",
@@ -933,6 +989,40 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 409,
             )
             confirmed_form = form_intent.confirmed(view, query, data.formChoice)
+        elif intent == "correspondence" and not data.task and not data.proposal:
+            initial_graph = workflow.Evidence(view, query)
+            specific = correspondence.requested_sample(initial_graph)
+            recognized = None if specific else correspondence.recognize_layout(initial_graph)
+            if recognized:
+                native = find(p["docs"], recognized["id"])
+                native.update({k: recognized[k] for k in ("slots", "revision", "letterLayout")})
+                method = "Автоматически распознано место текста на бланке собственной организации"
+            else:
+                sample = correspondence.recognize_sample(
+                    workflow.Evidence(view, query),
+                    lambda doc: shared_library.source_bytes(con, p, doc),
+                )
+                if sample:
+                    find(p["docs"], sample["id"])["letterDerived"] = sample["letterDerived"]
+                    method = "Автоматическая производная разметка из письма собственной организации"
+                correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
+        elif (not data.task and not data.proposal and not form_candidates
+              and intent not in {"restricted","correspondence","offer","spec"}
+              and matching.creation(query)):
+            specimen_graph=workflow.Evidence(view,query)
+            direct=any(
+                (d.get("formProfile") or (d.get("slots") and not d.get("facts")))
+                and (
+                    (d["kind"]=="custom_form" and (matching.named_form(d,query) if matching.form_reference(query) else matching.title_score(d,query)))
+                    or (intent in {"aosr","act"} and d["kind"]==intent+"_form" and not matching.form_reference(query))
+                )
+                for d in specimen_graph.docs
+            ) or matching.pending_layouts(specimen_graph)
+            if not direct:
+                specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc))
+                if specimen:
+                    find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
+                    table_template=specimen["id"]
         if form_candidates:
             require(
                 form_intent.wants(view, query, intent) == form_candidates,
@@ -964,13 +1054,14 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 principal=owner,
                 model_proposal=proposal,
                 confirmed_form=confirmed_form,
+                correspondence_template=correspondence_template,
+                table_template=table_template,
             )
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
             require(
-                result.kind == "answer"
-                and result.answer == rag.UNKNOWN
-                and not result.sources
+                ((result.kind == "answer" and result.answer == rag.UNKNOWN and not result.sources)
+                 or (result.method == provisional.METHOD and all(s.get("provisional") for s in result.sources)))
                 and excerpt_intent.candidates(con, live_graph) == excerpt_candidates,
                 "Основания для поиска изменились. Повторите поручение.",
                 409,
@@ -989,10 +1080,41 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 )
                 if view.get("journey"):
                     view["journey"][-1]["method"] = excerpt_intent.METHOD
+        # Only warn about partial coverage for sources actually used by this result.
+        used = {source.get("doc") for source in result.sources}
+        coverage_notes = []
+        for doc in view["docs"]:
+            if doc["id"] not in used:
+                continue
+            coverage = doc.get("pdf_coverage")
+            if coverage and (coverage["completed"] < coverage["total"] or coverage.get("incomplete")):
+                coverage_notes.append(f'{doc["name"]}: обработано {coverage["completed"]} из {coverage["total"]} страниц; неполное распознавание: {len(coverage.get("incomplete", []))}.')
+            elif doc.get("warnings"):
+                # Keep exact details in the document review. Do not reveal
+                # unrelated worksheet/row details from a shared source here.
+                coverage_notes.append(f'{doc["name"]}: есть предупреждения чтения ({len(doc["warnings"])}).')
+            if any(source.get("doc") == doc["id"] and (
+                    source.get("confidence") == "low" or
+                    source.get("ref", "").split(" · ручное уточнение", 1)[0] in doc.get("uncertain", [])
+                    ) for source in result.sources):
+                coverage_notes.append(f'{doc["name"]}: использован участок с низкой уверенностью или непроверенным кэшем формулы.')
+        if coverage_notes:
+            result.answer += "\n\nВнимание: источники требуют проверки полноты и качества чтения. " + " ".join(coverage_notes) + " Проверьте оригиналы."
         shared_library.annotate(
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )
         shared_library.save_view(p, view)
+        if result.kind in ("answer", "clarify") and result.sources:
+            conversation.mint(con, owner, p, workflow.search_graph(view, query, data.task), result)
+        # Record EVERY completed command outcome, even branches which don't
+        # append a journey event. The next bare approval can apply only to the
+        # immediately preceding partial-draft proposal in this exact version.
+        last_draft = next((d for d in p["drafts"] if d["id"] == result.draft), None)
+        p["lastCommand"] = {
+            "kind": result.kind, "draft": result.draft,
+            "awaitingPartial": bool(last_draft and last_draft.get("awaiting") == "partial"),
+            "version": p["version"] + 1,
+        }
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 
@@ -1126,7 +1248,8 @@ def search(pid: str, q: str, owner: Owner):
         docs = shared_library.readable(con, owner, p)
         view = shared_library.read_view(p, docs)
         return shared_library.annotate(
-            rag.retrieve(con, view, q[:300], list(confirmed(view))), docs
+            rag.retrieve(con, view, q[:300], list(confirmed(view)))
+            + provisional.retrieve(workflow.search_graph(view, q[:300])), docs
         )
 
 

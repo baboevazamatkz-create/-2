@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { BookOpen, Building2, Layers, Plus, ArrowRight, CheckCircle2, Clock3 } from 'lucide-react'
-import { hasSharedSources, sharedOutputBlocked, useApp } from './model'
+import { hasSharedSources, sharedOutputBlocked, useApp, readingIncomplete } from './model'
 import { Modal } from './Panels'
 
 const bases = [
@@ -222,6 +222,7 @@ export function Bases() {
                     : p.vectors?.[d.id] !== undefined
                       ? 'Векторов · ' + p.vectors[d.id]
                       : 'Вне индекса'}
+                {readingIncomplete(d) && ' · Не полностью прочитан'}
               </small>
             </div>
           </button>

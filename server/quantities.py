@@ -217,17 +217,34 @@ def cost(graph, hits):
 
     keywords = terms(q) - terms(
         "какая какой сколько сумма выделено заложено стоит стоимость предусмотрено "
-        "отведено объем работы проект нашем оплата бюджет для цена смета по смете"
+        "отведено отведена выделена выделено предусмотрена объем работы проект нашем оплата бюджет для цена смета по смете на под номер марки тип"
     )
     if graph.site:
         keywords -= terms(graph.blocks[graph.site]["name"])
 
+    def subject(text, identity):
+        # Strip explicit amounts/quantities from prose before comparing subjects,
+        # without erasing meaningful nouns (e.g. ventilation versus lightning).
+        text = re.split(r"(?i)\b(?:выделен\w*|предусмотрен\w*|отведен\w*)\b|[—–]\s*\d", text, maxsplit=1)[0]
+        result = terms(text) - terms("на под для номер марки тип")
+        if identity:
+            result = {w for w in result if re.sub(r"[\s-]", "", w) != identity
+                      and w not in terms("фундамент номер " + " ".join(WORDS))
+                      and not w.isdigit()}
+        return result
+
+    if target:
+        keywords = subject(" ".join(keywords), target)
     def matches(row):
         name = row_name(row)
         if target and target != member(name):
             return False
         if op:
-            return activity(name) == op
+            # Generic operations such as construction or installation are not
+            # subject identifiers. A requested object/material must match too.
+            if not keywords - terms(op) and not target and op == "монтаж":
+                return False
+            return activity(name) == op and keywords <= subject(name, target)
         if re.search("договор|контракт", q, re.I) and not re.search(
             r"\bна\s+(?:устройств|монтаж|разработ)", q, re.I
         ):
@@ -241,7 +258,7 @@ def cost(graph, hits):
     ]
     order = {f["doc"]: i for i, f in enumerate(hits)}
     eligible.sort(key=lambda r: order.get(r.doc["id"], 999))
-    if any(d["kind"] == "amendment" for d in graph.pending):
+    if any(d["kind"] == "amendment" and d["scope"] == "project" for d in graph.pending):
         return "До проверки дополнительного соглашения сумму подтвердить нельзя.", []
     changes = [
         r
@@ -317,7 +334,7 @@ def cost(graph, hits):
         and r.valid()
         and member(row_name(r)) == member(row_name(row))
         and activity(row_name(r)) == activity(row_name(row))
-        and (op or norm(row_name(r)) == norm(row_name(row)))
+        and subject(row_name(r), member(row_name(r))) == subject(row_name(row), member(row_name(row)))
     ]
     for r in designs:
         include(r)

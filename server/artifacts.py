@@ -8,10 +8,11 @@ import zipfile
 from hashlib import sha256
 
 from docx import Document
+from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, form_profiles, forms, shared_library
+from . import correspondence, draft_privacy, form_profiles, forms, letter_sample, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -120,19 +121,83 @@ def verify(data, draft, slots):
             )
 
 
+
+def visible_draft_mark(z):
+    for name in z.namelist():
+        if name == "word/document.xml" or re.fullmatch(r"word/(?:header|footer)\d+\.xml", name):
+            root = forms.xml(z.read(name))
+            if any("черновик" in (n.text or "").casefold() for n in root.iter(forms.W+"t")):
+                return True
+    return False
+
+
+def mark_document_draft(data):
+    """Keep existing letterhead graphics, while every issued file is an unsigned draft."""
+    document = Document(io.BytesIO(data))
+    seen = set()
+    for section in document.sections:
+        header = section.header
+        part = header.part.partname
+        if part in seen:
+            continue
+        seen.add(part)
+        if any("черновик" in line.text.casefold() for line in header.paragraphs):
+            continue
+        first = header.paragraphs[0] if header.paragraphs else None
+        # Reuse a truly empty default header; never replace an existing
+        # graphics-only or text-containing paragraph in a branded form.
+        line = first if first is not None and not first.runs and not first.text.strip() else header.add_paragraph()
+        run = line.add_run("ЧЕРНОВИК · для проверки")
+        run.bold = True
+        run.font.size = Pt(8)
+        run.font.color.rgb = RGBColor(90,90,90)
+    marked = io.BytesIO()
+    document.save(marked)
+    result = marked.getvalue()
+    with zipfile.ZipFile(io.BytesIO(data)) as before, zipfile.ZipFile(io.BytesIO(result)) as edited:
+        require(visible_draft_mark(edited), "Нет видимой пометки черновика", 409)
+        for name in before.namelist():
+            if name.startswith("word/media/"):
+                require(edited.read(name) == before.read(name), "Потеря изображения", 409)
+    return result
+
+
 def render(con, p, draft):
     selected = draft["activeTemplate"]
     slots = []
     if selected == "builtin":
-        data = builtin(draft["body"])
+        data = draft_privacy.redact(builtin(draft["body"]))[0]
     else:
         source = find(p["docs"], selected)
         raw = shared_library.source_bytes(con, p, source)
-        if draft["type"] == "custom" and source.get("formProfile"):
+        if draft["type"] == "correspondence" and source.get("letterDerived"):
+            meta = source["letterDerived"]
+            derived = letter_sample.derive(raw, preserve_logo=meta["logoRetained"], company_name=meta["companyName"])
+            require(derived and derived["fingerprint"] == meta["fingerprint"]
+                    and derived["layout"] == meta["layout"] and derived["slots"] == meta["slots"]
+                    and derived["logoRetained"] == meta["logoRetained"]
+                    and derived["brandRetained"] == meta["brandRetained"],
+                    "Безопасная производная разметка письма изменилась", 409)
+            raw, slots = derived["raw"], derived["slots"]
+        elif draft["type"]=="custom" and source.get("tableDerived"):
+            meta=source["tableDerived"]
+            derived=table_sample.derive(raw,meta["query"],meta["named"])
+            require(derived and derived["fingerprint"]==meta["fingerprint"]
+                    and derived["layout"]==meta["layout"] and derived["slots"]==meta["slots"],
+                    "Производная разметка формы изменилась. Выберите образец заново.",409)
+            raw,slots=derived["raw"],derived["slots"]
+        elif draft["type"] == "custom" and source.get("formProfile"):
             slots = form_profiles.effective_slots(source)
             require(slots, "Профиль бланка устарел.", 409)
         else:
             slots = source.get("slots") or forms.inspect_word(raw, ALIASES)[1]
+        original_for_privacy=raw
+        derived_layout=(draft["type"]=="correspondence" and bool(source.get("letterDerived"))) or (draft["type"]=="custom" and bool(source.get("tableDerived")))
+        if draft["type"]=="correspondence" and not derived_layout:
+            draft_privacy.verify_direct_letter(raw,p)
+        raw = draft_privacy.redact(raw, trusted_derived=derived_layout)[0]
+        if not derived_layout:
+            draft_privacy.verify_retained_ocr(original_for_privacy,raw,source,draft,p)
         values = dict(draft["fields"])
         if draft["type"] != "correspondence" and any(
             s["key"] == "Текст письма" for s in slots
@@ -141,30 +206,13 @@ def render(con, p, draft):
             values["Текст письма"] = {"value": fill(paragraph, values)}
         if draft["type"] == "offer":
             values["Текст предложения"] = {"value": fill(OFFER, values)}
-        if draft["type"] == "offer" and not slots:
-            with zipfile.ZipFile(io.BytesIO(raw)) as src:
-                forms.verify_passive(src)
-            doc = Document(io.BytesIO(raw))
-            for line in fill(OFFER, values).splitlines():
-                doc.add_paragraph(line)
-            result = io.BytesIO()
-            doc.save(result)
-            data = result.getvalue()
-        else:
-            data = forms.render(raw, values, slots)
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            if not any(n.startswith("word/header") for n in z.namelist()):
-                copy = Document(io.BytesIO(data))
-                copy.sections[0].header.paragraphs[0].text = "ЧЕРНОВИК · для проверки"
-                marked = io.BytesIO()
-                copy.save(marked)
-                data = marked.getvalue()
-                with zipfile.ZipFile(io.BytesIO(data)) as edited:
-                    for n in z.namelist():
-                        if n.startswith("word/media/"):
-                            require(
-                                edited.read(n) == z.read(n), "Потеря изображения", 409
-                            )
+        require(
+            draft["type"] != "offer" or bool(slots),
+            "Заполненное коммерческое предложение нельзя использовать как чистый бланк",
+            409,
+        )
+        data = raw if draft["type"]=="custom" and source.get("tableDerived") and not slots else forms.render(raw, values, slots)
+    data = mark_document_draft(data)
     require(0 < len(data) < 16 * 1024 * 1024, "Проверьте размер результата", 409)
     verify(data, draft, slots)
     return data
@@ -192,6 +240,8 @@ def read(con, p, draft):
     try:
         with zipfile.ZipFile(io.BytesIO(row[1])) as stored:
             forms.verify_passive(stored)
+            require(draft_privacy.is_redacted(stored) and visible_draft_mark(stored),
+                    "Черновик создан до проверки старых подписей, метаданных и маркировки. Пересоберите документ.",409)
     except HTTPException as exc:
         raise HTTPException(409, exc.detail) from exc
     except (ValueError, zipfile.BadZipFile, XMLSyntaxError) as exc:
@@ -237,6 +287,7 @@ def ensure(con, p, order, *, retry=False):
         draft["type"] in ("aosr", "custom", "correspondence")
         and draft["missing"]
         and not order.get("partial")
+        and not draft.get("layoutOnly")
     ):
         event(
             order, "Проверка", "Не хватает сведений. Нужен выбор о неполном черновике."

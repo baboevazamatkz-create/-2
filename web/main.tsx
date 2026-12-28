@@ -18,6 +18,7 @@ import {
   acceptance,
   accountMode,
   accountSession,
+  sessionKey,
   clearAccountSession,
   loginAccount,
   AppContext,
@@ -32,9 +33,11 @@ import {
   type State,
   type Page,
   type Layer,
+  type ChatTurn,
   type Context,
+  type UploadJob,
 } from './model'
-import { Canvas } from './Graph'
+import { Canvas, Composer } from './Graph'
 import { Panels } from './Panels'
 import { Documents, Orders, Specification } from './Pages'
 import '@fontsource-variable/inter'
@@ -44,7 +47,6 @@ import './workflow.css'
 
 function Sidebar() {
   const { p, page, state, go, open } = useApp()
-  const pending = p.docs.filter((d) => d.status === 'review').length
   const pinned = p.blocks.filter((b) => b.pinned)
   return (
     <aside>
@@ -67,16 +69,12 @@ function Sidebar() {
           const n =
             key === 'docs'
               ? p.docs.length
-              : key === 'review'
-                ? pending
-                : key === 'orders'
-                  ? p.drafts.length
-                  : 0
+              : key === 'orders' ? p.drafts.length : 0
           return (
             <button key={key} className={page === key ? 'active' : ''} onClick={() => go(key)}>
               <Icon />
               {title}
-              {n > 0 && <span className={'counter ' + (key === 'review' ? 'amber' : '')}>{n}</span>}
+              {n > 0 && <span className="counter">{n}</span>}
             </button>
           )
         })}
@@ -134,7 +132,52 @@ function App({ initial }: { initial: State }) {
   const [layers, setLayers] = useState<Layer[]>([])
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(0)
+  const chatKey = 'bis.chat.v1'
+  const [chats, setChats] = useState<Record<string, ChatTurn[]>>(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(chatKey) || '{}')
+      return saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? Object.fromEntries(Object.entries(saved).filter(([,turns]) => Array.isArray(turns)) ) as Record<string, ChatTurn[]> : {}
+    } catch { return {} }
+  })
+  const chatRunning = useRef(false)
+  const [chatBusy,setChatBusy] = useState(false)
+  const privateChatProjects = useRef(new Set<string>())
+  useEffect(() => {
+    if (hasSharedSources(state)) privateChatProjects.current.add(state.project.id)
+    // History is local to this tab, bounded, and not persisted for shared-source projects.
+    try {
+      sessionStorage.setItem(chatKey, JSON.stringify(Object.fromEntries(Object.entries(chats)
+        .filter(([project]) => !privateChatProjects.current.has(project))
+        .slice(-12).map(([project, turns]) => [project, turns.slice(-30).map(t => t.pending
+          ? {...t, pending:false, error:'Ответ не получен. Проверьте список поручений перед повторной отправкой.'} : t)]))))
+    } catch { /* A full/disabled browser store does not prevent in-memory chat. */ }
+  }, [chats, state])
   const [toggle, setToggle] = useState(false)
+  const [uploads, setUploads] = useState<UploadJob[]>([])
+  const live = useRef(true)
+  const uploadId = useRef(0)
+  const runningUploads = useRef(0)
+  type PendingUpload = { job: UploadJob; file: File }
+  const uploadQueue = useRef<PendingUpload[]>([])
+  const activeState = useRef(state)
+  activeState.current = state
+  const queueSession = useRef(sessionKey())
+  useEffect(() => {
+    live.current = true
+    const warn = (event: BeforeUnloadEvent) => {
+      if (runningUploads.current || uploadQueue.current.length) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => {
+      live.current = false
+      uploadQueue.current = []
+      window.removeEventListener('beforeunload', warn)
+    }
+  }, [])
   const timer = useRef<number>(0)
   const p = state.project,
     base = '/p/' + p.id
@@ -143,6 +186,19 @@ function App({ initial }: { initial: State }) {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setToast(''), 4000)
   }
+  // An inactive project's upload may finish just as its activation response
+  // is in flight. Re-read on activation so that response cannot hide new files.
+  const refreshedProject = useRef(p.id)
+  useEffect(() => {
+    if (refreshedProject.current === p.id) return
+    refreshedProject.current = p.id
+    let current = true
+    request('/workspace').then((next: State) => {
+      if (current) setState(prev => prev.project.id === p.id && next.project.id === p.id
+        && next.project.version > prev.project.version ? {...prev, project:next.project} : prev)
+    }).catch(() => { /* The activation response is still usable. */ })
+    return () => { current = false }
+  }, [p.id])
   const manifest = p.docs
     .filter((d) => d.status === 'confirmed')
     .map((d) => d.revision)
@@ -175,7 +231,7 @@ function App({ initial }: { initial: State }) {
     if (innerWidth < 1060) setToggle(false)
   }
   const close = () => setLayers((old) => old.slice(0, -1))
-  const save: Context['save'] = async (path, data, method = 'POST') => {
+  const save: Context['save'] = async (path, data, method = 'POST', onError) => {
     setBusy((n) => n + 1)
     try {
       const next: State = await request(path.startsWith('@') ? path.slice(1) : base + path, method, data)
@@ -188,42 +244,131 @@ function App({ initial }: { initial: State }) {
       )
       return next
     } catch (err) {
-      tell((err as Error).message)
+      const message = err instanceof Error ? err.message : 'Не удалось выполнить запрос'
+      tell(message)
+      onError?.(message)
     } finally {
       setBusy((n) => n - 1)
     }
   }
+  const markUpload = (id: number, changes: Partial<UploadJob>) => {
+    if (live.current) setUploads(old => old.map(job => job.id === id ? { ...job, ...changes, ...(changes.processed !== undefined ? {processed: Math.max(job.processed || 0, changes.processed)} : {}) } : job))
+  }
+  // Queue entries belong to their captured project/base, not the currently visible modal.
+  // Uploads use the server's existing independent transaction, never the global save spinner.
+  const pumpUploads = () => {
+    while (live.current && sessionKey() === queueSession.current && runningUploads.current < 2 && uploadQueue.current.length) {
+      const {job, file} = uploadQueue.current.shift()!
+      runningUploads.current += 1
+      markUpload(job.id, {status: 'processing'})
+      const data = new FormData()
+      data.set('file', file)
+      const serverJob = crypto.randomUUID()
+      const progressPath = '/p/' + encodeURIComponent(job.project) + '/uploads/' + serverJob + '/progress'
+      const timer = window.setInterval(() => {
+        if (live.current && sessionKey() === queueSession.current) void request(progressPath).then(v => {
+          if (v.total) markUpload(job.id, {processed:v.processed,total:v.total})
+        }).catch(() => {})
+      }, 2500)
+      void request('/p/' + encodeURIComponent(job.project) + '/upload?block=' + encodeURIComponent(job.block) + '&scope=' + encodeURIComponent(job.scope) + '&job=' + serverJob, 'POST', data)
+        .then((next: State) => {
+          if (!live.current || sessionKey() !== queueSession.current) return
+          if (!next.uploaded) throw new Error('Сервер не вернул загруженный документ')
+          // Project version is monotonically increased by the upload transaction.
+          // Do not switch project or overwrite newer edits, project-list/role state.
+          setState(prev => prev.project.id !== job.project || next.project.id !== job.project ||
+            prev.project.version > next.project.version ? prev : {
+              ...prev,
+              project: next.project,
+              organizationBindings: next.organizationBindings,
+              sharedSources: next.sharedSources,
+              sharedReadOnly: next.sharedReadOnly,
+              sharedArtifacts: next.sharedArtifacts,
+              sharedIndex: next.sharedIndex,
+            })
+          markUpload(job.id, {status:'done',doc:next.uploaded,duplicate:next.duplicate})
+
+        })
+        .catch(err => markUpload(job.id,{status:'failed',error:err instanceof Error ? err.message : 'Ошибка обработки'}))
+        .finally(() => { window.clearInterval(timer); runningUploads.current -= 1; pumpUploads() })
+    }
+  }
+  const enqueueUploads: Context['enqueueUploads'] = (files, block, scope) => {
+    if (files.length > 100 || files.length + runningUploads.current + uploadQueue.current.length > 100)
+      return tell('В очереди может быть не больше 100 файлов.')
+    const project = activeState.current.project
+    const entries = files.map(file => {
+      const job: UploadJob = {id:++uploadId.current,name:file.name,project:project.id,
+        projectName:project.blocks[0].name,block,blockName:project.blocks.find(b=>b.id===block)?.name || 'Автоматически',
+        scope,status:file.size > 50*1024*1024 ? 'failed' : 'queued',
+        ...(file.size > 50*1024*1024 ? {error:'Больше 50 МБ'} : {})}
+      if (job.status === 'queued') uploadQueue.current.push({job,file})
+      return job
+    })
+    setUploads(old => [...old.filter(j=>j.status==='queued'||j.status==='processing'),...old.filter(j=>j.status==='done'||j.status==='failed').slice(-100), ...entries])
+    pumpUploads()
+  }
+  const reviewUpload: Context['reviewUpload'] = async job => {
+    if (job.status !== 'done' || !job.doc) return
+    if (activeState.current.project.id !== job.project) {
+      if (!await save('@/p/'+encodeURIComponent(job.project)+'/activate',undefined)) return
+      go('canvas')
+      open({type:'document',id:job.doc})
+      return
+    }
+    setLayers(old => [...old.slice(0,-1), {type:'document',id:job.doc}])
+  }
+  const clearFinishedUploads = () => setUploads(old=>old.filter(j=>j.status==='queued'||j.status==='processing'))
   const file = async (path: string, name: string) => {
     try {
       download(await request(base + path, 'GET', undefined, true), name)
+      return true
     } catch (err) {
       tell((err as Error).message)
+      return false
     }
   }
-  const command: Context['command'] = async (query, task, proposal, formChoice) => {
-    if (busy || !query.trim()) return
-    const next = await save('/command', { query, task, proposal, formChoice, automatic: true, version: p.version })
+  const command: Context['command'] = async (query, task, proposal, formChoice, stayInDraft = false) => {
+    if (busy || chatRunning.current || !query.trim()) return
+    chatRunning.current = true
+    setChatBusy(true)
+    const project = p.id
+    const id = crypto.randomUUID()
+    const issuedSession = sessionKey()
+    const append = (changes: Partial<ChatTurn>) => {
+      if (!live.current || sessionKey() !== issuedSession) return
+      setChats(old => {
+        const turns = old[project] || []
+        return {...old, [project]: (turns.some(t => t.id === id)
+          ? turns.map(t => t.id === id ? {...t, ...changes} : t)
+          : [...turns, {id,query,...changes}]).slice(-30)}
+      })
+    }
+    if (hasSharedSources(state)) privateChatProjects.current.add(project)
+    append({pending:true})
+    if (!stayInDraft) setLayers([])
+    try {
+    let failure = 'Не удалось выполнить поручение. Повторите попытку.'
+    const previous = chats[project]?.at(-1)?.result?.context
+    const next = await save('/command', { query, task, proposal, formChoice, context: previous || undefined, automatic: true, version: p.version }, 'POST', (message) => {failure=message})
     const result = next?.result
-    if (!next || !result) return
-    const draft = next.project.drafts.find((d) => d.id === result.draft)
-    if (result.kind === 'spec') return go('spec')
-    if (result.kind === 'search') return open({ type: 'search', query })
-    if (draft) {
-      if (result.kind === 'download' && draft.artifact.sha256)
-        await file('/orders/' + draft.id + '/word', 'Черновик · ' + draft.title + '.docx')
-      if (result.kind === 'package' && draft.artifact.sha256)
-        await file('/orders/' + draft.id + '/package', 'ПТО · ' + draft.title + '.zip')
-      if (result.answer) tell(result.answer)
-      const layers: Layer[] = [{ type: 'draft', id: draft.id }]
-      if (result.focus)
-        layers.push({
-          type: 'document',
-          id: result.focus.doc,
-          ref: result.focus.ref,
-          field: result.focus.field,
-        })
-      setLayers(layers)
-    } else open({ type: 'answer', query, outcome: result })
+    if (!next || !result) {
+      append({pending:false,error:failure})
+      return
+    }
+    append({pending:false,result})
+    const draft = next.project.drafts.find(d => d.id === result.draft)
+    if ((result.kind === 'download' || result.kind === 'package') && draft?.artifact.sha256) {
+      if (!live.current || activeState.current.project.id !== project || sessionKey() !== issuedSession) {
+        append({notice:'Скачивание не начато: открыт другой проект. Откройте черновик после возврата к проекту.'})
+      } else {
+        const word = result.kind === 'download'
+        const ok = await file('/orders/' + draft.id + (word ? '/word' : '/package'),
+          (word ? 'Черновик · ' : 'ПТО · ') + draft.title + (word ? '.docx' : '.zip'))
+        append({notice:ok ? 'Файл передан браузеру для скачивания.' : 'Не удалось скачать файл. Откройте текущую редакцию черновика и повторите попытку.'})
+      }
+    }
+    } finally { chatRunning.current = false; if (live.current) setChatBusy(false) }
   }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
@@ -241,7 +386,7 @@ function App({ initial }: { initial: State }) {
   }, [])
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
-  const value = { connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy }
+  const value = { chat: chats[p.id] || [], chatBusy, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
@@ -267,6 +412,10 @@ function App({ initial }: { initial: State }) {
                 <span>Поиск</span>
                 <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} K</kbd>
               </button>
+              <button className="btn" title="Очередь загрузки" aria-label="Очередь загрузки" onClick={() => open({ type: 'uploads' })}>
+                <Upload size={16} />
+                <span>Очередь {uploads.filter(j=>j.status==='processing'||j.status==='queued').length || ''}</span>
+              </button>
               <button className="btn" onClick={() => open({ type: 'upload' })} title="Загрузить">
                 <Upload />
                 <span>Загрузить</span>
@@ -286,6 +435,7 @@ function App({ initial }: { initial: State }) {
           ) : (
             <Documents key={page} />
           )}
+          {page !== 'canvas' && page !== 'orders' && <div className="workspace-chat"><Composer key={p.id}/></div>}
         </main>
       </div>
       {layers.map((l, i) => (
@@ -341,7 +491,7 @@ function LoginScreen({ notice = '' }: { notice?: string }) {
   </div>
 }
 const root = createRoot(document.getElementById('root')!)
-function showLogin(notice = '') { root.render(<LoginScreen key={notice} notice={notice} />) }
+function showLogin(notice = '') { try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ } root.render(<LoginScreen key={notice} notice={notice} />) }
 window.addEventListener('bis-auth-expired', () => showLogin('Сессия истекла или отозвана. Войдите заново.'))
 if (accountMode && !accountSession()) showLogin()
 else {

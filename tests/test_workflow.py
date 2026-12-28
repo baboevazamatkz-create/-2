@@ -174,17 +174,17 @@ class TestWorkspace(unittest.TestCase):
         self.assertEqual(len(self.p["docs"]), 1)
         b = self.upload("Реквизиты.docx", word("Заказчик: Организация Б"))
         self.assertEqual(b["version"], 2)
-        self.assertIn("Организация А", self.order()["body"])
+        self.assertIn("Организация А", self.order(template="builtin")["body"])
         self.confirm(b)
-        self.assertNotIn("Организация А", self.order()["body"])
+        self.assertNotIn("Организация А", self.order(template="builtin")["body"])
         self.confirm(
             self.upload("Второй договор.txt", "Заказчик: Организация В".encode())
         )
-        draft = self.order()
+        draft = self.order(template="builtin")
         self.assertIsNone(draft["fields"]["Заказчик"])
         self.assertEqual(len(draft["values"]["Заказчик"]), 2)
         key = draft["values"]["Заказчик"][0]["id"]
-        self.assertIn("Организация В", self.order(selections={"Заказчик": key})["body"])
+        self.assertIn("Организация В", self.order(template="builtin", selections={"Заказчик": key})["body"])
 
     def test_specification_numeric_export_and_sources(self):
         self.assertEqual(len(self.p["spec"]), 4)

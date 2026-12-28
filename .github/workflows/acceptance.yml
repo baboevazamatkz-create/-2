@@ -134,6 +134,12 @@ jobs:
           $chrome = node --input-type=module -e 'import {chromium} from "@playwright/test"; console.log(chromium.executablePath())'
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $chrome)) { throw 'Chromium not found' }
           "CHROMIUM_PATH=$chrome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Rebuild existing Windows installation without redownloading
+        if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          cmd.exe /d /c REBUILD-BIS-TEST.cmd --build-only
+          if ($LASTEXITCODE -ne 0) { throw 'Incremental user rebuild failed' }
       - name: Native one-click no-login test launcher
         if: ${{ !cancelled() && steps.prepare_windows.outcome == 'success' }}
         shell: pwsh

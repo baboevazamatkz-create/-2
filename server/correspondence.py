@@ -32,23 +32,79 @@ def text(value):
     return value
 
 
-def eligible(graph, doc):
+def own_scope_identity(graph):
+    """The explicitly selected organization base can precede a company card.
+
+    Never infer a legal organization or transfer a participant's document.
+    This fallback is owner/project local and usable for draft layout only.
+    """
     own = graph.p.get("own")
-    orgs = [
-        b["id"]
-        for b in graph.blocks.values()
-        if b["type"] == "organization" and b["id"] in doc["blocks"]
-    ]
+    if own:
+        return own if own in graph.blocks and graph.blocks[own]["type"] == "organization" else ""
+    if not any(b["type"] == "organization" for b in graph.blocks.values()):
+        return "organization-base-" + graph.p["id"]
+    return ""
+
+
+def own_scope_name(graph):
+    own = graph.p.get("own")
+    return graph.blocks[own]["name"] if own and own in graph.blocks else ""
+
+
+def own_scope_document(graph, doc):
+    identity = own_scope_identity(graph)
+    if not identity or doc["scope"] != "organization":
+        return False
+    own = graph.p.get("own")
+    if own:
+        orgs = [b["id"] for b in graph.blocks.values()
+                if b["type"] == "organization" and b["id"] in doc["blocks"]]
+        return orgs == [own]
+    # A root-only document in the organization base is a provisional layout.
+    # No facts, shared documents or participant affiliations are inferred.
+    return (not doc.get("shared") and doc["status"] in {"review", "confirmed"}
+            and doc.get("scopeExplicit", True)
+            and set(doc["blocks"]) == {graph.p["blocks"][0]["id"]})
+
+
+def eligible(graph, doc):
     bodies = [s for s in doc.get("slots", []) if s["key"] == BODY]
     return (
-        bool(own)
-        and own == graph.company
-        and orgs == [own]
-        and doc["scope"] == "organization"
+        own_scope_document(graph, doc)
         and doc["kind"] == "letter_form"
         and len(bodies) == 1
         and bodies[0]["part"] == "word/document.xml"
     )
+
+
+def prefer_native_stationery(graph, intent):
+    """A specialized letter intent must not bypass a user's local stationery."""
+    from .evidence import current_document
+    from .letter_sample import possible
+    dedicated = "pause_form" if intent == "letter" else "delay_form"
+    if any(d["kind"] == dedicated and own_scope_document(graph,d)
+           and current_document(graph.p["id"],d) for d in graph.docs):
+        return False
+    # A reviewed native form deliberately set up before the organization-base
+    # workflow remains usable for its typed document; this is not a builtin.
+    if not graph.p.get("own") and not any(
+        d["scope"] == "organization" and d.get("scopeExplicit") for d in graph.p["docs"]
+    ) and any(d["kind"] in {dedicated, "letter_form"} and d.get("slots")
+               and not d.get("shared") and current_document(graph.p["id"],d)
+               for d in graph.docs):
+        return False
+    if any(own_scope_document(graph,d) and
+           (d["kind"] == "letter_form" or possible(d))
+           for d in graph.docs + graph.pending):
+        return True
+    # A blank real project has no educational scenario to fall back on.
+    # Explicit organization-base placement likewise takes precedence over
+    # a generic built-in form, even when the file requires clarification.
+    return (len(graph.blocks) == 1 or any(
+        d["scope"] == "organization" and not d.get("shared")
+        and d.get("scopeExplicit") and d["status"] in {"review","confirmed"}
+        for d in graph.p["docs"]
+    ))
 
 
 def assertion(value):
@@ -62,3 +118,203 @@ def assertion(value):
         "key": BODY,
         "value": MARKER + "\n\n" + value,
     }
+
+
+def _native_candidates(graph):
+    """Only native, pending, explicitly classified own letterheads."""
+    from .evidence import current_document
+    from .documents import ordinary_stationery
+
+    if graph.blocked or graph.conflicts:
+        return []
+    replaced = {d.get("replaces") for d in graph.p["docs"]}
+    return [
+        d for d in graph.pending
+        if d["status"] == "review" and not d.get("shared")
+        and d["kind"] == "letter_form" and d["scope"] == "organization"
+        and ordinary_stationery(d)
+        and d["id"] not in replaced
+        and d["name"].lower().endswith(".docx")
+        and own_scope_document(graph, d)
+        and current_document(graph.p["id"], d)
+    ]
+
+
+def recognized_layouts(graph, selected=""):
+    """Separate, local automatic draft layout; never a confirmed document."""
+    candidates = _native_candidates(graph)
+    if selected:
+        candidates = [d for d in candidates if d["id"] == selected]
+    elif len(candidates) != 1:
+        return []
+    return [
+        d for d in candidates
+        if d.get("letterLayout") == {
+            "revision": d["revision"], "digest": d["digest"],
+            "blocks": sorted(d["blocks"]), "own": own_scope_identity(graph),
+        }
+        and eligible(graph, d)
+    ]
+
+
+def suggestion(graph):
+    from .evidence import current_document
+
+    if recognized_layouts(graph) or any(
+        eligible(graph, d) and current_document(graph.p["id"], d) for d in graph.docs
+    ):
+        return None
+    docs = _native_candidates(graph)
+    if len(docs) != 1:
+        return None
+    doc = docs[0]
+    body = [s for s in doc.get("slots", []) if s["key"] == BODY]
+    if not body:
+        body = [s for s in doc.get("slots", []) if s.get("plainBody") and not s["key"]]
+    if len(body) != 1 or body[0]["part"] != "word/document.xml":
+        return None
+    slot = body[0]
+    return dict(
+        id=doc["id"], revision=doc["revision"], digest=doc["digest"],
+        title=doc["name"], query=graph.query, slot=slot["id"], ref=slot.get("ref", slot["id"]),
+        layoutOnly=True,
+    )
+
+
+def recognize_layout(graph):
+    """Select a uniquely supported stationery layout for an ordinary draft only."""
+    from .projects import uid
+
+    candidate = suggestion(graph)
+    if not candidate:
+        return None
+    doc = next(d for d in graph.pending if d["id"] == candidate["id"])
+    slot = next(s for s in doc["slots"] if s["id"] == candidate["slot"])
+    slot["key"] = BODY
+    doc["revision"] = uid()
+    doc["letterLayout"] = dict(
+        revision=doc["revision"], digest=doc["digest"],
+        blocks=sorted(doc["blocks"]), own=own_scope_identity(graph),
+    )
+    return doc
+
+
+def _sample_candidates(graph):
+    from .letter_sample import possible
+    from .evidence import current_document
+
+    if graph.blocked or graph.conflicts or not own_scope_identity(graph):
+        return []
+    replaced = {d.get("replaces") for d in graph.p["docs"]}
+    return [
+        d for d in graph.pending + graph.docs
+        if not d.get("shared") and d["id"] not in replaced
+        and d["scope"] == "organization"
+        and own_scope_document(graph, d)
+        and current_document(graph.p["id"], d) and possible(d)
+    ]
+
+
+def _named_sample(graph, docs):
+    from .evidence import mentioned
+    from .matching import form_reference, named_form
+    # Explicit cues use exact filename; a casual mention can be ambiguous.
+    found = [d for d in docs if (named_form(d, graph.query) if form_reference(graph.query)
+                                  else mentioned(d["name"], graph.query))]
+    return found[0] if len(found) == 1 else None
+
+
+def sample_options(graph):
+    from .evidence import ref
+    result=[]
+    for d in _sample_candidates(graph)[:8]:
+        loc=next((r["ref"] for r in d.get("layout",[]) if r["ref"].startswith("Абзац") and r["text"]), "Оригинал")
+        result.append({**ref(d,loc), "provisional":d["status"]=="review"})
+    return result
+
+
+def _member_list(docs):
+    return sorted((d["id"], d["revision"], d["digest"]) for d in docs)
+
+
+def derived_layouts(graph, selected=""):
+    docs = _sample_candidates(graph)
+    members = [list(x) for x in _member_list(docs)]
+    named = _named_sample(graph, docs)
+    if not selected and named:
+        selected = named["id"]
+    result = []
+    for d in docs:
+        if selected and d["id"] != selected:
+            continue
+        meta = d.get("letterDerived")
+        if not meta or (
+            meta["revision"] != d["revision"] or meta["digest"] != d["digest"]
+            or meta["own"] != own_scope_identity(graph) or meta["blocks"] != sorted(d["blocks"])
+            or meta.get("companyName","") != own_scope_name(graph)
+            or not selected and meta["members"] != members
+            or not selected and meta.get("explicit") and (
+                not _named_sample(graph,docs) or _named_sample(graph,docs)["id"] != d["id"]
+            )
+        ):
+            continue
+        # These are not actual extracted facts. Never put this projection in
+        # graph.docs or any search/index/share path.
+        result.append(dict(d, kind="letter_form", layout=meta["layout"], slots=meta["slots"],
+                           facts=[], derivedLayout=True))
+    return result
+
+
+def recognize_sample(graph, load_original):
+    from . import letter_sample
+
+    docs = _sample_candidates(graph)
+    named = _named_sample(graph, docs)
+    if not named and (_native_candidates(graph) or any(eligible(graph,d) for d in graph.docs)):
+        return None
+    if derived_layouts(graph):
+        return None
+    if not 1 <= len(docs) <= 12 and not named:
+        return None
+    chosen = [named] if named else docs
+    if sum(d["size"] for d in chosen) > 48 * 1024 * 1024:
+        return None
+    inspected = []
+    for d in chosen:
+        raw = load_original(d)
+        sample = letter_sample.safe_inspect(raw)
+        if sample is None:
+            if named or letter_sample.raw_letter_state(raw) != "nonletter":
+                return None
+            continue
+        inspected.append((d,raw,sample))
+    if not inspected:
+        return None
+    company_name=own_scope_name(graph)
+    if len({letter_sample.equivalence(s,company_name) for _,_,s in inspected}) != 1:
+        return None
+    # Identical stationery geometry/branding (including any top image hash) permit
+    # use of a representative; never select based on its old content.
+    doc, raw, sample = min(inspected,key=lambda x:x[0]["id"])
+    derived = letter_sample.derive(raw, preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))), company_name=company_name)
+    if not derived:
+        return None
+    doc["letterDerived"] = dict(
+        revision=doc["revision"], digest=doc["digest"], own=own_scope_identity(graph),
+        blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
+        fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
+        brandRetained=derived["brandRetained"], companyName=company_name,
+        explicit=bool(named),
+        layout=derived["layout"], slots=derived["slots"],
+    )
+    return doc
+
+def named_derived(graph):
+    docs = _sample_candidates(graph)
+    named = _named_sample(graph, docs)
+    if named and derived_layouts(graph, named["id"]):
+        return named["id"]
+    return ""
+
+def requested_sample(graph):
+    return _named_sample(graph, _sample_candidates(graph))

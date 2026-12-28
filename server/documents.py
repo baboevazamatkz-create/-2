@@ -41,40 +41,98 @@ FORMS = {k for k in KINDS if k.endswith("_form")}
 SITES = {"object", "section", "part"}
 
 
+def ordinary_stationery(d):
+    """Recognise a blank letter layout, not a completed document or legal form."""
+    if not d["name"].lower().endswith(".docx") or d.get("scope") != "organization":
+        return False
+    rows = d.get("layout", [])
+    body = [r["text"].strip() for r in rows if r["ref"].startswith("Абзац") and r["text"].strip()]
+    frame = [r["text"].strip() for r in rows if "колонтитул" in r["ref"].lower() and r["text"].strip()]
+    if re.search(r"\b(?:приказ|доверенност|договор|акт|протокол|график|смет|сертификат|паспорт|ведомост|входящ|образец|архивн)\w*", d["name"], re.I):
+        return False
+    # Body may carry outgoing correspondence labels, but never a substantive
+    # previous letter, contract, order or act. Fixed form labels and standard
+    # placeholders are allowed; arbitrary prose is not.
+    label = re.compile(
+        r"^(?:исходящая корреспонденция|бланк(?: письма)?|письмо|"
+        r"(?:исх(?:одящий)?\.?|вх\.?|номер|№|дата|адресат|кому|от кого|"
+        r"тема|подпись|подписант|исполнитель|контакт(?:ы)?|тел(?:ефон)?\.?|"
+        r"руководитель|директор|генеральный директор)\s*[:№._—– -]*"
+        r"(?:\{\{[^{}]+\}\}|\[\[[^\[\]]+\]\]|_+|[ .№—–-]*)?)$",
+        re.I,
+    )
+    if any(not label.fullmatch(t) and not re.fullmatch(r"\{\{[^{}]+\}\}|\[\[[^\[\]]+\]\]|_+", t) for t in body):
+        return False
+    slots = d.get("slots", [])
+    explicit = [s for s in slots if s["key"] == "Текст письма"]
+    empty = [s for s in slots if s.get("plainBody") and not s["key"]]
+    target = explicit or empty
+    if len(target) != 1 or target[0]["part"] != "word/document.xml":
+        return False
+    return bool(
+        re.search(r"бланк|шапка|исходящ|корреспонденц", d["name"], re.I)
+        or any(re.search(r"исходящая корреспонденция|бланк письма", t, re.I) for t in body)
+        or any(re.search(r"\b(?:ООО|АО|ОАО|ПАО|ИП|ТОО|ИНН|КПП|БИН)\b|фирменн|организаци|компани|@|телефон", t, re.I) for t in frame)
+    )
+
+
 def classify(d):
     name = d["name"].lower()
     text = "\n".join(l["text"] for l in d["lines"][:100]).lower()
     head = text[:650]
     source = head + " " + name
     keys = {f["key"] for f in d["facts"]}
+    slots = [s for s in d.get("slots", []) if not s.get("plainBody")]
+    if d.get("slots") and not slots and re.search(r"бланк|шапка|письм|корреспонденц", name) and name.endswith(".docx"):
+        if not re.search(r"образец|входящ|архивн|пример заполн", source):
+            return "letter_form"
     if re.search(r"образец|входящ|архивн|пример заполн", source):
         return "archive"
     if (
-        not d.get("slots")
+        not slots
         and re.search("коммерческ.*предложени|\\bкп\\b", name)
         and name.endswith(".docx")
     ):
         return "offer_form"
-    if d.get("slots") or "{{" in text or "[[" in text:
+    if slots or "{{" in text or "[[" in text:
         if re.search(r"^\s*(?:приказ|доверенност)", head[:70]):
+            # A blank order can be stationery, never a mandate. Require
+            # explicit labels and markers, rather than an empty signature
+            # line in an already issued order. The general review and
+            # source-scope checks still apply.
+            explicit = [s for s in slots if s["raw"].startswith(("{{", "[["))]
+            if (
+                name.endswith(".docx")
+                and not d["facts"]
+                and len(explicit) >= 2
+                and len(explicit) == len(slots)
+            ):
+                return "custom_form"
             return "archive"
-        if d.get("slots"):
-            source = head
-        if re.search("коммерческ.{0,10}предложени", source):
+        if slots:
+            # Direct native title, rather than generic words anywhere in the
+            # content/field labels. E.g. "Реестр писем" is not correspondence.
+            title = next((l["text"].strip().lower() for l in d.get("layout", [])
+                          if l["ref"].startswith("Абзац") and "ячейка" not in l["ref"]
+                          and l["text"].strip() and not re.search(r"\{\{|\[\[|_{3,}", l["text"])
+                          and not re.match(r"^\s*(?:ооо|тоо|ао|оао|пао|ип)\b", l["text"], re.I)), "")
+            source = title or head
+        if re.match(r"^коммерческ.{0,10}предложени", source) or any(s["key"] == "Текст предложения" for s in slots):
             return "offer_form"
-        if re.search("аоср|освидетельствовани.{0,10}скрыт", source):
+        if re.match(r"^(?:аоср\b|акт\w*\s+(?:освидетельствовани\w*\s+)?скрыт\w*)", source):
             return "aosr_form"
-        if "опор" in source and ("монтаж" in source or "{{опора" in text):
+        if re.match(r"^акт\w*\b", source) and "опор" in source and ("монтаж" in source or "{{опора" in text):
             return "act_form"
-        if "приостанов" in source:
+        is_letter = bool(re.match(r"^(?:письм\w*|уведомлени\w*|исходящая корреспонденция|бланк(?: письма)?|текст обращения)\b", source))
+        if is_letter and "приостанов" in source:
             return "pause_form"
-        if "перенос" in source and "срок" in source:
+        if is_letter and "перенос" in source and "срок" in source:
             return "delay_form"
-        if re.search(r"письм|уведомлени|текст обращения", source) or re.match(
-            r"^бланк\s*(?:\n|$)", source
-        ):
+        if is_letter or any(s["key"] == "Текст письма" for s in slots):
             return "letter_form"
-        if d.get("slots") and name.endswith(".docx"):
+        if ordinary_stationery(d):
+            return "letter_form"
+        if slots and name.endswith(".docx"):
             return "custom_form"
         return "archive"
     if re.match(r"^договор\b", name) and not re.search("субподряд|соглашени", name):
@@ -107,6 +165,8 @@ def classify(d):
         return "contract"
     if "Объект" in keys:
         return "record"
+    if ordinary_stationery(d):
+        return "letter_form"
     return "other"
 
 
@@ -170,6 +230,10 @@ def attach(p, doc, ids):
     require(
         ids and set(ids) <= {b["id"] for b in p["blocks"]}, "Выберите существующий блок"
     )
+    if set(doc.get("blocks", [])) != set(ids):
+        doc.pop("letterLayout", None)
+        doc.pop("letterDerived", None)
+        doc.pop("tableDerived", None)
     doc["blocks"] = list(dict.fromkeys(ids))
 
 
@@ -351,8 +415,14 @@ def review(p, key, decision, role):
                 loc in slots and (not field or field in KEYS),
                 "Неизвестное место или поле формы",
             )
+            if slots[loc].get("plainBody"):
+                require(not field or (kind == "letter_form" and field == "Текст письма"),
+                        "Пустой абзац можно назначить только текстом письма")
             slots[loc]["key"] = field
         if slots:
+            require(sum(s["key"] == "Текст письма" for s in slots.values()) <= 1 or
+                    not any(s.get("plainBody") for s in slots.values()),
+                    "Выберите только один абзац для текста письма")
             doc["slots"] = list(slots.values())
         if decision.replaces:
             old = find(p["docs"], decision.replaces)
@@ -399,6 +469,9 @@ def review(p, key, decision, role):
         group_pdf_work(doc, facts)
         doc["facts"] = facts
     doc.setdefault("history", []).append(previous)
+    doc.pop("letterLayout", None)
+    doc.pop("letterDerived", None)
+    doc.pop("tableDerived", None)
     doc.update(status=decision.status, revision=uid(), checked=now(), reviewer=role)
 
 

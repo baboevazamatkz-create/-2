@@ -51,12 +51,12 @@ export function describe(b: Block) {
 export const nav = {
   canvas: ['Схема проекта', Network],
   docs: ['Документы', Files],
-  review: ['Проверка', FileCheck2],
   orders: ['Поручения', ClipboardList],
   spec: ['Спецификация', SquareStack],
 } satisfies Record<string, [string, LucideIcon]>
 export type Page = keyof typeof nav
 export type Doc = {
+  demoSource?: boolean
   id: string
   name: string
   status: 'confirmed' | 'review' | 'rejected'
@@ -72,6 +72,13 @@ export type Doc = {
   scope: string
   replaces?: string
 }
+// Warnings remain attached to the exact document revision even after factual review.
+export function readingIncomplete(doc: Pick<Doc, 'warnings'>) {
+  return (doc.warnings || []).some((warning) =>
+    /не (?:прочитан|распознан|выполнено|завершено|найден)|не включены в поиск|неполное распознавание|прочитан частично|ограничено|прочитан[ыа]? перв|разделите документ|координаты страницы различаются|скрытый лист|пересекается с текстовым слоем/i.test(warning),
+  )
+}
+
 export type Fact = {
   key: string
   value: string
@@ -97,14 +104,14 @@ export type FormProfile = {
 export type Detail = Doc & {
   digest?: string
   formProfile?: FormProfile
-  slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number }[]
+  slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number; plainBody?: boolean }[]
   history?: { reviewer?: string; status: string; checked?: string }[]
   uncertain?: string[]
-  lines: { ref: string; text: string }[]
+  lines: { ref: string; text: string; cells?: { ref:string; column:number; span:number; text:string; anchor:string }[]; context?: { ref:string; text:string; relation:string }[] }[]
   facts: Fact[]
   items: (Item & { ref: string })[]
 }
-export type Source = { doc: string; name: string; ref: string; version: number }
+export type Source = { doc: string; name: string; ref: string; version: number; revision?: string; provisional?: boolean; warning?: string }
 export type Result = Source & { text: string }
 type Value = Source & {
   id: string
@@ -179,6 +186,7 @@ export type Project = {
 }
 export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
+  context?: string | null
   formSuggestion?: (FormChoice & { title: string; query: string }) | null
   kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'package' | 'clarify'
   intent: string
@@ -276,6 +284,7 @@ export type Layer = {
     | 'roles'
     | 'add'
     | 'upload'
+    | 'uploads'
     | 'block'
     | 'edit'
     | 'document'
@@ -293,7 +302,25 @@ export type Layer = {
   field?: string
   ref?: string
 }
+export type UploadJob = {
+  id: number
+  name: string
+  project: string
+  projectName: string
+  block: string
+  blockName: string
+  scope: string
+  status: 'queued' | 'processing' | 'done' | 'failed'
+  doc?: string
+  duplicate?: boolean
+  processed?: number
+  total?: number
+  error?: string
+}
+export type ChatTurn = { id: string; query: string; result?: Outcome; pending?: boolean; error?: string; notice?: string }
 export type Context = {
+  chat: ChatTurn[]
+  chatBusy: boolean
   state: State
   p: Project
   base: string
@@ -303,10 +330,14 @@ export type Context = {
   close: () => void
   tell: (text: string) => void
   busy: boolean
-  save: (path: string, data?: unknown, method?: string) => Promise<State | undefined>
-  file: (path: string, name: string) => Promise<void>
-  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice) => Promise<void>
+  save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void) => Promise<State | undefined>
+  file: (path: string, name: string) => Promise<boolean>
+  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
   connected: (v: boolean) => void
+  uploads: UploadJob[]
+  enqueueUploads: (files: File[], block: string, scope: string) => void
+  reviewUpload: (job: UploadJob) => Promise<void>
+  clearFinishedUploads: () => void
 }
 export const AppContext = createContext<Context>(null!)
 export const useApp = () => useContext(AppContext)
@@ -349,6 +380,7 @@ const auth = accountMode
       ? 'stroysvod.bis2.lab'
       : 'stroysvod.session'
 const authStore = accountMode ? sessionStorage : localStorage
+export const sessionKey = () => authStore.getItem(auth)
 export const accountSession = () => accountMode && Boolean(authStore.getItem(auth))
 export function clearAccountSession() {
   if (accountMode) authStore.removeItem(auth)
@@ -373,6 +405,7 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
   if (!res.ok) {
     if (res.status === 401 && authStore.getItem(auth) === token) {
       authStore.removeItem(auth)
+      try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
       if (accountMode && path !== '/auth/login') window.dispatchEvent(new Event('bis-auth-expired'))
     }
     const body = await res.json().catch(() => null)
@@ -384,6 +417,7 @@ export async function start(): Promise<State> {
   if (authStore.getItem(auth)) return request('/workspace')
   if (accountMode) throw new Error('Войдите в аккаунт')
   const { token, ...state } = await request('/session', 'POST')
+  try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
   authStore.setItem(auth, token)
   return state
 }

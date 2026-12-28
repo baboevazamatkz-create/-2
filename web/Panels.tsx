@@ -96,8 +96,13 @@ function Projects({ create }: { create: boolean }) {
   const [name, setName] = useState(''),
     [city, setCity] = useState('')
   const input = useRef<HTMLInputElement>(null)
+  const switching = useRef(false)
   const submit = async (path: string, data?: unknown) => {
-    if (await save('@' + path, data)) go('canvas')
+    if (busy || switching.current) return
+    switching.current = true
+    try {
+      if (await save('@' + path, data)) go('canvas')
+    } finally { switching.current = false }
   }
   const load = async (f: File) => {
     if (f.size > 500000) return tell('Размер проекта превышает 500 КБ')
@@ -155,6 +160,7 @@ function Projects({ create }: { create: boolean }) {
           {state.projects.map((item, i) => (
             <button
               key={item.id}
+              disabled={busy}
               className={item.id === p.id ? 'chosen' : ''}
               onClick={() => submit('/p/' + item.id + '/activate')}
             >
@@ -359,50 +365,23 @@ function BlockView({ b }: { b: Block }) {
     </Modal>
   )
 }
+const MAX_FILE_MIB = 50
+
 function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string }) {
   const [scope, setScope] = useState(initialScope || '')
-  const { p, save, open, go, close, tell } = useApp()
+  const { p, open, close, enqueueUploads, uploads } = useApp()
   const [block, setBlock] = useState(id || '')
-  const [pending, setPending] = useState('')
-  const [log, setLog] = useState<string[]>([])
   const input = useRef<HTMLInputElement>(null),
     folder = useRef<HTMLInputElement>(null)
-  async function upload(files: FileList | null) {
-    if (!files?.length || pending) return
-    const list = Array.from(files)
-    if (list.length > 100) return tell('Выберите до 100 файлов')
-    const ids: string[] = []
-    setLog([])
-    for (const f of list) {
-      setPending(list.indexOf(f) + 1 + ' / ' + list.length + ' · ' + f.name)
-      const data = new FormData()
-      data.set('file', f)
-      const result =
-        f.size <= 12582912
-          ? await save('/upload?block=' + encodeURIComponent(block) + '&scope=' + scope, data)
-          : null
-      const status = result?.duplicate
-        ? 'Уже загружен'
-        : result
-          ? 'Обработан'
-          : f.size > 12582912
-            ? 'Больше 12 МБ'
-            : 'Ошибка обработки'
-      setLog((old) => [...old, status + ' · ' + f.name])
-      if (result?.uploaded) ids.push(result.uploaded)
-    }
-    setPending('')
-    if (list.length === 1 && ids.length) {
-      close()
-      open({ type: 'document', id: ids[0] })
-    } else if (ids.length) tell('Обработано файлов: ' + ids.length + ' из ' + list.length)
+  function upload(files: FileList | null) {
+    if (files?.length) enqueueUploads(Array.from(files), block, scope)
   }
   return (
     <Modal title="Загрузить документы">
       <div className="pad stack">
         <label>
           База документов
-          <select disabled={!!pending} value={scope} onChange={(e) => setScope(e.target.value)}>
+          <select value={scope} onChange={(e) => setScope(e.target.value)}>
             <option value="">Определить автоматически</option>
             <option value="knowledge">База знаний</option>
             <option value="organization">База организации</option>
@@ -411,7 +390,7 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
         </label>
         <label>
           Куда добавить
-          <select disabled={!!pending} value={block} onChange={(e) => setBlock(e.target.value)}>
+          <select value={block} onChange={(e) => setBlock(e.target.value)}>
             <option value="">Определить блоки автоматически</option>
             {p.blocks.map((b) => (
               <option key={b.id} value={b.id}>
@@ -421,7 +400,6 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
           </select>
         </label>
         <button
-          disabled={!!pending}
           className="dropzone"
           onClick={() => input.current?.click()}
           onDragOver={(e) => e.preventDefault()}
@@ -431,8 +409,8 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
           }}
         >
           <Upload />
-          <b>{pending ? 'Чтение данных…' : 'Выберите файлы или перетащите сюда'}</b>
-          <small>{pending || 'PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до 12 МБ каждый'}</small>
+          <b>Выберите файлы или перетащите сюда</b>
+          <small>{`PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до ${MAX_FILE_MIB} МБ каждый`}</small>
         </button>
         <input
           hidden
@@ -456,11 +434,11 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
             e.target.value = ''
           }}
         />
-        <button className="btn" disabled={!!pending} onClick={() => folder.current?.click()}>
+        <button className="btn" onClick={() => folder.current?.click()}>
           <FolderOpen />
           Загрузить папку
         </button>
-        {!pending && (
+        {(
           <button className="source" onClick={() => open({ type: 'projects' })}>
             <FileJson size={16} /> Импорт схемы проекта из JSON
           </button>
@@ -469,24 +447,39 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
           Используйте тестовые данные. Распознавание выполняется на сервере приложения. В черновики попадут
           только подтверждённые значения.
         </p>
-        {log.length > 0 && (
-          <>
-            <div className="log">
-              {log.map((s, i) => (
-                <div key={i}>{s}</div>
-              ))}
-            </div>
-            {!pending && (
-              <button className="btn primary" onClick={() => go('review')}>
-                Перейти к проверке
-              </button>
-            )}
-          </>
-        )}
+        <UploadRows jobs={uploads.filter(j=>j.project===p.id && j.scope===scope && j.block===block)} />
+        <div className="row">
+          <button className="btn" onClick={() => open({type:'uploads'})}>Очередь загрузки</button>
+          <button className="btn primary" onClick={close}>Продолжить работу</button>
+        </div>
+        <small>Файлы добавляются в фоновую очередь. Можно закрыть окно и загрузить документы в другую базу. Не закрывайте и не обновляйте вкладку до окончания обработки.</small>
       </div>
     </Modal>
   )
 }
+function UploadRows({jobs}: {jobs: ReturnType<typeof useApp>['uploads']}) {
+  const {reviewUpload,busy,p} = useApp()
+  const scopes: Record<string,string> = {knowledge:'База знаний',organization:'База организации',project:'База проекта','':'Автоматически'}
+  const label = {queued:'Ожидает',processing:'Обрабатывается',done:'Загружен',failed:'Ошибка'}
+  return <>{jobs.map(job => <div className="notice" key={job.id} data-testid="upload-job">
+        <b>{job.name}</b>
+        <div>{job.projectName} · {scopes[job.scope] || job.scope} · {job.blockName}</div>
+        <div>{job.duplicate ? 'Уже загружен' : label[job.status]}{job.status==='processing' && job.total ? ' · страницы '+job.processed+' из '+job.total : ''}{job.error ? ' · '+job.error : ''}</div>
+        {job.doc && <button className="btn" disabled={busy} onClick={()=>void reviewUpload(job)}>{job.project===p.id ? 'Открыть и проверить' : 'Перейти к проекту и проверить'}</button>}
+      </div>)}</>
+}
+function UploadQueue() {
+  const {uploads, clearFinishedUploads} = useApp()
+  return <Modal title="Очередь загрузки">
+    <div className="pad stack">
+      <p>Обработка продолжается при переходе между разделами. Одновременно обрабатываются не более двух файлов. При закрытии или обновлении вкладки очередь может прерваться.</p>
+      {uploads.length===0 && <p>Пока нет файлов в очереди.</p>}
+      <UploadRows jobs={uploads} />
+      {uploads.some(j=>j.status==='done'||j.status==='failed') && <button className="btn" onClick={clearFinishedUploads}>Очистить завершённые</button>}
+    </div>
+  </Modal>
+}
+
 function SearchPanel({ query }: { query: string }) {
   const { p, base, open, tell, state } = useApp()
   const [q, setQ] = useState(query)
@@ -527,10 +520,10 @@ function SearchPanel({ query }: { query: string }) {
             placeholder="Блок, документ или вопрос по проекту"
           />
         </label>
-        {loading && <p>Ищу в проверенных источниках…</p>}
+        {loading && <p>Ищу в загруженных источниках…</p>}
         {results.length > 0 && (
           <>
-            <h3>{state.semantic ? 'Смысловой поиск' : 'Поиск по тексту'} · проверенные источники</h3>
+            <h3>{state.semantic ? 'Смысловой поиск' : 'Поиск по тексту'} · источники</h3>
             {results.map((r, i) => (
               <button
                 key={i}
@@ -539,7 +532,8 @@ function SearchPanel({ query }: { query: string }) {
               >
                 {r.text}
                 <small>
-                  {r.name} · {r.ref}
+                  {r.name} · {r.ref}{r.provisional ? ' · Автоматически прочитано, не проверено' : ''}
+                  {r.provisional && r.warning && <span> · {r.warning}</span>}
                 </small>
               </button>
             ))}
@@ -708,6 +702,8 @@ export function Panels({ layer: l }: { layer: Layer }) {
       return <DraftView id={l.id!} />
     case 'link':
       return <LinkEdit index={Number(l.id)} />
+    case 'uploads':
+      return <UploadQueue />
     case 'upload':
       return <UploadFiles id={l.id} initialScope={l.scope} />
     case 'search':
@@ -723,7 +719,7 @@ export function Panels({ layer: l }: { layer: Layer }) {
             </p>
             <h3>Проверьте учебный проект</h3>
             <p>
-              Откройте «Проверка» и подтвердите уведомление по объекту. Затем выберите «Составить письмо».
+              Откройте уведомление по объекту в разделе «Документы» и при необходимости подтвердите данные. Затем выберите «Составить письмо».
               Реквизиты и основание подтянутся автоматически.
             </p>
             <h3>Загрузите свои тестовые данные</h3>

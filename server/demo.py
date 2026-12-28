@@ -166,11 +166,13 @@ def demo():
     binaries = []
     for i, (name, blocks, blob, parsed) in enumerate(parsed_examples()):
         doc, _ = add_document(p, name, blob, deepcopy(parsed), blocks)
+        doc["demoSource"] = True
         if i < 9:
             doc.update(status="confirmed", reviewer="Демо", checked=doc["added"])
             for f in doc["facts"]:
                 f["state"] = "confirmed"
         binaries.append((doc["id"], blob))
+    p["sample"] = "orbit"
     return p, binaries
 
 
@@ -305,8 +307,9 @@ def field_lab():
         doc, _ = add_document(
             p, title + ".docx", data, Reader().read("docx", data), blocks
         )
-        doc.update(status="confirmed", reviewer="Учебные данные", checked=doc["added"])
+        doc.update(status="confirmed", reviewer="Учебные данные", checked=doc["added"], demoSource=True)
         for f in doc["facts"]:
             f["state"] = "confirmed"
         binaries.append((doc["id"], data))
+    p["sample"] = "handyga"
     return p, binaries
