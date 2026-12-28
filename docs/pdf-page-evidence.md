@@ -27,3 +27,34 @@
 проверяет только пропущенные страницы, конец документа, порядок физических
 указателей, пределы времени и объёма, сохранность первоначальных строк и
 предупреждений, отмену и настоящий синтетический скан при установленном OCR.
+
+## Targeted visual PDF table inspection (provisional)
+
+A separate read-only action in a native PDF document's details reads an explicit
+**physical** page (not a guessed drawing-sheet number). It detects closed grid
+components on a bounded page raster, then renders each independent table region
+at higher resolution. Grid strokes are excluded from OCR by using cell interiors.
+Tesseract word boxes must fit wholly inside one cell; ambiguous crossing words
+are not assigned. The original region preview and page-relative cell rectangles
+(top-left rendered coordinates in PDF canvas units), physical row/cell references,
+source digest and revision accompany the OCR candidates. Native CAD glyph encodings
+and invisible native text are not used by this reader.
+
+The reader is independent of material names and expected decimal values. Adjacent
+tables stay separate, including identical material names. Horizontally merged
+cells retain their spans. Broken grids, vertically merged or overlapping regions,
+connected stray drawing lines, noisy/too-small regions, and unruled specifications
+may not be recognized. Limit: 4 regions, 120 cells, 12M high-resolution pixels,
+8 independent isolated number rereads (different scale), 28 seconds worker OCR
+budget and 40 seconds isolated-process timeout per requested page. Limits and
+unread cells remain visible. Independent rereads can disagree even at high OCR
+confidence, so both raw readings are shown rather than selecting a quantity.
+Matching readings still do not establish accuracy.
+
+All results are `unverified` and read-only; the endpoint does not change revision,
+confirmation, facts, items, indexing or draft data. Project and actual work are
+never inferred from a grid heading. It cannot yet generate a verified material
+volume or AOSR from image-only tables. This is a page-selective engine that future
+orchestration can call after resolving the requested source and physical page;
+no automatic sheet selection is claimed. A source may require a separate visual
+inspection even when its ordinary page traversal reported all pages visited.

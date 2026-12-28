@@ -3,6 +3,7 @@ import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-rea
 import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
+import { VisualTables } from './VisualTables'
 import { request, useApp, type Detail, type Fact, type Order, sharedOutputBlocked, readingIncomplete } from './model'
 
 function Scan({ doc, active }: { doc: Detail; active: string }) {
@@ -287,6 +288,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         <div className="original">
           <h3>Текст источника</h3>
           {/\.(png|jpe?g|pdf)$/i.test(doc.name) && <Scan doc={doc} active={active} />}
+          {nativeRevision && /\.pdf$/i.test(doc.name) && <VisualTables doc={doc} active={active} />}
           {doc.lines.map((l, i) => (
             <button
               key={i}

@@ -41,6 +41,7 @@ from . import (
     local_intent,
     matching,
     organizations,
+    pdf_tables,
     preview,
     projections,
     provisional,
@@ -758,6 +759,27 @@ def scan(pid: str, key: str, page: int, owner: Owner):
             render_scan(data, doc["name"].rsplit(".", 1)[-1].lower(), page),
             media_type="image/png",
         )
+
+
+@app.get(BASE + "/docs/{key}/visual-tables/{page}")
+def visual_tables(pid: str, key: str, page: int, revision: str, owner: Owner):
+    # Inspection is read-only and explicitly tied to an existing source's
+    # physical page/revision. No OCR result is fed to facts, items or RAG.
+    with database() as con:
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        doc = find(p["docs"], key)
+        require(doc["revision"] == revision, "Откройте новую редакцию источника", 409)
+        require(doc["name"].lower().endswith(".pdf"), "Нужен источник PDF", 422)
+        data = shared_library.source_bytes(con, p, doc)
+    with workers:
+        result = pdf_tables.inspect(data, page)
+    with database() as con:
+        con.execute("BEGIN")
+        current = find(project(con, owner, pid)["docs"], key)
+        require(current["revision"] == revision and current["digest"] == result["source_sha256"],
+                "Источник изменился; откройте новую редакцию", 409)
+    return {**result, "revision": revision}
 
 
 @app.post(BASE + "/docs/{key}/blocks")
