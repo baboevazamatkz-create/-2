@@ -36,6 +36,7 @@ from . import (
     form_intent,
     form_profiles,
     knowledge,
+    letter_drafting,
     local_intent,
     matching,
     organizations,
@@ -906,9 +907,22 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 or (intent == "search" and semantic_lookup.wants_model(query))
             )
         )
+        letter_enabled = bool(enabled and intent == "correspondence"
+                              and letter_drafting.tail_from(query))
+        letter_items = []
+        if letter_enabled:
+            active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
+            # A repeated command must not overwrite existing text or wording
+            # already edited by the user.
+            if (active and active["type"] == "correspondence" and active["query"].strip() == query
+                    and active.get("correspondenceText")):
+                letter_enabled = False
+            else:
+                letter_graph = workflow.Evidence(initial_view, query)
+                letter_items = letter_drafting.source_candidates(con, letter_graph)
         basis_version = p["version"]
         before_context = (
-            initial_view["sharedContext"] if use_model or excerpt_enabled else []
+            initial_view["sharedContext"] if use_model or excerpt_enabled or letter_enabled else []
         )
     # The model receives only query and bounded form-title metadata; never facts,
     # storage records, document bodies, credentials or a database transaction.
@@ -916,6 +930,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
     proposal = local_intent.propose(query) if use_model and not form_candidates else []
+    letter_plan = letter_drafting.propose(query, letter_items) if letter_enabled else None
     excerpt_candidates = []
     if excerpt_enabled and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
@@ -954,10 +969,10 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         else None
     )
     with edit(owner, pid) as (con, p):
-        if use_model or excerpt_enabled:
+        if use_model or excerpt_enabled or letter_enabled:
             require(
                 p["version"] == basis_version
-                and (not use_model or p.get("localPlanner"))
+                and (not (use_model or letter_enabled) or p.get("localPlanner"))
                 and (not excerpt_enabled or p.get("localExcerpt")),
                 "Проект или настройка изменились. Повторите поручение.",
                 409,
@@ -973,10 +988,16 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         if intent == "spec":
             shared_library.reject_output(con, owner, p)
         view = shared_library.project_view(con, owner, p)
-        if use_model or excerpt_enabled:
+        if use_model or excerpt_enabled or letter_enabled:
             require(
                 view["sharedContext"] == before_context,
                 "Общие основания изменились. Повторите поручение.",
+                409,
+            )
+        if letter_enabled and letter_items:
+            require(
+                letter_drafting.source_candidates(con, workflow.Evidence(view, query)) == letter_items,
+                "Источники для черновика изменились. Повторите поручение.",
                 409,
             )
         confirmed_form = ""
@@ -1056,6 +1077,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 confirmed_form=confirmed_form,
                 correspondence_template=correspondence_template,
                 table_template=table_template,
+                letter_plan=letter_plan,
+                letter_attempted=letter_enabled,
             )
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
