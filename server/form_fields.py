@@ -255,6 +255,14 @@ def _same_span(rows,cell,index):
     return target if target is not None and not target.continuation else None
 
 
+@dataclass
+class Paragraph:
+    index:int
+    def coordinate(self):
+        return {"part":"word/document.xml","paragraph":self.index,
+                "ref":f"Абзац {self.index}"}
+
+
 class Planner:
     def __init__(self):
         self.map=[]
@@ -293,6 +301,22 @@ class Planner:
                              confidence="manual" if not canonical or len(roles)>1 or placement=="label_cell" else label.method,
                              choices=choices))
         return "{{"+key+"}}"
+
+    def paragraph(self,node,index):
+        ls=labels(paragraph_text(node))
+        if not ls:
+            return ""
+        coord=Paragraph(index)
+        ss=[self.assign(l,coord,coord,l.mode if l.mode in {"inline","explicit","caption_inline"} else "label_cell",[]) for l in ls]
+        ss=[s for s in ss if s]
+        if not ss:
+            return ""
+        text=" ".join(ss)
+        if ls[0].mode=="caption_inline" or ls[0].mode=="caption":
+            return text+" ("+ls[0].text+")"
+        if ls[0].mode=="explicit":
+            return text
+        return ls[0].text+": "+text
 
     def table(self,table,number,title_parts):
         grid=cells(table,number)
