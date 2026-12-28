@@ -60,7 +60,7 @@ class Wording(unittest.TestCase):
         )
         s = (
             self.c.post(
-                self.target + "/command", json={"query": QUERY, "automatic": True}
+                self.target + "/command", json={"query": QUERY, "automatic": False}
             )
             .raise_for_status()
             .json()

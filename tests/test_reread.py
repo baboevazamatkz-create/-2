@@ -51,6 +51,10 @@ class RereadHoldouts(unittest.TestCase):
                        warnings=[],uncertain=[],ocr=False)
             old.pop("readerVersion",None)
             con.execute("UPDATE projects SET state=? WHERE id=?",(json.dumps(p,ensure_ascii=False),self.pid))
+            # The real E5 may already have indexed the confirmed upload.
+            # Replace those test-only vectors with the simulated stale edition.
+            con.execute("DELETE FROM local_vectors WHERE project=? AND doc=?",(self.pid,d["id"]))
+            con.execute("DELETE FROM local_index WHERE project=? AND doc=?",(self.pid,d["id"]))
             con.execute("INSERT INTO local_index VALUES (?,?,?,?,?)",(self.pid,d["id"],d["revision"],rag.MODEL,1))
             con.execute("INSERT INTO local_vectors VALUES (?,?,?,?)",(self.pid,d["id"],0,b"stale"))
         d=self.get_doc(d["id"])

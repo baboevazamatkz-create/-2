@@ -655,6 +655,9 @@ def assemble(p, order):
              if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
             + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
         )
+    if kind == "correspondence" and order.get("autoDraft") and order["autoDraft"].get("omittedTerms"):
+        warning.append("Часть поручения могла не войти в черновик: "
+                       + ", ".join(order["autoDraft"]["omittedTerms"]) + ". Проверьте полноту.")
     if kind == "offer":
         warning.append(
             "Внеплановый характер работ, объём и цену подтвердите до отправки. Сумма основного договора не является ценой предложения."
@@ -834,13 +837,20 @@ def save_order(p, order, key=None):
         saved = find(p["drafts"], key)
         require(not saved.get("paused"), "Сначала возобновите поручение", 409)
         require(saved["type"] == order.type, "Нельзя заменить вид поручения")
+        # Legacy/minimal edit requests may omit the scope fields. Absence
+        # means retain the current bound scope; an explicitly supplied
+        # different scope still clears selections and text as before.
+        if "block" not in order.model_fields_set:
+            data["block"] = saved["block"]
+        if "organization" not in order.model_fields_set:
+            data["organization"] = saved.get("organization", "")
         if (
             order.type == "correspondence"
             and saved.get("template") == order.template
             and not order.templateRevision
         ):
             data["templateRevision"] = saved.get("templateRevision", "")
-        if (order.block, order.organization) != (
+        if (data["block"], data["organization"]) != (
             saved["block"],
             saved.get("organization", ""),
         ):
@@ -867,6 +877,7 @@ def save_order(p, order, key=None):
                     saved["autoDraft"],
                     textDigest=letter_drafting.digest(data["correspondenceText"]),
                     edited=True,
+                    omittedTerms=[],
                 )
         saved.update(data)
     else:
