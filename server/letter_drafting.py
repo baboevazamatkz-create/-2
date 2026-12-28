@@ -14,6 +14,7 @@ from .evidence import current_document
 
 METHOD = "Локальная Qwen3-4B · автоматически составленный черновик"
 NEUTRAL_METHOD = "Локальный нейтральный черновик · точная тема поручения"
+LITERAL_METHOD = "Локальный черновик · дословная просьба пользователя"
 MAX_REQUESTS = 3
 MAX_SOURCES = 3
 MAX_CITATION = 240
@@ -202,6 +203,45 @@ def valid_request(tail, entry):
     return all(normword(w) in FUNCTION or anchored_word(w, anchors) for w in words)
 
 
+def literal_plan(query):
+    """Draft only a complete, explicitly requested action in the user's words.
+
+    This intentionally recognizes a narrow syntactic frame, not a subject,
+    arbitrary narrative, or an instruction to infer evidence. Keep every
+    coordinated action and negation together in its original order; do not
+    extract a plausible-looking fragment from an ambiguous larger instruction.
+    """
+    tail = tail_from(query)
+    if not tail or BASIS.search(query):
+        return None
+    # Allow only an optional generic role, then an explicit request marker.
+    # A final ordinary period is presentation punctuation, not a lost clause.
+    match = re.fullmatch(
+        r"(?:(?:" + "|".join(RECIPIENTS.values()) + r")\s+)?"
+        r"(?:с просьбой\s+|просим(?:\s+вас)?\s+)(?P<body>.+)",
+        tail, re.I,
+    )
+    if not match:
+        return None
+    body = match.group("body")
+    if body.endswith("."):
+        body = body[:-1]
+    # No partial parsing: a condition, qualification from documents, a
+    # second sentence, or a factual/authority assertion requires review.
+    if (not body or re.search(
+            r"\b(?:если|когда|пока|при\s+условии|в\s+случае|после\s+того\s+как|"
+            r"вместо\s+того\s+чтобы|а\s+затем|затем|якобы|возможно|"
+            r"подписан[аоы]?|утвержд[её]н[аоы]?|согласован[аоы]?|"
+            r"выполнен[аоы]?|заверш[её]н[аоы]?|подписант[а-яё]*)\b",
+            body, re.I)):
+        return None
+    entry = {"anchor": body, "sentence": "Просим " + body + "."}
+    if not valid_request(tail, entry):
+        return None
+    return {"requests": [entry["sentence"]], "statements": [], "sources": [],
+            "method": LITERAL_METHOD}
+
+
 def valid_statement(tail, value):
     # User-provided assertion only after an explicit "что ..." or direct quote.
     # The model cannot turn an arbitrary noun topic into a factual statement.
@@ -323,7 +363,7 @@ def propose(query, items):
     # request to cease works) or an assertion of what already happened.
     # A valid model selection of exact sources may still be retained.
     neutral = neutral_plan(query, plan["sources"] if plan else ())
-    return neutral or plan
+    return neutral or plan or (literal_plan(query) if not items else None)
 
 
 def omitted_terms(query, lines):
@@ -336,7 +376,7 @@ def omitted_terms(query, lines):
     # Remove generic addressing/polite wrappers and explicit citation cues.
     tail = re.sub(r"^(?:заказчику|подрядчику|генподрядчику|субподрядчику|"
                   r"поставщику|проектировщику|исполнителю|руководителю)\s+", "", tail, flags=re.I)
-    tail = re.sub(r"^с просьбой\s+", "", tail, flags=re.I)
+    tail = re.sub(r"^(?:с просьбой|просим(?:\s+вас)?)\s+", "", tail, flags=re.I)
     tail = BASIS.split(tail, maxsplit=1)[0]
     expected = [t for t in WORD.findall(tail)
                 if normword(t) not in FUNCTION | {"просьбой", "вопросу"}
@@ -374,6 +414,7 @@ def materialize(query, graph, selected_template, plan):
     return value, {
         "method": plan.get("method", METHOD), "queryDigest": digest(query), "textDigest": digest(value),
         "neutral": plan.get("method") == NEUTRAL_METHOD,
+        "literal": plan.get("method") == LITERAL_METHOD,
         "template": selected_template["id"], "templateRevision": selected_template["revision"],
         "templateDigest": selected_template["digest"], "sources": sources,
         "omittedTerms": missing,
@@ -384,7 +425,7 @@ def current(graph, selected, value, meta):
     """Recheck live authorized context on assembly and every artifact reissue."""
     if not isinstance(meta, dict) or graph.blocked or graph.conflicts or not selected:
         return False
-    if (meta.get("method") not in {METHOD, NEUTRAL_METHOD} or meta.get("queryDigest") != digest(graph.query)
+    if (meta.get("method") not in {METHOD, NEUTRAL_METHOD, LITERAL_METHOD} or meta.get("queryDigest") != digest(graph.query)
             or meta.get("textDigest") != digest(value)
             or meta.get("template") != selected["id"]
             or meta.get("templateRevision") != selected["revision"]
@@ -393,6 +434,13 @@ def current(graph, selected, value, meta):
     sources = meta.get("sources")
     if not isinstance(sources, list) or len(sources) > MAX_SOURCES:
         return False
+    literal = meta.get("method") == LITERAL_METHOD
+    if bool(meta.get("literal")) != literal or (literal and sources):
+        return False
+    if literal:
+        original = literal_plan(graph.query)
+        if not original or (not meta.get("edited") and value != "\n\n".join(original["requests"])):
+            return False
     seen = set()
     for item in sources:
         if not isinstance(item, dict):

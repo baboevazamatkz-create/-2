@@ -96,7 +96,19 @@ class LetterDrafting(unittest.TestCase):
             local_intent, "complete", side_effect=AssertionError("disabled")
         ):
             initial = self.draft(self.command())
-        self.assertFalse(initial["correspondenceText"])
+        self.assertEqual(initial["autoDraft"]["method"], ld.LITERAL_METHOD)
+        self.assertEqual(initial["correspondenceText"], "Просим выделить помещение для хранения оборудования и согласовать режим доступа.")
+        self.toggle()
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=AssertionError("must not overwrite literal body")
+        ):
+            same = self.draft(self.command())
+        self.assertEqual(same["id"], initial["id"])
+        self.assertEqual(same["correspondenceText"], initial["correspondenceText"])
+        # A new project and new draft exercise the opted-in model itself, not
+        # re-generation of an existing literal proposal.
+        self.p = project(self.c, "Проверка независимого модельного черновика")
+        self.form = upload(self.c, self.p, "Форма.docx", stationery(), "organization", "company", "letter_form")
         self.toggle()
         with patch.object(local_intent, "available", return_value=True), patch.object(
             local_intent, "complete", side_effect=self.fake
@@ -168,13 +180,143 @@ class LetterDrafting(unittest.TestCase):
 
     def test_bad_or_cancelled_model_leaves_manual_blank_no_artifact(self):
         self.toggle()
+        query = "Подготовь письмо заказчику с просьбой согласовать график, поскольку работы уже завершены"
         with patch.object(local_intent, "available", return_value=True), patch.object(
             local_intent, "complete", return_value=""
         ):
-            d = self.draft(self.command())
+            d = self.draft(self.command(query))
         self.assertFalse(d["correspondenceText"])
         self.assertFalse(d["artifact"])
         self.assertFalse(d.get("autoDraft"))
+
+    def test_literal_unseen_multiclause_without_model_actual_word_zip(self):
+        examples = [
+            ("Подготовь письмо проектировщику с просьбой согласовать размещение временного склада и предоставить схему подъездных путей",
+             "Просим согласовать размещение временного склада и предоставить схему подъездных путей."),
+            ("Составь письмо исполнителю с просьбой не закрывать люк, а также выдать ключи от щитовой",
+             "Просим не закрывать люк, а также выдать ключи от щитовой."),
+            ("Напиши письмо поставщику просим вас представить паспорт вентилятора и уточнить размер упаковки.",
+             "Просим представить паспорт вентилятора и уточнить размер упаковки."),
+        ]
+        original = self.c.get(self.p + "/docs/" + self.form["id"] + "/file").raise_for_status().content
+        for query, expected in examples:
+            with self.subTest(query=query), patch.object(local_intent, "available", return_value=False), patch.object(
+                local_intent, "complete", side_effect=AssertionError("model unavailable")
+            ):
+                d = self.draft(self.command(query))
+                self.assertEqual(d["correspondenceText"], expected)
+                self.assertEqual(d["activeTemplate"], self.form["id"])
+                self.assertEqual(d["fields"]["Текст письма"]["doc"], "request")
+                self.assertIsNone(d["fields"]["Подписант"])
+                self.assertEqual(d["autoDraft"]["method"], ld.LITERAL_METHOD)
+                self.assertTrue(d["autoDraft"]["literal"])
+                self.assertFalse(d["autoDraft"]["neutral"])
+                self.assertFalse(d["autoDraft"]["sources"])
+                self.assertFalse(d["autoDraft"]["omittedTerms"])
+                self.assertTrue(d["artifact"], d["warnings"])
+                self.assertTrue(any("дословной просьбы" in w for w in d["warnings"]))
+                url = self.p + "/orders/" + d["id"]
+                raw = self.c.get(url + "/word").raise_for_status().content
+                word = Document(io.BytesIO(raw))
+                text = "\n".join(p.text for p in word.paragraphs)
+                self.assertIn(expected, text)
+                self.assertIn("дословной просьбы пользователя", text)
+                self.assertNotIn("предложен локальной моделью", text)
+                self.assertIn("не подписано", text)
+                self.assertIn("⟦Подписант⟧", text)
+                self.assertIn("СИНТЕТИКА-42", word.sections[0].header.paragraphs[0].text)
+                self.assertEqual(word.tables[0].cell(0, 0).text, "Уникальный элемент формы")
+                with ZipFile(io.BytesIO(self.c.get(url + "/package").raise_for_status().content)) as package:
+                    self.assertEqual(package.read("draft.docx"), raw)
+                    manifest = json.loads(package.read("manifest.json"))
+                    self.assertIn("дословной просьбы", manifest["fields"]["Текст письма"]["ref"])
+                    self.assertEqual(manifest["fields"]["Текст письма"]["doc"], "request")
+                    self.assertIsNone(manifest["fields"]["Подписант"])
+                self.assertEqual(self.c.get(url + "/word").raise_for_status().content, raw)
+        self.assertEqual(self.c.get(self.p + "/docs/" + self.form["id"] + "/file").raise_for_status().content, original)
+
+    def test_literal_preserves_edits_and_revoked_template_blocks_word(self):
+        query = "Подготовь письмо заказчику с просьбой подтвердить перечень помещений и уточнить схему прохода"
+        with patch.object(local_intent, "available", return_value=False):
+            d = self.draft(self.command(query))
+        self.assertTrue(d["autoDraft"]["literal"])
+        old_body = d["correspondenceText"]
+        url = self.p + "/orders/" + d["id"]
+        modified = old_body + "\nПросим предоставить письменный ответ."
+        response = self.c.post(self.p + "/orders", params={
+            "key": d["id"], "version": snapshot(self.c, self.p)["project"]["version"]
+        }, json={
+            "type": "correspondence", "query": d["query"], "template": d["template"],
+            "templateRevision": d["templateRevision"], "block": d["block"],
+            "organization": d["organization"], "partial": True,
+            "correspondenceText": modified
+        }).raise_for_status().json()
+        edited = next(o for o in response["project"]["drafts"] if o["id"] == d["id"])
+        self.assertTrue(edited["autoDraft"]["edited"])
+        self.assertEqual(edited["correspondenceText"], modified)
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=AssertionError("edited user text")
+        ):
+            repeated = self.draft(self.command(query))
+        self.assertEqual(repeated["correspondenceText"], modified)
+        self.c.get(url + "/word").raise_for_status()
+        reviewed = self.c.get(self.p + "/docs/" + self.form["id"]).raise_for_status().json()
+        self.c.post(self.p + "/docs/" + self.form["id"] + "/review", json={
+            "version": reviewed["revision"], "status": "rejected", "facts": [],
+        }).raise_for_status()
+        self.assertEqual(self.c.get(url + "/word").status_code, 409)
+        self.assertEqual(self.c.get(url + "/package").status_code, 409)
+
+    def test_invalid_model_falls_back_to_literal_and_no_source_claim(self):
+        self.toggle()
+        query = "Подготовь письмо подрядчику с просьбой представить график испытаний и уточнить порядок доступа к оборудованию"
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", return_value='{"requests":[],"statements":[],"evidence":[]}'
+        ) as complete:
+            d = self.draft(self.command(query))
+        complete.assert_called_once()
+        self.assertEqual(d["autoDraft"]["method"], ld.LITERAL_METHOD)
+        self.assertEqual(d["correspondenceText"], "Просим представить график испытаний и уточнить порядок доступа к оборудованию.")
+        self.assertFalse(d["autoDraft"]["sources"])
+        self.assertTrue(d["artifact"], d["warnings"])
+        # Do not leave out a requested source basis while pretending the
+        # deterministic language supplied it.
+        with patch.object(local_intent, "available", return_value=True), patch.object(local_intent, "complete", return_value=""):
+            basis = self.draft(self.command(query + " по регламенту"))
+        self.assertFalse(basis["correspondenceText"])
+        self.assertFalse(basis["artifact"])
+
+    def test_literal_rejects_ambiguous_or_unverified_full_tail(self):
+        examples = [
+            "Составь письмо заказчику с просьбой согласовать график, поскольку уже закупили материалы",
+            "Составь письмо заказчику не с просьбой запускать установку",
+            "Составь письмо заказчику с просьбой не запускать установку. Работы завершены",
+            "Составь письмо заказчику с просьбой передать документы если разрешит начальник",
+            "Составь письмо заказчику с просьбой уточнить дату по договору",
+            "Составь письмо заказчику с просьбой согласовать график и что работы завершены",
+            "Составь письмо заказчику с просьбой согласовать график и работы завершены",
+            "Составь письмо заказчику с просьбой согласовать график и договор подписан",
+            "Составь письмо заказчику с просьбой согласовать график и подписант Иванов",
+            "Составь письмо заказчику с просьбой согласовать график и сообщить дату 12.12.2026",
+            "Составь письмо заказчику с просьбой принять {{Подписант}}",
+            "Составь письмо заказчику с просьбой согласовать график, а не передавать ключи",
+            "Составь письмо заказчику о том что работы прекращены",
+            "Составь письмо заказчику с просьбой представить график «из базы»",
+        ]
+        for query in examples:
+            with self.subTest(query=query):
+                self.assertIsNone(ld.literal_plan(query))
+        self.assertEqual(ld.literal_plan(
+            "Подготовь письмо с просьбой не запускать установку и передать акт осмотра"
+        )["requests"], ["Просим не запускать установку и передать акт осмотра."])
+        # Manual mode still opens the actual form without drafting text.
+        query = "Составь письмо заказчику с просьбой согласовать график"
+        with patch.object(local_intent, "available", return_value=False), patch.object(
+            local_intent, "complete", side_effect=AssertionError("manual")
+        ):
+            d = self.draft(self.c.post(self.p + "/command", json={"query": query, "automatic": False}))
+        self.assertFalse(d["correspondenceText"])
+        self.assertFalse(d["artifact"])
 
     def test_disable_during_inference_cancels_stale_proposal(self):
         self.toggle()
@@ -209,6 +351,7 @@ class LetterDrafting(unittest.TestCase):
         self.toggle(live=True)
         d = self.actual_draft(QUERY)
         self.assertTrue(d.get("autoDraft"), d)
+        self.assertEqual(d["autoDraft"]["method"], ld.METHOD, "A literal fallback is not a live-model pass")
         self.assertIn("помещени", d["correspondenceText"])
         self.assertIn("доступ", d["correspondenceText"])
         self.assertFalse(d["autoDraft"]["omittedTerms"])
@@ -233,6 +376,7 @@ class LetterDrafting(unittest.TestCase):
             "Подготовь письмо поставщику с просьбой предоставить паспорт вентилятора и уточнить размер упаковки"
         )
         self.assertTrue(d.get("autoDraft"), d)
+        self.assertEqual(d["autoDraft"]["method"], ld.METHOD, "A literal fallback is not a live-model pass")
         self.assertIn("паспорт", d["correspondenceText"])
         self.assertIn("упаков", d["correspondenceText"])
         self.assertFalse(d["autoDraft"]["omittedTerms"])

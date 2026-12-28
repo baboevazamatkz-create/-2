@@ -607,6 +607,7 @@ export function DraftView({ id }: { id: string }) {
             {d.autoDraft && <p role="status" className="notice">{d.autoDraft.edited
               ? 'Текст изменён после автоматического составления.'
               : d.autoDraft.neutral ? 'Нейтральный черновик составлен по точной теме, без утверждения фактов.'
+              : d.autoDraft.literal ? 'Черновик составлен из дословной просьбы пользователя, без подстановки фактов.'
                 : 'Локальная модель автоматически составила черновик по вашему поручению.'} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
             </p>}
             {!!d.autoDraft?.omittedTerms?.length && <p role="status" className="notice issue">Проверьте полноту поручения: в текст могли не войти {d.autoDraft.omittedTerms.join(', ')}.</p>}
@@ -620,7 +621,7 @@ export function DraftView({ id }: { id: string }) {
             </div>}
             {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без проверяемой формулировки помощник не придумывает содержание.</p>}
             <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить нейтральную формулировку'}</button>
-            {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
+            {!state.localPlannerEnabled && <small>Явную просьбу можно составить без модели. Для свободной формулировки включите локальную модель в разделе «Три базы» или введите текст самостоятельно.</small>}
             {wordingError && <p role="alert" className="notice issue">{wordingError}</p>}
             {wording && <div className="stack registry-form">
               <b>Предложение · не сохранено и не проверено как факт</b>
