@@ -137,6 +137,7 @@ export type Order = {
 }
 type Named = { id: string; name: string }
 export type Draft = Order & {
+  autoDraft?: {method: string; edited?: boolean; sources: {name: string; location: string}[]}
   requirements: (Source & { value: string })[]
   conflicts: string[]
   warnings: string[]
