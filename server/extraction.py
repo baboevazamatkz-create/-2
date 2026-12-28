@@ -371,8 +371,9 @@ class Reader:
                 columns = keys
                 continue
             found = {}
+            explicit_work = [i for i, label in enumerate(labels) if ALIASES.get(label) == "Работы"]
             for i, label in enumerate(labels):
-                if ALIASES.get(label) == "Работы" or re.match(
+                if ALIASES.get(label) == "Работы" or not explicit_work and re.match(
                     "^(наименование|материал|позиция|работа|название|ресурс|товар|описание)",
                     label,
                 ):

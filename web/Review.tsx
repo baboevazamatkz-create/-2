@@ -798,6 +798,16 @@ export function DraftView({ id }: { id: string }) {
               </select>
             </label>
           )}
+          {!!d.mappedPlan?.context?.length && <div className="notice" data-testid="project-plan-context">
+            <b>Проектная подготовка · не подтверждение выполнения</b>
+            {d.mappedPlan.context.map((item, index) => <div key={index} className="fact">
+              <strong>{item.key}: {item.value}</strong>
+              {item.basisType === 'request' ? <small>Из поручения, не факт выполнения</small> :
+                <button className="source" onClick={() => open({type:'document',id:item.doc,ref:item.ref})}>
+                  ПРОЕКТ · {item.name} · {item.ref}
+                </button>}
+            </div>)}
+          </div>}
           {entries.map(([k, v]) => (
             <div key={k} className="fact">
               <b>{k}</b>
@@ -827,6 +837,10 @@ export function DraftView({ id }: { id: string }) {
                 <b>{d.mappedProvisionalSuggestions[k].inCell ? "Вставлено в черновик" : "Отдельное предложение (ячейка остаётся пустой)"} · НЕ ПРОВЕРЕНО</b>
                 <span>{d.mappedProvisionalSuggestions[k].value}</span>
                 <button className="source" onClick={()=>open({type:'document',id:d.mappedProvisionalSuggestions![k].doc,ref:d.mappedProvisionalSuggestions![k].ref})}>{d.mappedProvisionalSuggestions[k].name} · {d.mappedProvisionalSuggestions[k].ref}</button>
+              </div>}
+              {!v && d.mappedPlan?.slots?.[k] && <div className="notice">
+                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : 'ПРОЕКТ · не факт'}</b>
+                <span>{d.mappedPlan.slots[k].value}</span>
               </div>}
               {v?.confirmed && (
                 <small>

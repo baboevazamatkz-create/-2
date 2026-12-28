@@ -145,6 +145,7 @@ export type FormFieldHint = {
   placement: string; participantRoles: string[]; sourceRole: string; confidence: string;
   choices: { id: string; key: string; participant: string | null; sourceRole: string }[];
 }
+type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan'; doc: string; name: string; ref: string }
 export type Draft = Order & {
   formFieldMap?: FormFieldHint[]
   autoDraft?: {method: string; edited?: boolean; neutral?: boolean; literal?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
@@ -172,6 +173,7 @@ export type Draft = Order & {
   pending?: (Named & { keys: string[] })[]
   provisionalSuggestions?: Record<string, Source & { value: string }>
   mappedProvisionalSuggestions?: Record<string, Source & { value: string; inCell?: boolean }>
+  mappedPlan?: {context?: PlannedValue[]; slots?: Record<string, PlannedValue>}
   id: string
   body: string
   created: string

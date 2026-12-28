@@ -6,7 +6,7 @@ from hashlib import sha256
 from html import escape
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from . import artifacts, correspondence, draft_privacy, matching, shared_library, table_sample
+from . import mapped_plan, artifacts, correspondence, draft_privacy, matching, shared_library, table_sample
 from .documents import KINDS, confirmed
 from .evidence import Evidence
 from .projects import require
@@ -126,6 +126,12 @@ def html_report(info):
         table.append(
             f'<tr><td>{esc(key)}</td><td>{esc(field["value"])}</td><td>{name} · версия {doc["version"]} · {esc(field["ref"])}</td></tr>'
         )
+    plan = info.get("mappedPlan") or {}
+    planned = "".join(
+        f"<tr><td>{esc(v['key'])}</td><td class='gap'>{esc(mapped_plan.display_value(v))}</td>"
+        f"<td>{esc(v['name'])} · {esc(v['ref'])}</td></tr>"
+        for v in plan.get("context", [])
+    )
     docs = [
         (f'<li>{esc(s["name"])} · оригинал не включён в комплект</li>' if s.get("originalIncluded") is False else f'<li><a href="{s["file"]}">{esc(s["name"])}</a> · {esc(s["kind"])} · {esc(", ".join(s["reasons"]))}</li>')
         for s in info["sources"].values()
@@ -154,7 +160,9 @@ def html_report(info):
         + (f"<h2>Проверить</h2><ul>{notes}</ul>" if notes else "")
         + "<h2>Сведения и источники</h2><table><thead><tr><th>Поле</th><th>Значение</th><th>Основание</th></tr></thead><tbody>"
         + "".join(table)
-        + "</tbody></table><h2>Приложения</h2><ul>"
+        + "</tbody></table>"
+        + (f"<h2>Проектная подготовка (не подтверждение выполнения)</h2><table><tbody>{planned}</tbody></table>" if planned else "")
+        + "<h2>Приложения</h2><ul>"
         + "".join(docs)
         + "</ul></body></html>"
     ).encode()
@@ -176,6 +184,7 @@ def assemble_zip(con, p, draft):
         formFieldMap=draft.get("formFieldMap", []),
         missing=draft["missing"],
         provisionalSuggestions=draft.get("provisionalSuggestions", {}) if draft.get("partial") else {},
+        mappedPlan=draft.get('mappedPlan', {}),
         mappedProvisionalSuggestions=draft.get("mappedProvisionalSuggestions", {}),
         linkEvidence=draft.get("linkEvidence", []),
         profilePurpose=draft.get("profilePurpose"),
