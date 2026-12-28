@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, draft_suggestions, form_profiles, letter_addressee, letter_drafting, letter_signatory, mapped_fields, mapped_provisional, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_addressee, letter_drafting, letter_requisites, letter_signatory, mapped_fields, mapped_provisional, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -387,6 +387,9 @@ def assemble(p, order):
         if kind == "correspondence" and template and "Адресат" in tags and not error else {}
     )
 
+    if kind=="correspondence":
+        letter_requisites.attach(recipient,order,template)
+
     executive = (
         letter_signatory.executive(graph,template)
         if kind=="correspondence" and template and "Подписант" in tags and not error else {}
@@ -681,6 +684,10 @@ def assemble(p, order):
             warning.append(executive["warning"])
         if recipient.get("warning"):
             warning.append(recipient["warning"])
+        if recipient.get("requisites"):
+            warning.append("Реквизиты адресата извлечены предварительно из отдельной колонки договора и требуют сверки с оригиналом. "+(
+                "Почтовые сведения добавлены в черновик." if recipient["requisites"].get("wordAddress") else "Реквизиты доступны в карточке черновика и комплекте."))
+
         if recipient.get("formalRole"):
             warning.append("Адресат: "+recipient["formalRole"]+" по договору."
                            + (" В поручении «заказчик» — единственный вышестоящий подрядчик по субподряду." if recipient.get("relative") else "")
@@ -785,7 +792,7 @@ def assemble(p, order):
     if not body:
         body = error
     return {
-        **order,
+        **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt"}},
         **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),
         "artifact": artifact,
         "basis": basis,
