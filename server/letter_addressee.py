@@ -71,18 +71,24 @@ def company_value(value,role,graph):
     return ""
 
 
-def target(parties,own_name,own_role,asked,*,strict=False):
+def target(parties,own_name,own_role,asked,*,strict=False,own_full=""):
     if strict and len(parties)!=2:
         return None
-    def same(value):
+    def same(p):
+        aliases=p.get("companyAliases",[p["company"]])
         if strict:
-            i=party_names.exact_identity(value)
-            return bool(i and i==party_names.exact_identity(own_name))
-        return party_names.equal_identity(value,own_name)
-    own=[p for p in parties if same(p["company"])]
+            own_short=party_names.exact_identity(own_name)
+            # If both forms are present on each independent source, require
+            # both exact matches, not just one coincidentally shared alias.
+            if own_full and p.get("fullCompany"):
+                return bool(own_short and party_names.exact_identity(p["company"])==own_short
+                            and party_names.exact_identity(p["fullCompany"])==party_names.exact_identity(own_full))
+            return bool(own_short and any(party_names.exact_identity(value)==own_short for value in aliases))
+        return any(party_names.equal_identity(value,own_name) for value in aliases)
+    own=[p for p in parties if same(p)]
     if len(own)!=1 or own_role and own[0]["role"]!=own_role:
         return None
-    other=[p for p in parties if not same(p["company"])]
+    other=[p for p in parties if not same(p)]
     direct=[p for p in other if p["role"]==asked]
     if len(direct)==1:
         return direct[0],False
@@ -178,17 +184,24 @@ def native_pending(graph,doc,own_name,own_role,asked,*,strict=False):
             "formalRole":p["role"],"relative":relative}
 
 
-def pdf_preamble(doc):
+def pdf_preamble_gate(doc):
     """Identify two formal parties on the first physical page, with row hashes."""
     rows=page1(doc)
     coverage=doc.get("pdf_coverage") or {}
-    if (not rows or not doc.get("ocr") or coverage.get("completed",0)<1 or 1 in coverage.get("incomplete",[])
-            or design_cover(doc) or not any(CONTRACT_TITLE.match(r["text"].strip()) for r in rows[:12])):
-        return None
+    if not rows:
+        return None,"no-first-page-rows"
+    if not doc.get("ocr"):
+        return None,"no-raster-ocr"
+    if coverage.get("completed",0)<1 or 1 in coverage.get("incomplete",[]):
+        return None,"incomplete-first-page"
+    if design_cover(doc):
+        return None,"design-cover"
+    if not any(CONTRACT_TITLE.match(r["text"].strip()) for r in rows[:12]):
+        return None,"no-contract-title"
     # Mixed graphic/native extraction is not an independent raster proof
     # of a contract party. A true scanned first page has simple OCR rows.
     if any(w.startswith("Стр. 1 ·") and "смешанная страница" in w for w in doc.get("warnings",[])):
-        return None
+        return None,"mixed-first-page"
     pos=0; intervals=[]; parts=[]
     for row in rows:
         value=row["text"]
@@ -196,12 +209,17 @@ def pdf_preamble(doc):
         parts.append(value);pos+=len(value)+1
     text=" ".join(parts)
     parties=party_names.declared_parties(text)
-    if len(parties)!=2 or len({tuple(p["identity"]) for p in parties})!=2 or len({p["role"] for p in parties})!=2:
-        return None
+    if len(parties)!=2:
+        return None,"declaration-count-"+str(len(parties))
+    alias_sets=[{tuple(i) for i in p["aliasIdentities"]} for p in parties]
+    if len({tuple(p["identity"]) for p in parties})!=2 or alias_sets[0]&alias_sets[1]:
+        return None,"same-or-overlapping-legal-party"
+    if len({p["role"] for p in parties})!=2:
+        return None,"same-formal-role"
     for party in parties:
         selected=[r for a,b,r in intervals if a<party["end"] and party["start"]<b]
         if not selected:
-            return None
+            return None,"no-exact-source-rows"
         # Low-confidence OCR is never confirmed. We retain the exact
         # source references; the second extraction must reproduce the
         # legal name and role, and the actual draft is marked unchecked.
@@ -212,20 +230,25 @@ def pdf_preamble(doc):
     heading=next(r for r in rows[:12] if CONTRACT_TITLE.match(r["text"].strip()))
     number=re.search(r"№\s*([\w./-]+)",heading["text"])
     return {"parties":parties,"headingRef":heading["ref"],"headingHash":sha256(heading["text"].encode()).hexdigest(),
-            "number":number[1] if number else ""}
+            "number":number[1] if number else ""},"ok"
 
 
-def pdf_candidate(doc,own_name,own_role,asked,*,strict=False):
+
+def pdf_preamble(doc):
+    return pdf_preamble_gate(doc)[0]
+
+
+def pdf_candidate(doc,own_name,own_role,asked,*,strict=False,own_full=""):
     if not doc["name"].lower().endswith(".pdf"):
         return None
     proof=pdf_preamble(doc)
     if not proof:
         return None
-    hit=target(proof["parties"],own_name,own_role,asked,strict=strict)
+    hit=target(proof["parties"],own_name,own_role,asked,strict=strict,own_full=own_full)
     if not hit:
         return None
     p,relative=hit
-    candidate={**ref(doc,p["refs"][0]),"key":"Адресат","value":p["company"],"formalRole":p["role"],
+    candidate={**ref(doc,p["refs"][0]),"key":"Адресат","value":p["displayCompany"],"formalRole":p["role"],
                "relative":relative,"sourceDigest":doc["digest"],"provisional":True,
                "lowConfidence":p["lowConfidence"],"proofKind":"pdf-first-raster",
                "relatedRefs":p["refs"],"proof":proof}
@@ -249,7 +272,8 @@ def resolve(graph,template):
         else:
             image=None
     if not own:
-        return {"warning":"Адресат не определён: нет однозначной текстовой идентификации нашей организации в бланке или карточке."}
+        return {"warning":"Адресат не определён: нет однозначной текстовой идентификации нашей организации в бланке или карточке.",
+                "diagnostic":{"phase":"own-identity","brandImage":(template or {}).get("letterDerived",{}).get("brandImageStatus","not-applicable")}}
     replaced={d.get("replaces") for d in graph.p["docs"]}
     docs=[d for d in graph.docs+graph.pending if d["id"] not in replaced and scoped(graph,d) and likely_contract(d)]
     if not docs:
@@ -263,9 +287,10 @@ def resolve(graph,template):
     doc=docs[0]
     result=(confirmed_party(graph,doc,own,role,asked,strict=bool(image))
             or native_pending(graph,doc,own,role,asked,strict=bool(image))
-            or pdf_candidate(doc,own,role,asked,strict=bool(image)))
+            or pdf_candidate(doc,own,role,asked,strict=bool(image),own_full=image["proof"]["full"] if image else ""))
     if not result:
-        return {"warning":"Адресат не определён: договор не связывает однозначно нашу организацию и запрошенную сторону."}
+        return {"warning":"Адресат не определён: договор не связывает однозначно нашу организацию и запрошенную сторону.",
+                "diagnostic":{"phase":"contract-or-party","contractProof":pdf_preamble_gate(doc)[1] if doc["name"].lower().endswith(".pdf") else "native-party-not-proved"}}
     result["askedRole"]=asked
     if image:
         # Even a reviewed contract cannot prove a sender inferred only
