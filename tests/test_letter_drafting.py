@@ -222,11 +222,12 @@ class LetterDrafting(unittest.TestCase):
     def test_actual_local_model_supplier_request(self):
         from test_letter_sample import letter, OLD_SIGNATURE, LOGO
         self.p=project(self.c,"Проверка реквизитов образца")
-        originals=[]
-        for name,marker in (("Старый Иванов","КАНАРЕЙКА-А"),("Старый Сидоров","КАНАРЕЙКА-Б")):
-            old=upload(self.c,self.p,name+".docx",letter(name,marker,anchored=True),
+        originals={}
+        for number,(name,marker) in enumerate((("Старый Иванов","КАНАРЕЙКА-А"),("Старый Сидоров","КАНАРЕЙКА-Б")),1):
+            original=letter(name,marker,anchored=True)
+            old=upload(self.c,self.p,f"Пример-{number}.docx",original,
                        "organization","company","other",confirm=False)
-            originals.append(old["id"])
+            originals[old["id"]]=original
         self.toggle(live=True)
         d = self.actual_draft(
             "Подготовь письмо поставщику с просьбой предоставить паспорт вентилятора и уточнить размер упаковки"
@@ -247,6 +248,20 @@ class LetterDrafting(unittest.TestCase):
             images=[archive.read(n) for n in archive.namelist() if n.startswith("word/media/")]
             self.assertIn(LOGO,images)
             self.assertNotIn(OLD_SIGNATURE,images)
+        key=d["activeTemplate"]
+        url=self.p+"/orders/"+d["id"]
+        self.assertEqual(self.c.get(self.p+"/docs/"+key+"/file").raise_for_status().content,originals[key])
+        from hashlib import sha256
+        with ZipFile(io.BytesIO(self.c.get(url+"/package").raise_for_status().content)) as package:
+            self.assertEqual(package.read("draft.docx"),raw)
+            manifest=json.loads(package.read("manifest.json"))
+            self.assertTrue(manifest["sources"][key]["derivedLayout"])
+            self.assertFalse(manifest["sources"][key]["originalIncluded"])
+            self.assertEqual(manifest["sources"][key]["sha256"],sha256(originals[key]).hexdigest())
+            self.assertFalse(any(n.startswith("sources/") for n in package.namelist()))
+            metadata=package.read("manifest.json").decode()+package.read("index.html").decode()
+            for old in ("КАНАРЕЙКА-А","КАНАРЕЙКА-Б","Иванов","Сидоров","СТАРАЯ ПОДПИСЬ"):
+                self.assertNotIn(old,metadata)
 
     def test_nominal_generic_topics_neutral_even_malformed_or_incomplete_model(self):
         self.toggle()
