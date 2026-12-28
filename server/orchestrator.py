@@ -299,6 +299,7 @@ def assemble(p, order):
     tags = list(dict.fromkeys(TAG.findall(text)))
     fields = {}
     values = {}
+    auto_invalid = False
     title = (
         (template["tableDerived"]["title"] if template.get("derivedTable") else matching.heading(template)) if kind == "custom" and template else TITLES[kind]
     )
@@ -559,6 +560,10 @@ def assemble(p, order):
         automatic_meta = order.get("autoDraft")
         if automatic_meta and not letter_drafting.current(graph, template, value, automatic_meta):
             error = "Основания, редакция бланка или текст автоматического черновика изменились. Очистите текст и составьте письмо заново."
+            # The persisted proposal stays bound to its original authorization,
+            # but a revoked excerpt must not reappear in a public snapshot.
+            auto_invalid = True
+            value = ""
         body_value = correspondence.assertion(
             value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited")),
             neutral=bool(automatic_meta and automatic_meta.get("neutral"))
@@ -705,6 +710,7 @@ def assemble(p, order):
         body = error
     return {
         **order,
+        **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),
         "artifact": artifact,
         "basis": basis,
         "pending": pending,

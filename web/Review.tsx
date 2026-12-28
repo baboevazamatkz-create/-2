@@ -528,8 +528,15 @@ export function DraftView({ id }: { id: string }) {
               ? 'Текст изменён после автоматического составления.'
               : d.autoDraft.neutral ? 'Нейтральный черновик составлен по точной теме, без утверждения фактов.'
                 : 'Локальная модель автоматически составила черновик по вашему поручению.'} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
-              {!!d.autoDraft.sources.length && <span> Выдержки для сверки: {d.autoDraft.sources.map(source => source.name + ' · ' + source.location).join('; ')}.</span>}
             </p>}
+            {!!d.autoDraft?.sources.length && <div className="stack"><small>Выдержки для сверки:</small>
+              {d.autoDraft.sources.map(source => <button className="source" key={source.doc + source.location}
+                onClick={()=>open({type:'document',id:source.doc,ref:source.location})}>{source.name} · {source.location}</button>)}
+            </div>}
+            {d.autoDraftInvalid && <div className="stack"><p role="alert" className="notice issue">Основания изменились. Устаревший текст скрыт; очистите его и повторите поручение.</p>
+              <button className="btn" disabled={busy || d.stage==='paused'}
+                onClick={()=>{setCorrespondenceText('');void update({correspondenceText:''})}}>Очистить устаревший текст</button>
+            </div>}
             {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без проверяемой формулировки помощник не придумывает содержание.</p>}
             <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить нейтральную формулировку'}</button>
             {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
