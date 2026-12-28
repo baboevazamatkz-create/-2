@@ -14,7 +14,7 @@ from .extraction import extract
 from .projects import Key, Model, find, now, require, uid
 from .storage import database, project
 
-READER_VERSION = "reread-v1"
+READER_VERSION = "reread-v2"
 MAX_HISTORY = 20
 MAX_HISTORY_BYTES = 100 * 1024 * 1024
 MAX_ACTIVE_OWNER = 4
