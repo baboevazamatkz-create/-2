@@ -85,6 +85,10 @@ class SemanticPhysicalFields(unittest.TestCase):
         dates=[h for h in fields if h["canonical"]=="Дата работ"]
         self.assertEqual({h["field"] for h in dates},{"Дата работ — начало","Дата работ — окончание"})
         self.assertTrue(all(h["placement"]=="caption_inline" for h in dates))
+        volumes=[h for h in fields if h["canonical"]=="Объём"]
+        self.assertEqual({h["field"] for h in volumes},{"Объём — проект","Объём — факт"})
+        self.assertEqual({h["sourceRole"] for h in volumes},{"planned","actual"})
+        self.assertTrue(all(not h["participantRoles"] for h in volumes))
         self.assertEqual(len({h["field"] for h in fields}),len(fields))
         self.assertEqual(len({h["outputSlot"]["id"] for h in fields}),len(fields))
         with ZipFile(io.BytesIO(result["raw"])) as z:
