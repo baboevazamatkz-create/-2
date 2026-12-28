@@ -107,10 +107,11 @@ def prefer_native_stationery(graph, intent):
     ))
 
 
-def assertion(value, automatic=False, edited=False, neutral=False):
+def assertion(value, automatic=False, edited=False, neutral=False, literal=False):
     label = (
         "Текст изменён пользователем после автоматического предложения" if edited else
         "Нейтральный текст составлен по точной теме поручения" if neutral else
+        "Текст составлен из дословной просьбы пользователя" if literal else
         "Текст автоматически предложен локальной моделью" if automatic else
         "Текст принят пользователем"
     )
