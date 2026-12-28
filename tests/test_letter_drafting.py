@@ -1,0 +1,170 @@
+"""Independent substantive drafting holdouts with synthetic local document data."""
+
+import io
+import json
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from docx import Document
+from test_correspondence import stationery
+from test_shared_library import project, session, snapshot, upload
+from synthetic_model_diagnostics import synthetic_model_diagnostics
+
+from server import letter_drafting as ld, local_intent
+
+
+QUERY = (
+    "Подготовь письмо заказчику с просьбой выделить помещение для хранения оборудования "
+    "и согласовать режим доступа"
+)
+REQUESTS = [
+    {"anchor": "выделить помещение для хранения оборудования",
+     "sentence": "Просим выделить помещение для хранения оборудования."},
+    {"anchor": "согласовать режим доступа",
+     "sentence": "Просим согласовать режим доступа."},
+]
+QUOTE = "Для хранения оборудования необходимо выделить отдельное закрытое помещение."
+SOURCE_QUERY = QUERY + " по регламенту"
+
+
+class LetterDrafting(unittest.TestCase):
+    def setUp(self):
+        self.c = session()
+        self.p = project(self.c, "Испытательная площадка")
+        self.form = upload(
+            self.c, self.p, "Рабочая форма.docx", stationery(), "organization", "company", "letter_form"
+        )
+
+    def toggle(self, enabled=True, live=False):
+        def post():
+            return self.c.post(self.p + "/local-planner", json={
+                "enabled": enabled, "version": snapshot(self.c, self.p)["project"]["version"],
+            }).raise_for_status()
+        if live:
+            return post()
+        with patch.object(local_intent, "verify_installation", return_value=True):
+            return post()
+
+    def command(self, query=QUERY):
+        return self.c.post(self.p + "/command", json={"query": query, "automatic": True})
+
+    def draft(self, result):
+        value = result.raise_for_status().json()
+        self.assertEqual(value["result"]["intent"], "correspondence", value["result"])
+        key = value["result"]["draft"]
+        return next(d for d in value["project"]["drafts"] if d["id"] == key)
+
+    def fake(self, prompt, schema, mode):
+        self.assertEqual(mode, "drafting")
+        value = json.loads(prompt)
+        self.assertNotIn("PRIVATE-CANARY", prompt)
+        self.assertNotIn(self.form["id"], prompt)
+        selected = [item["handle"] for item in value["excerpts"] if item["excerpt"] == QUOTE]
+        return json.dumps({"requests": REQUESTS, "statements": [], "evidence": selected}, ensure_ascii=False)
+
+    def test_open_requests_validator_rejects_facts_new_words_and_negation_drop(self):
+        result = ld.validate(QUERY, [], json.dumps({
+            "requests": REQUESTS, "statements": [], "evidence": []
+        }))
+        self.assertEqual(result["requests"], [v["sentence"] for v in REQUESTS])
+        for sentence in (
+            "Просим выделить помещение поскольку оборудование уже поставлено.",
+            "Просим выделить помещение площадью 1000.",
+            "Просим перечислить деньги.",
+            "Работы завершены.",
+        ):
+            self.assertIsNone(ld.validate(QUERY, [], json.dumps({
+                "requests": [{"anchor": REQUESTS[0]["anchor"], "sentence": sentence}],
+                "statements": [], "evidence": []
+            })), sentence)
+        self.assertIsNone(ld.validate(
+            "Подготовь письмо с просьбой не запускать установку", [], json.dumps({
+                "requests": [{"anchor": "запускать установку", "sentence": "Просим запускать установку."}],
+                "statements": [], "evidence": []
+            })
+        ))
+        self.assertIsNone(ld.validate(QUERY, [], '{"requests":[],"statements":[],"evidence":[],"extra":"fake"}'))
+        self.assertIsNone(ld.validate(QUERY, [], '{"requests":[],"requests":[],"statements":[],"evidence":[]}'))
+        self.assertIsNone(ld.validate(QUERY, [], json.dumps({
+            "requests": REQUESTS, "statements": [], "evidence": ["e99"]
+        })))
+
+    def test_opt_in_and_substantive_draft_word_not_replaced_or_confirmed(self):
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=AssertionError("disabled")
+        ):
+            initial = self.draft(self.command())
+        self.assertFalse(initial["correspondenceText"])
+        self.toggle()
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=self.fake
+        ):
+            d = self.draft(self.command())
+        self.assertEqual(d["activeTemplate"], self.form["id"])
+        self.assertIn("Просим выделить помещение", d["correspondenceText"])
+        self.assertIn("Просим согласовать режим доступа", d["correspondenceText"])
+        self.assertTrue(d["autoDraft"])
+        self.assertTrue(d["artifact"], d["warnings"])
+        raw = self.c.get(self.p + "/orders/" + d["id"] + "/word").raise_for_status().content
+        text = "\n".join(p.text for p in Document(io.BytesIO(raw)).paragraphs)
+        self.assertIn("автоматически предложен локальной моделью", text)
+        self.assertIn("не подписано", text)
+        self.assertIn("Просим согласовать режим доступа.", text)
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=AssertionError("must not overwrite")
+        ):
+            repeated = self.draft(self.command())
+        self.assertEqual(repeated["correspondenceText"], d["correspondenceText"])
+
+    def test_sources_exact_current_and_revocation_blocks_word_zip(self):
+        confirmed = upload(
+            self.c, self.p, "Правила хранения.txt", QUOTE.encode(), "knowledge", "rules", "standard"
+        )
+        upload(self.c, self.p, "Непроверенное.txt",
+               "Хранение оборудования PRIVATE-CANARY-918.".encode(),
+               "knowledge", "rules", "standard", confirm=False)
+        neighbor = project(self.c, "Другой объект")
+        upload(self.c, neighbor, "Чужой.txt",
+               "Хранение оборудования PRIVATE-CANARY-874.".encode(),
+               "knowledge", "rules", "standard")
+        self.toggle()
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", side_effect=self.fake
+        ):
+            d = self.draft(self.command(SOURCE_QUERY))
+        self.assertEqual(d["autoDraft"]["sources"][0]["doc"], confirmed["id"])
+        self.assertIn(QUOTE, d["correspondenceText"])
+        self.assertNotIn("PRIVATE-CANARY", d["correspondenceText"])
+        url = self.p + "/orders/" + d["id"]
+        response = self.c.get(url + "/package").raise_for_status()
+        with ZipFile(io.BytesIO(response.content)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertFalse(manifest["sources"][confirmed["id"]]["originalIncluded"])
+            self.assertEqual(manifest["sources"][confirmed["id"]]["quotedExcerpts"][0]["text"], QUOTE)
+        reviewed = self.c.get(self.p + "/docs/" + confirmed["id"]).raise_for_status().json()
+        self.c.post(self.p + "/docs/" + confirmed["id"] + "/review", json={
+            "version": reviewed["revision"], "status": "rejected", "facts": [],
+        }).raise_for_status()
+        self.assertEqual(self.c.get(url + "/word").status_code, 409)
+        self.assertEqual(self.c.get(url + "/package").status_code, 409)
+
+    def test_bad_or_cancelled_model_leaves_manual_blank_no_artifact(self):
+        self.toggle()
+        with patch.object(local_intent, "available", return_value=True), patch.object(
+            local_intent, "complete", return_value=""
+        ):
+            d = self.draft(self.command())
+        self.assertFalse(d["correspondenceText"])
+        self.assertFalse(d["artifact"])
+        self.assertFalse(d.get("autoDraft"))
+
+    @unittest.skipUnless(local_intent.available(), "Pinned local Qwen not installed")
+    @synthetic_model_diagnostics
+    def test_actual_local_model_novel_multiclause_request(self):
+        self.toggle(live=True)
+        d = self.draft(self.command())
+        self.assertTrue(d.get("autoDraft"), d)
+        self.assertIn("помещени", d["correspondenceText"])
+        self.assertIn("доступ", d["correspondenceText"])
+        self.assertTrue(d["artifact"], d["warnings"])
