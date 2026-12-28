@@ -136,7 +136,14 @@ export type Order = {
   selections: Record<string, string>
 }
 type Named = { id: string; name: string }
+export type FormFieldHint = {
+  field: string; canonical: string | null; label: string;
+  labelCoordinate: { ref: string }; valueCoordinate: { ref: string };
+  placement: string; participantRoles: string[]; sourceRole: string; confidence: string;
+  choices: { id: string; key: string; participant: string | null; sourceRole: string }[];
+}
 export type Draft = Order & {
+  formFieldMap?: FormFieldHint[]
   requirements: (Source & { value: string })[]
   conflicts: string[]
   warnings: string[]
