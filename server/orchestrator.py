@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, form_profiles, matching, table_sample
+from . import correspondence, decisions, form_profiles, letter_drafting, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -556,7 +556,12 @@ def assemble(p, order):
             error = "Проверьте назначение бланка"
     if kind == "correspondence":
         value = correspondence.text(order.get("correspondenceText", ""))
-        body_value = correspondence.assertion(value) if value else None
+        automatic_meta = order.get("autoDraft")
+        if automatic_meta and not letter_drafting.current(graph, template, value, automatic_meta):
+            error = "Основания, редакция бланка или текст автоматического черновика изменились. Очистите текст и составьте письмо заново."
+        body_value = correspondence.assertion(
+            value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited"))
+        ) if value else None
         fields[correspondence.BODY] = body_value
         values[correspondence.BODY] = [body_value] if body_value else []
         if not value:
@@ -634,7 +639,9 @@ def assemble(p, order):
         elif template and template["status"] == "review":
             warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
-            "Текст письма предоставлен пользователем, не подтверждён источниками. Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
+            ("Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. "
+             if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
+            + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
         )
     if kind == "offer":
         warning.append(
@@ -678,6 +685,7 @@ def assemble(p, order):
             requirements,
             error,
             *([shared_context] if shared_context else []),
+            *([order["autoDraft"]] if kind == "correspondence" and order.get("autoDraft") else []),
         ],
         ensure_ascii=False,
         sort_keys=True,
@@ -830,6 +838,17 @@ def save_order(p, order, key=None):
                     detail="Выбор формы, полей и разрешение пропусков сброшены.",
                 )
             )
+        if order.type == "correspondence" and saved.get("autoDraft"):
+            # User may edit the text. Keep quoted-source provenance until
+            # they explicitly clear the whole body (or change project scope).
+            if not data["correspondenceText"]:
+                saved.pop("autoDraft", None)
+            elif data["correspondenceText"] != saved.get("correspondenceText"):
+                saved["autoDraft"] = dict(
+                    saved["autoDraft"],
+                    textDigest=letter_drafting.digest(data["correspondenceText"]),
+                    edited=True,
+                )
         saved.update(data)
     else:
         require(len(p["drafts"]) < 100, "Лимит — 100 черновиков на проект")
