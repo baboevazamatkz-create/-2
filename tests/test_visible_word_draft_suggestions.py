@@ -22,9 +22,9 @@ class VisibleWordSuggestions(unittest.TestCase):
     def load(self, name, document, scope="project", block="site", kind="contract"):
         return upload(self.c, self.p, name, raw(document), scope, block, kind, confirm=False)
 
-    def draft(self):
+    def draft(self, template="builtin"):
         return self.c.post(self.p+"/orders",json={
-            "type":"offer", "query":"КП на замену теплоизоляции", "template":"builtin",
+            "type":"offer", "query":"КП на замену теплоизоляции", "template":template,
             "partial":True
         }).raise_for_status().json()["project"]["drafts"][0]
 
@@ -41,7 +41,12 @@ class VisibleWordSuggestions(unittest.TestCase):
         table.cell(1,0).text="Подписант"
         table.cell(1,1).text="НЕ ПОДСТАВЛЯТЬ"
         org=self.load("Карточка организации.docx",card,"organization","company","card")
-        draft=self.draft()
+        form=Document()
+        form.add_paragraph("Коммерческое предложение")
+        for key in ("Генподрядчик", "Договор", "Объект", "Работы", "Сумма", "Подписант"):
+            form.add_paragraph("{{"+key+"}}")
+        template=upload(self.c,self.p,"Коммерческое предложение.docx",raw(form),"organization","company","offer_form")
+        draft=self.draft(template["id"])
         hints=draft["provisionalSuggestions"]
         self.assertEqual(hints["Договор"]["ref"],"Абзац 1",draft)
         self.assertEqual(hints["Договор"]["revision"],d["revision"])
