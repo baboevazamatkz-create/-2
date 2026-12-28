@@ -14,6 +14,8 @@ W = forms.W
 SAFE_ACRONYMS = {"ИНН","КПП","ОГРН","ОГРНИП","СРО","ФИО","РФ","БИН","ИИН","АОСР","СП","ГОСТ","НТД","РД","ПД","ИД"}
 PRIVATE = re.compile(r"\b(?:ООО|АО|ИП|ТОО|мы|нами|уже|выполнили|передали|поставили|составили)\b|[«»@]|\d|https?://", re.I)
 PERSON = re.compile(r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:ович|евич|овна|евна)\b|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+|\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.")
+LABEL_START = re.compile(r"^(?:наименован|номер|дат|сведени|перечен|вид|место|характеристик|результат|документ|фамили|должност|подпис|реквизит|об[ъь][её]м|количеств|единиц|адрес|шифр|основани|период|срок|участок|объект|материал|представител|лицо|застройщик|заказчик|подрядчик|генподрядчик|субподрядчик|проектировщик|поставщик|начало|окончание|категори|услови|описани|примечани|к\s+освидетельствовани)\w*", re.I)
+ASSERTION = re.compile(r"\b(?:завершен[аыо]?|завершён[аыо]?|передан[аыо]?|выполнен[аыо]?|применен[аыо]?|использован[аыо]?|согласован[аыо]?|получен[аыо]?)\b",re.I)
 CUE = re.compile(r"\b(?:наименован|указыва|указать|сведени|перечен|следующ|представител|лицо|место|характеристик|результат|документ|номер|фамили|должност|дата|подпис|реквизит|объем|объём|количеств|единиц|работ|материал|организаци|адрес|шифр|основани|период|срок|участок|проект|чертеж|чертёж|сертификат|паспорт|протокол)\w*", re.I)
 
 # General domain ontology: overlapping senses remain candidates, never
@@ -161,6 +163,19 @@ def _label(phrase,mode):
     return Label(phrase,keys,participant_roles(phrase),method,mode)
 
 
+def structural(phrase,mode):
+    core=re.sub(r"^\d{1,2}[.)]\s+","",phrase).strip("() ")
+    canonical=core.strip(" :.,").casefold().replace("ё","е") in FOLDED_ALIASES
+    if canonical:
+        return True
+    if ASSERTION.search(core) and not re.search(r"\b(?:следующ|наименован|перечен|указат)\w*",core,re.I):
+        # A previous affirmative statement is not a printed field name.
+        return False
+    if mode in {"caption","caption_inline","inline","above"}:
+        return bool(LABEL_START.search(core) or participant_roles(core))
+    return bool((LABEL_START.search(core) or participant_roles(core)) and meanings(core)[0])
+
+
 def labels(text):
     explicit=[]
     for mark in forms.SLOT.finditer(text):
@@ -173,16 +188,18 @@ def labels(text):
     for l in reversed(lines):
         if l.startswith("(") and l.endswith(")"):
             phrase=safe_label(l[1:-1])
-            if phrase:
-                return [_label(phrase,"caption_inline" if len(lines)>1 else "caption")]
+            mode="caption_inline" if len(lines)>1 else "caption"
+            if phrase and structural(phrase,mode):
+                return [_label(phrase,mode)]
     for l in lines:
         if ":" in l:
             prefix,remainder=l.split(":",1)
             phrase=safe_label(prefix)
-            if phrase:
-                return [_label(phrase,"inline" if remainder.strip() else "above")]
+            mode="inline" if remainder.strip() else "above"
+            if phrase and structural(phrase,mode):
+                return [_label(phrase,mode)]
     phrase=safe_label(" ".join(lines))
-    return [_label(phrase,"direct")] if phrase else []
+    return [_label(phrase,"direct")] if phrase and structural(phrase,"direct") else []
 
 
 @dataclass(eq=False)
