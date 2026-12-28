@@ -16,6 +16,13 @@ PRIVATE = re.compile(r"\b(?:ООО|АО|ИП|ТОО|мы|нами|уже|вып�
 PERSON = re.compile(r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:ович|евич|овна|евна)\b|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+|\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.")
 LABEL_START = re.compile(r"^(?:наименован|номер|дат|сведени|перечен|вид|место|характеристик|результат|документ|фамили|ф\s*\.?\s*и\s*\.?\s*о|должност|подпис|реквизит|об[ъь][её]м|количеств|единиц|адрес|шифр|основани|период|срок|участок|объект|материал|представител|лицо|застройщик|заказчик|подрядчик|генподрядчик|субподрядчик|проектировщик|поставщик|начало|окончание|категори|услови|описани|примечани|проектн|фактическ|планов|расч[её]тн|сметн|договорн|к\s+освидетельствовани)\w*", re.I)
 ASSERTION = re.compile(r"\b(?:завершен[аыо]?|завершён[аыо]?|передан[аыо]?|выполнен[аыо]?|применен[аыо]?|использован[аыо]?|согласован[аыо]?|получен[аыо]?)\b",re.I)
+PRINTED_CLAUSE = re.compile(
+    r"^(?:"
+    r"при (?:выполнении|производстве|проведении) (?:работ|испытаний|измерений) (?:применены|использованы)"
+    r"|(?:работы|испытания|измерения) (?:выполнены|проведены) (?:по|согласно|в соответствии с) (?:проектной|рабочей|технической|нормативной) документации"
+    r"|(?:предъявлены|представлены) документы,? подтверждающие соответствие (?:работ|материалов|оборудования)(?: предъявляемым к ним требованиям| требованиям)?"
+    r"|разрешается (?:производство|выполнение) последующих работ"
+    r")$",re.I)
 CUE = re.compile(r"\b(?:наименован|указыва|указать|сведени|перечен|следующ|представител|лицо|место|характеристик|результат|документ|номер|фамили|должност|дата|подпис|реквизит|объем|объём|количеств|единиц|работ|материал|организаци|адрес|шифр|основани|период|срок|участок|проект|чертеж|чертёж|сертификат|паспорт|протокол)\w*", re.I)
 
 # General domain ontology: overlapping senses remain candidates, never
@@ -29,7 +36,7 @@ FIELD_RULES = {
     "Чертёж": r"\b(?:проектн\w*|рабоч\w*)\s+документац\w*\b|\b(?:шифр\w*|номер\w*)\s+(?:черт[её]ж\w*|проект\w*)\b",
     "Лист": r"\b(?:номер\w*\s+)?лист\w*\s+(?:черт[её]ж\w*|документац\w*|проект\w*)",
     "Редакция": r"\b(?:номер\w*\s+)?(?:редакци\w*|ревизи\w*|изменени\w*)\s+(?:документац\w*|черт[её]ж\w*)",
-    "Материал": r"\b(?:использован\w*|примен[её]н\w*|строительн\w*|наименовани\w*|марка\w*)\b.{0,35}\bматериал\w*\b|\bматериал\w*\s*,\s*издели\w*",
+    "Материал": r"\b(?:использован\w*|примен[её]н\w*|строительн\w*|наименовани\w*|марка\w*)\b.{0,35}\bматериал\w*\b|\bматериал\w*\s*,\s*издели\w*|^при (?:выполнении|производстве|проведении) (?:работ|испытаний|измерений) (?:применены|использованы)$",
     "Сертификат": r"\b(?:документ\w*|паспорт\w*|сертификат\w*)\b.{0,40}\b(?:качеств\w*|соответстви\w*)\b|\bдеклараци\w*\s+(?:о\s+)?соответстви\w*",
     "Протокол": r"\bпротокол\w*\s+(?:испытан\w*|провер\w*|измерен\w*)\b|\bрезультат\w*\s+(?:испытан\w*|измерен\w*)",
     "Исполнительная схема": r"\bисполнительн\w*\s+(?:схем\w*|с[ъь][её]м\w*|черт[её]ж\w*)",
@@ -118,6 +125,15 @@ def meanings(label):
         return [FOLDED_ALIASES[folded]],"exact"
     roles=participant_roles(label)
     hits=[k for k,r in FIELD_RULES.items() if re.search(r,label,re.I)]
+    if PRINTED_CLAUSE.fullmatch(label.strip(" :.")) and re.search(r"предъявлены|представлены",label,re.I):
+        hits=["Сертификат","Протокол","Исполнительная схема"]
+    # A section naming a participant who prepares documentation is a party
+    # identity, not a drawing. A representative is a person, not the work
+    # or design referenced in their title.
+    if roles and re.match(r"^(?:представител)\w*",label,re.I):
+        hits=[k for k in hits if k in PERSON_FIELDS or k in ORG_FIELDS]
+    elif roles and re.match(r"^лиц\w*\b",label,re.I) and not any(k in hits for k in PERSON_FIELDS):
+        hits=[r for r in roles if r in ORG_FIELDS]
     for dominant,other in (("Дата работ","Дата"),("Исполнительная схема","Чертёж"),("Цена за единицу","Сумма"),("ФИО","Подписант"),("Должность","Подписант")):
         if dominant in hits and other in hits:
             hits.remove(other)
@@ -145,9 +161,13 @@ def source_role(label,key):
 
 
 def qualifier(label):
-    if re.search(r"\b(?:начал|начат)\w*\b",label,re.I):
+    start=bool(re.search(r"\b(?:начал|начат)\w*\b",label,re.I))
+    end=bool(re.search(r"\b(?:окончан|окончен|завершен|завершён)\w*\b",label,re.I))
+    if start and end:
+        return "начало и окончание"
+    if start:
         return "начало"
-    if re.search(r"\b(?:окончан|окончен|завершен|завершён)\w*\b",label,re.I):
+    if end:
         return "окончание"
     if re.search(r"\b(?:проектн|предусмотрен|планов)\w*\b",label,re.I):
         return "проект"
@@ -173,7 +193,7 @@ def _label(phrase,mode):
 def structural(phrase,mode):
     core=re.sub(r"^\d{1,2}[.)]\s+","",phrase).strip("() ")
     canonical=core.strip(" :.,").casefold().replace("ё","е") in FOLDED_ALIASES
-    if canonical:
+    if canonical or PRINTED_CLAUSE.fullmatch(core.strip(" :.")):
         return True
     if ASSERTION.search(core) and not re.search(r"\b(?:следующ|наименован|перечен|указат)\w*",core,re.I):
         # A previous affirmative statement is not a printed field name.
@@ -203,6 +223,14 @@ def labels(text):
             prefix,remainder=l.split(":",1)
             phrase=safe_label(prefix)
             mode="inline" if remainder.strip() else "above"
+            # A split label "Даты: начала работ" is a printed compound,
+            # not a prior date. Only this closed sublabel grammar is joined.
+            if phrase and re.fullmatch(r"(?:дата|даты)",phrase,re.I) and re.fullmatch(
+                r"(?:начала|окончания|завершения)(?: выполнения|проведения|производства)? работ",remainder.strip(),re.I
+            ):
+                compound=safe_label(phrase+" "+remainder.strip())
+                if compound and structural(compound,"above"):
+                    return [_label(compound,"above")]
             if phrase and structural(phrase,mode):
                 return [_label(phrase,mode)]
     phrase=safe_label(" ".join(lines))
@@ -307,7 +335,7 @@ class Planner:
         self.map.append(dict(field=key,canonical=canonical,label=label.text,
                              labelCoordinate=source.coordinate(),valueCoordinate=target.coordinate(),
                              placement=placement,participantRoles=roles,sourceRole=source_role(label.text,canonical),
-                             confidence="manual" if not canonical or len(roles)>1 or placement=="label_cell" else label.method,
+                             confidence="manual" if not canonical or len(roles)>1 or placement=="label_cell" or qualifier(label.text)=="начало и окончание" else label.method,
                              choices=choices))
         return "{{"+key+"}}"
 

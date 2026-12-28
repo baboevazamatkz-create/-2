@@ -147,7 +147,8 @@ export type FormFieldHint = {
 }
 export type Draft = Order & {
   formFieldMap?: FormFieldHint[]
-  autoDraft?: {method: string; edited?: boolean; neutral?: boolean; sources: {name: string; location: string}[]}
+  autoDraft?: {method: string; edited?: boolean; neutral?: boolean; sources: {doc: string; name: string; location: string}[]} | null
+  autoDraftInvalid?: boolean
   requirements: (Source & { value: string })[]
   conflicts: string[]
   warnings: string[]

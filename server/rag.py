@@ -227,14 +227,21 @@ def sync(owner, pid):
                 continue
             rows = list(passages(d))
             encoded = []
-            for offset in range(0, len(rows), 16):
-                batch = rows[offset : offset + 16]
-                with knowledge.LOCK:
-                    vectors = knowledge.encode(["passage: " + x[2] for x in batch])
-                encoded.extend(
-                    (pid, key, offset + i, v.astype("<f4").tobytes())
-                    for i, v in enumerate(vectors)
-                )
+            try:
+                for offset in range(0, len(rows), 16):
+                    batch = rows[offset : offset + 16]
+                    with knowledge.LOCK:
+                        vectors = knowledge.encode(["passage: " + x[2] for x in batch])
+                    if vectors.shape != (len(batch), E5_DIM) or not np.isfinite(vectors).all():
+                        raise ValueError("Неверное измерение вектора E5")
+                    encoded.extend(
+                        (pid, key, offset + i, v.astype("<f4").tobytes())
+                        for i, v in enumerate(vectors)
+                    )
+            except (OSError, RuntimeError, ValueError, ImportError):
+                # Review is already committed. Do not publish a partial index
+                # or fail the HTTP background task because an optional model broke.
+                return
             with database() as con:
                 con.execute("BEGIN IMMEDIATE")
                 live = project(con, owner, pid)

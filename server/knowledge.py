@@ -14,6 +14,25 @@ from .documents import confirmed, fact_reference
 MODEL = Path(__file__).resolve().parents[1] / ".data/e5"
 LOCK = Lock()
 CACHE = OrderedDict()
+HEALTH_LOCK = Lock()
+_HEALTH = (None, False)
+_FAILED = None
+E5_DIM = 384
+
+
+class SemanticUnavailable(RuntimeError):
+    """Optional local E5 cannot be used; callers may use lexical search."""
+
+
+def model_signature():
+    try:
+        files = [MODEL / "model_quantized.onnx", MODEL / "tokenizer.json"]
+        stats = [f.stat() for f in files]
+        if not all(f.is_file() and st.st_size > 0 for f, st in zip(files, stats)):
+            return None
+        return tuple((str(f), st.st_size, st.st_mtime_ns, st.st_ino) for f, st in zip(files, stats))
+    except OSError:
+        return None
 PRIVATE_FIELDS = {"Контакты", "Подписант", "Адресат", "Реквизиты", "ФИО"}
 HIDDEN = re.compile(
     r"\S+@\S+|(?<!\w)(?:\+?\d[\d \-()]*){8,}(?!\w)|\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё]+|\b[А-ЯЁ][а-яё]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\."
@@ -57,9 +76,37 @@ def fragments(d):
 
 
 def semantic_enabled():
-    return (MODEL / "model_quantized.onnx").is_file() and (
-        MODEL / "tokenizer.json"
-    ).is_file()
+    """Files alone are not availability. Probe a fixed string once per edition.
+
+    A broken/missing runtime or invalid model remains disabled until restart or
+    replacement of the local files. The health probe never sees user content.
+    """
+    global _HEALTH
+    signature = model_signature()
+    if signature is None or _FAILED == signature:
+        return False
+    if _HEALTH[0] == signature:
+        return _HEALTH[1]
+    with HEALTH_LOCK:
+        if _FAILED == signature:
+            return False
+        if _HEALTH[0] == signature:
+            return _HEALTH[1]
+        with LOCK:
+            # A file update must not reuse an in-memory session or embeddings
+            # from the previous local edition.
+            model.cache_clear()
+            CACHE.clear()
+            try:
+                import numpy as np
+
+                vectors = encode(["query: проверка локального поиска"])
+                valid = bool(vectors.shape == (1, E5_DIM) and np.isfinite(vectors).all())
+            except Exception:
+                valid = False
+        valid = valid and model_signature() == signature
+        _HEALTH = (signature, valid)
+        return valid
 
 
 @lru_cache(maxsize=1)
@@ -82,22 +129,35 @@ def model():
 
 
 def encode(texts):
-    import numpy as np
+    """Normalize optional-runtime failures, including ONNX-specific errors."""
+    global _FAILED
+    try:
+        import numpy as np
 
-    session, tokenizer = model()
-    parts = tokenizer.encode_batch(texts)
-    ids = np.asarray([p.ids for p in parts], dtype=np.int64)
-    attention = np.asarray([p.attention_mask for p in parts], dtype=np.int64)
-    output = session.run(
-        None,
-        {
-            "input_ids": ids,
-            "attention_mask": attention,
-            "token_type_ids": np.zeros_like(ids),
-        },
-    )[0]
-    pooled = (output * attention[:, :, None]).sum(axis=1).astype(np.float32)
-    return pooled / np.maximum(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-8)
+        session, tokenizer = model()
+        parts = tokenizer.encode_batch(texts)
+        ids = np.asarray([p.ids for p in parts], dtype=np.int64)
+        attention = np.asarray([p.attention_mask for p in parts], dtype=np.int64)
+        output = session.run(
+            None,
+            {
+                "input_ids": ids,
+                "attention_mask": attention,
+                "token_type_ids": np.zeros_like(ids),
+            },
+        )[0]
+        if output.shape != (*ids.shape, E5_DIM) or not np.isfinite(output).all():
+            raise ValueError("Некорректное измерение E5")
+        pooled = (output * attention[:, :, None]).sum(axis=1).astype(np.float32)
+        norm = np.linalg.norm(pooled, axis=1, keepdims=True)
+        if not np.isfinite(norm).all() or (norm <= 1e-8).any():
+            raise ValueError("Некорректный вектор E5")
+        return pooled / norm
+    except Exception as exc:
+        # onnxruntime's InvalidProtobuf and several tokenizer errors are not
+        # RuntimeError subclasses. Keep details out of user answers.
+        _FAILED = model_signature()
+        raise SemanticUnavailable("Локальная модель E5 недоступна") from exc
 
 
 def neural_scores(pid, query, passages):
@@ -235,12 +295,12 @@ def retrieve(p, q):
     candidates = candidates[:192]
     if not candidates:
         return []
-    use_model = semantic_enabled()
-    scores = (
-        neural_scores(p["id"], q, [row[1] for row in candidates])
-        if use_model
-        else [0] * len(candidates)
-    )
+    scores = [0] * len(candidates)
+    if semantic_enabled():
+        try:
+            scores = neural_scores(p["id"], q, [row[1] for row in candidates])
+        except (OSError, RuntimeError, ValueError):
+            pass  # Optional E5 failure must not remove lexical candidates.
     result = []
     for (lexical, _, source), semantic in zip(candidates, scores):
         bonus = 0.45 if source["text"].partition(":")[0] in focus else 0

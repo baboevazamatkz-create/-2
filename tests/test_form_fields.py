@@ -169,3 +169,39 @@ class SemanticPhysicalFields(unittest.TestCase):
                          {2:["Заказчик"],5:["Подрядчик"]})
         self.assertEqual({h["field"] for h in names},{"ФИО — Заказчик","ФИО — Подрядчик"})
         self.assertEqual(shape(raw),shape(d["raw"]))
+
+    def test_generic_printed_work_clauses_and_long_role_descriptors(self):
+        doc=Document()
+        doc.add_paragraph("Акт освидетельствования скрытых работ")
+        t=doc.add_table(rows=12,cols=4)
+        t.cell(0,0).text="Лицо, осуществляющее подготовку проектной документации"
+        t.cell(0,1).text="СТАРАЯ ФИРМА"
+        t.cell(1,0).text="Представитель лица, осуществляющего подготовку проектной документации"
+        t.cell(1,1).text="СТАРЫЙ ПОДПИСАНТ"
+        t.cell(2,0).text="Работы выполнены по проектной документации"
+        t.cell(2,1).text="СТАРЫЙ ЧЕРТЁЖ"
+        t.cell(3,0).text="При выполнении работ применены"
+        t.cell(3,1).text="СТАРЫЙ МАТЕРИАЛ"
+        t.cell(4,0).text="Предъявлены документы, подтверждающие соответствие работ предъявляемым к ним требованиям"
+        t.cell(4,1).text="СТАРЫЙ СЕРТИФИКАТ"
+        t.cell(5,0).text="Даты: начала работ"
+        t.cell(5,1).text="01.01.2020"
+        t.cell(6,0).text="Даты: окончания работ"
+        t.cell(6,1).text="02.01.2020"
+        t.cell(7,0).text="Работы завершены в помещении старого объекта"
+        out=io.BytesIO();doc.save(out);raw=out.getvalue()
+        result=table_sample.derive(raw,"Подготовь АОСР")
+        self.assertIsNotNone(result)
+        m=result["fieldMap"]
+        self.assertTrue(any(h["canonical"]=="Проектировщик" for h in m))
+        self.assertTrue(any(h["canonical"]=="Подписант" and h["participantRoles"]==["Проектировщик"] for h in m))
+        self.assertTrue(any(h["canonical"]=="Чертёж" and "Работы выполнены" in h["label"] for h in m))
+        self.assertTrue(any(h["canonical"]=="Материал" for h in m))
+        docs=next(h for h in m if h["label"].startswith("Предъявлены документы"))
+        self.assertIsNone(docs["canonical"])
+        self.assertEqual({c["key"] for c in docs["choices"]},{"Сертификат","Протокол","Исполнительная схема"})
+        self.assertEqual({h["field"] for h in m if h["canonical"]=="Дата работ"},{"Дата работ — начало","Дата работ — окончание"})
+        with ZipFile(io.BytesIO(result["raw"])) as z:
+            xml=z.read("word/document.xml").decode()
+            self.assertNotIn("СТАРЫЙ",xml)
+            self.assertNotIn("Работы завершены в помещении старого объекта",xml)

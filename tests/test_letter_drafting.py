@@ -160,6 +160,10 @@ class LetterDrafting(unittest.TestCase):
         }).raise_for_status()
         self.assertEqual(self.c.get(url + "/word").status_code, 409)
         self.assertEqual(self.c.get(url + "/package").status_code, 409)
+        stale=next(x for x in snapshot(self.c,self.p)["project"]["drafts"] if x["id"]==d["id"])
+        self.assertTrue(stale["autoDraftInvalid"])
+        self.assertFalse(stale["correspondenceText"])
+        self.assertNotIn(QUOTE,json.dumps(stale,ensure_ascii=False))
 
     def test_bad_or_cancelled_model_leaves_manual_blank_no_artifact(self):
         self.toggle()
@@ -183,11 +187,24 @@ class LetterDrafting(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertFalse(snapshot(self.c,self.p)["project"]["drafts"])
 
+    def actual_draft(self, query):
+        original = local_intent.complete
+        calls = []
+        def capture(prompt, schema, mode):
+            raw = original(prompt, schema, mode)
+            calls.append((mode,raw[:4000]))
+            return raw
+        with patch.object(local_intent,"complete",side_effect=capture):
+            result=self.draft(self.command(query))
+        if not result.get("autoDraft"):
+            print("Synthetic drafting model outputs:",repr(calls),flush=True)
+        return result
+
     @unittest.skipUnless(local_intent.available(), "Pinned local Qwen not installed")
     @synthetic_model_diagnostics
     def test_actual_local_model_novel_multiclause_request(self):
         self.toggle(live=True)
-        d = self.draft(self.command())
+        d = self.actual_draft(QUERY)
         self.assertTrue(d.get("autoDraft"), d)
         self.assertIn("помещени", d["correspondenceText"])
         self.assertIn("доступ", d["correspondenceText"])
@@ -197,9 +214,9 @@ class LetterDrafting(unittest.TestCase):
     @synthetic_model_diagnostics
     def test_actual_local_model_supplier_request(self):
         self.toggle(live=True)
-        d = self.draft(self.command(
+        d = self.actual_draft(
             "Подготовь письмо поставщику с просьбой предоставить паспорт вентилятора и уточнить размер упаковки"
-        ))
+        )
         self.assertTrue(d.get("autoDraft"), d)
         self.assertIn("паспорт", d["correspondenceText"])
         self.assertIn("упаков", d["correspondenceText"])
@@ -235,3 +252,27 @@ class LetterDrafting(unittest.TestCase):
             d=self.draft(self.command(query))
         self.assertFalse(d["correspondenceText"])
         self.assertFalse(d["artifact"])
+
+    def test_source_excerpt_permission_is_separate(self):
+        upload(self.c,self.p,"Правила хранения.txt",QUOTE.encode(),"knowledge","rules","standard")
+        self.toggle()
+        def no_excerpts(prompt,schema,mode):
+            self.assertEqual(json.loads(prompt)["excerpts"],[])
+            self.assertNotIn(QUOTE,prompt)
+            return self.fake(prompt,schema,mode)
+        with patch.object(local_intent,"available",return_value=True),patch.object(
+            local_intent,"complete",side_effect=no_excerpts
+        ):
+            d=self.draft(self.command(SOURCE_QUERY))
+        self.assertFalse(d["autoDraft"]["sources"])
+        self.assertNotIn(QUOTE,d["correspondenceText"])
+
+    def test_no_actual_form_never_runs_drafting(self):
+        self.p=project(self.c,"Отдельная пустая площадка")
+        self.toggle()
+        with patch.object(local_intent,"available",return_value=True),patch.object(
+            local_intent,"complete",side_effect=AssertionError("missing stationery")
+        ):
+            value=self.command().raise_for_status().json()
+        self.assertIsNone(value["result"]["draft"])
+        self.assertFalse(value["project"]["drafts"])
