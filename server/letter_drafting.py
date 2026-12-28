@@ -8,7 +8,7 @@ import re
 from dataclasses import asdict
 from hashlib import sha256
 
-from . import correspondence, excerpt_intent, knowledge, local_intent
+from . import correspondence, excerpt_intent, knowledge, local_intent, party_names
 from .documents import FORMS
 from .evidence import current_document
 
@@ -74,6 +74,7 @@ def nominal_topic(query):
     or an instruction to stop/start work. Preserve it as a neutral question.
     """
     tail = tail_from(query).rstrip(".!?").strip()
+    _, tail = party_names.recipient_prefix(tail)
     matched = re.search(r"(?:^|\s)((?:о|об|по вопросу)\s+.+)$", tail, re.I)
     if not matched:
         return ""
@@ -216,10 +217,11 @@ def literal_plan(query):
         return None
     # Allow only an optional generic role, then an explicit request marker.
     # A final ordinary period is presentation punctuation, not a lost clause.
+    _, delivery = party_names.recipient_prefix(tail)
     match = re.fullmatch(
         r"(?:(?:" + "|".join(RECIPIENTS.values()) + r")\s+)?"
         r"(?:с просьбой\s+|просим(?:\s+вас)?\s+)(?P<body>.+)",
-        tail, re.I,
+        delivery, re.I,
     )
     if not match:
         return None
@@ -374,6 +376,7 @@ def omitted_terms(query, lines):
     """
     tail = tail_from(query)
     # Remove generic addressing/polite wrappers and explicit citation cues.
+    _, tail = party_names.recipient_prefix(tail)
     tail = re.sub(r"^(?:заказчику|подрядчику|генподрядчику|субподрядчику|"
                   r"поставщику|проектировщику|исполнителю|руководителю)\s+", "", tail, flags=re.I)
     tail = re.sub(r"^(?:с просьбой|просим(?:\s+вас)?)\s+", "", tail, flags=re.I)

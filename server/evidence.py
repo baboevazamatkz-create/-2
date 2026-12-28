@@ -11,6 +11,7 @@ from .documents import (
     PDF_UNBOUND_GROUP,
     SITES,
     confirmed,
+    design_cover,
     fact_reference,
     is_original_fact,
 )
@@ -434,7 +435,7 @@ class Evidence:
             for row in indexed_records(p["id"], d):
                 self.by_kind.setdefault(d["kind"], []).append(row)
         self.contracts = [
-            r for r in self.rows("contract") if r.doc["scope"] == "project" and r.one("Договор") and r.valid()
+            r for r in self.rows("contract") if r.doc["scope"] == "project" and r.one("Договор") and r.valid() and not design_cover(r.doc)
         ]
         self.contract_ids = {r.one("Договор") for r in self.contracts}
         if len(self.contract_ids) > 1:

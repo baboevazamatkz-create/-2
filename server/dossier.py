@@ -64,6 +64,10 @@ def delivery_index(p, draft):
     for key, field in draft["fields"].items():
         if field and field["doc"] != "request":
             add(field["doc"], key)
+            if draft["type"]=="correspondence" and key in {"Адресат","Подписант"}:
+                # A letter source ledger needs the exact references, not
+                # all unrelated terms/personnel in the contract/card.
+                sources[field["doc"]]["originalIncluded"]=False
     if draft["type"] == "correspondence" and draft.get("autoDraft"):
         for quote in draft["autoDraft"]["sources"]:
             key = quote["doc"]
@@ -80,12 +84,14 @@ def delivery_index(p, draft):
         add(
             field["doc"],
             (
-                "Подтверждённое основание · "
-                if draft.get("profilePurpose")
+                "Основание реквизитов письма · " if draft["type"]=="correspondence" else
+                "Подтверждённое основание · " if draft.get("profilePurpose")
                 else "Связь с журналом · "
             )
             + field["key"],
         )
+        if draft["type"]=="correspondence":
+            sources[field["doc"]]["originalIncluded"]=False
     for field in draft.get("requirements", []):
         add(field["doc"], "Регламент")
     # A number in an amendment is not the evidence for the primary agreement.
@@ -106,6 +112,11 @@ def html_report(info):
     for key, field in info["fields"].items():
         if not field:
             suggestion = info.get("mappedProvisionalSuggestions", {}).get(key)
+            if key=="Адресат" and info.get("letterAddressee",{}).get("provisional"):
+                suggestion=info["letterAddressee"]["provisional"]
+                table.append(f"<tr><td>{esc(key)}</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(suggestion['value'])} ({esc(suggestion['formalRole'])} по договору)</td>"
+                             f"<td>{esc(suggestion['name'])} · {esc(suggestion['ref'])} · редакция {esc(suggestion['revision'])}</td></tr>")
+                continue
             if suggestion:
                 location = "в ячейке Word" if suggestion.get("inCell") else "только в реестре"
                 table.append(f"<tr><td>{esc(key)}</td><td class='gap'>НЕ ПРОВЕРЕНО · {esc(suggestion['value'])} ({location})</td>"
@@ -186,6 +197,8 @@ def assemble_zip(con, p, draft):
         provisionalSuggestions=draft.get("provisionalSuggestions", {}) if draft.get("partial") else {},
         mappedPlan=draft.get('mappedPlan', {}),
         mappedProvisionalSuggestions=draft.get("mappedProvisionalSuggestions", {}),
+        letterAddressee=draft.get("letterAddressee",{}),
+        letterExecutive=draft.get("letterExecutive",{}),
         linkEvidence=draft.get("linkEvidence", []),
         profilePurpose=draft.get("profilePurpose"),
         requirements=draft.get("requirements", []),

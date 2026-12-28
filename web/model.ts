@@ -174,6 +174,7 @@ export type Draft = Order & {
   provisionalSuggestions?: Record<string, Source & { value: string }>
   mappedProvisionalSuggestions?: Record<string, Source & { value: string; inCell?: boolean }>
   mappedPlan?: {context?: PlannedValue[]; slots?: Record<string, PlannedValue>}
+  letterAddressee?: { formalRole?: string; relative?: boolean; warning?: string; ownImageProof?: Source & { proof: { short: string; full: string } }; provisional?: Source & { value: string; formalRole: string; relative?: boolean } }
   id: string
   body: string
   created: string
