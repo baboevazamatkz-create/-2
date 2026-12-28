@@ -112,7 +112,10 @@ def paths():
         return None
 
 
-@lru_cache(maxsize=8)
+# The pinned Windows runtime contains more than 50 individual files, plus
+# the binary bundle and the multi-GB model. Keep a complete stat-identity
+# snapshot cached, while retaining hash verification after any change.
+@lru_cache(maxsize=256)
 def file_hash(path, identity):
     with path.open("rb") as f:
         return sha256_file(f)

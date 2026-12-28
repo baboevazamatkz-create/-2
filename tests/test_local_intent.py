@@ -1,7 +1,11 @@
 """Local intent proposal and actual optional offline Qwen HTTP holdout."""
 
+import os
 import secrets
+import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 from test_shared_library import grant, project, promote, session, snapshot, upload
@@ -14,6 +18,36 @@ from server import local_intent
 
 
 class IntentValidation(unittest.TestCase):
+    def test_runtime_hash_cache_covers_complete_bundle_and_rehashes_changed_identity(self):
+        local_intent.file_hash.cache_clear()
+        self.addCleanup(local_intent.file_hash.cache_clear)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            entries = {}
+            # Actual Windows bundle currently has 52 runtime files. Include
+            # two extra entries to exercise model and archive identities.
+            for i in range(54):
+                path = root / f"runtime-{i}"
+                data = f"synthetic-{i:03d}".encode()
+                path.write_bytes(data)
+                entries[path] = sha256(data).hexdigest()
+            for path, identity in entries.items():
+                self.assertTrue(local_intent.verified(path, identity))
+            first = local_intent.file_hash.cache_info()
+            for path, identity in entries.items():
+                self.assertTrue(local_intent.verified(path, identity))
+            second = local_intent.file_hash.cache_info()
+            self.assertEqual(second.misses, first.misses)
+            self.assertEqual(second.hits - first.hits, len(entries))
+            victim = next(iter(entries))
+            stat = victim.stat()
+            changed = b"synthetic-999"
+            victim.write_bytes(changed)
+            os.utime(victim, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+            self.assertFalse(local_intent.verified(victim, entries[victim]))
+            self.assertTrue(local_intent.verified(victim, sha256(changed).hexdigest()))
+            self.assertEqual(local_intent.file_hash.cache_info().misses, second.misses + 1)
+
     def test_exact_unique_spans_and_strict_json(self):
         q = "Каким обязательным условиям соответствует насос?"
         good = (
