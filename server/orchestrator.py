@@ -213,7 +213,7 @@ def select_form(graph, order):
         ):
             error = "Редакция бланка письма изменилась. Явно выберите новую редакцию."
     if (kind in {"letter", "delay"} and not selected and not error and (
-        graph.p.get("own") or correspondence.prefer_native_stationery(graph, kind)
+        graph.p.get("own") or (supplied != "builtin" and correspondence.prefer_native_stationery(graph, kind))
     )):
         # Apply at assembly/download boundary, not only natural-language
         # routing. Old orders selecting builtin must also fail closed.
@@ -253,7 +253,7 @@ def select_form(graph, order):
         if slots:
             text = form_text(selected["layout"], slots)
         else:
-            text = "\n".join(l["text"] for l in selected["lines"])
+            text = "\n".join(l["text"] for l in (selected["layout"] if selected.get("derivedTable") else selected["lines"]))
         if kind == "offer" and not slots:
             # Completed offers can contain old recipient, prices, prose,
             # signature/stamp media. Never append a new offer to that package.
@@ -261,7 +261,7 @@ def select_form(graph, order):
             text = ""
         if (
             not selected["name"].lower().endswith(".docx")
-            or not TAG.findall(text)
+            or (not TAG.findall(text) and not selected.get("derivedTable"))
             or any(
                 k not in (profile["fields"] if profile else KEYS)
                 for k in TAG.findall(text)
@@ -582,6 +582,8 @@ def assemble(p, order):
     warning = list(dict.fromkeys(graph.issues))
     if template and template.get("derivedTable"):
         warning.append("Производная разметка заполненного образца: сохранена геометрия таблиц, перенесены только распознанные названия полей. Прежние значения, подписи, изображения и нераспознанное содержание удалены; уточните пустые ячейки.")
+        if not template.get("slots"):
+            warning.append("Не распознано ни одного поля для автозаполнения. Это только редактируемый пустой макет, заполните ячейки вручную.")
     elif layout_only:
         warning.append("Автоматически распознан пустой бланк собственной организации. Значения полей и смысл назначения не подтверждены; создан только незаполненный черновик.")
     if template:

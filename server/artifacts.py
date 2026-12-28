@@ -208,7 +208,7 @@ def render(con, p, draft):
             "Заполненное коммерческое предложение нельзя использовать как чистый бланк",
             409,
         )
-        data = forms.render(raw, values, slots)
+        data = raw if draft["type"]=="custom" and source.get("tableDerived") and not slots else forms.render(raw, values, slots)
     data = mark_document_draft(data)
     require(0 < len(data) < 16 * 1024 * 1024, "Проверьте размер результата", 409)
     verify(data, draft, slots)

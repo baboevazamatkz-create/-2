@@ -938,6 +938,9 @@ def extract(name, data, progress=None):
     )
     require(bool(data), "Файл пуст")
     require(len(data) <= MAX_BYTES, MAX_FILE_MESSAGE, 413)
+    if ext in {"docx", "xlsx"}:
+        require(zipfile.is_zipfile(io.BytesIO(data)),
+                "Расширение файла не соответствует формату Office или файл повреждён. Сохраните его как " + ext.upper() + ".", 400)
     try:
         if ext == "pdf":
             return extract_pdf(data, progress)
