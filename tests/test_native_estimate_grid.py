@@ -142,6 +142,34 @@ class NativeEstimate(unittest.TestCase):
             self.assertNotIn("Объём",{v["key"] for v in d["mappedPlan"]["context"]},d["mappedPlan"])
             self.output(d)
 
+    def test_combined_marks_in_one_work_row_never_allocate_total_to_one(self):
+        src=self.source([
+            ["Раздел 1. Кабельная сеть (К-51)"],
+            work(1,"Монтаж кабельных каналов К-51, К-52",0.318),
+            ["К-53"],work(2,"Монтаж кабельных каналов К-53, У-52",0.421),
+            ["К-54"],work(3,"Монтаж кабельных каналов К-54",0.217),
+            ["К-55"],work(4,"Бетонирование плиты К-55 бетоном класса В25",0.123,"100 м3"),
+            ["К-56"],work(5,"Монтаж кабельных каналов К-56 материал К-57",0.126),
+            ["К-58"],work(6,"Монтаж кабельных каналов К-58 площадью 100 м2",0.129),
+        ])
+        for mark in ("К-51","К-53"):
+            d=self.draft("Подготовь АОСР на монтаж кабельных каналов "+mark)
+            self.assertEqual([v["basisType"] for v in d["mappedPlan"]["context"]],["request"])
+            _,text=self.output(d)
+            self.assertNotIn("31,8 м",text)
+            self.assertNotIn("42,1 м",text)
+        for query,expected in [
+            ("Подготовь АОСР на монтаж кабельных каналов К-54","21,7 м"),
+            ("Подготовь АОСР на бетонирование плиты К-55","12,3 м³"),
+            ("Подготовь АОСР на монтаж кабельных каналов К-56","12,6 м"),
+            ("Подготовь АОСР на монтаж кабельных каналов К-58","12,9 м"),
+        ]:
+            d=self.draft(query)
+            volume=next(v for v in d["mappedPlan"]["context"] if v["key"]=="Объём")
+            self.assertEqual(volume["value"],expected)
+            self.assertEqual(volume["doc"],src["id"])
+            self.output(d)
+
     def test_hidden_monetary_tail_detected_by_visibility_only(self):
         raw=estimate([
             ["Раздел 5. Узел (У-49)"],

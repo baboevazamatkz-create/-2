@@ -122,10 +122,55 @@ def _native_matches(row, wanted):
     return len(names) >= 2 and names <= work
 
 
+# The section mark cannot make a combined work row a single-member
+# quantity. Other alphanumeric tokens must be demonstrably nonstructural
+# (literal unit, cost norm code or explicit material/grade/model context),
+# not ignored just because their letters differ from the section mark.
+MATERIAL_MARK_CONTEXT = re.compile(
+    r"(?:\b(?:марки?|класс(?:а)?|модел[ьи]|типа?|код)\s+"
+    r"(?:материал[а]?|бетон[а]?|стал[ьи]|арматур[ы]?|кабел[ья]|издели[ея]|ресурс[а]?)"
+    r"|\b(?:материал(?:а|ом)?|ресурс(?:а)?|класс(?:а)?)"
+    r"|\b(?:из|с использованием|с применением)\s+"
+    r"(?:материал[а]?|бетон[а]?|стал[ьи]|арматур[ы]?|кабел[ья]|издели[ея]))"
+    r"\s*[:№=-]?\s*$",re.I)
+GRADE_CONTEXT = re.compile(r"\b(?:бетон\w*|стал[ьи]|сталью|арматур\w*)\s*$",re.I)
+GRADE_MARK = re.compile(r"[вbмmсcаa]\d{2,4}",re.I)
+NORM_CODE = re.compile(r"(?:фер|тер|гэсн|оер|фссц|фсбц|тссц|сцм)[рмп]?\d+",re.I)
+
+
+def _nonstructural_mark(text, match):
+    token=estimate_grid.mark(match[0])
+    before=norm(text[max(0,match.start()-100):match.start()])
+    after=text[match.end():]
+    if token in {"м2","м3","m2","m3"} and (
+            re.search(r"\d(?:[.,]\d+)?\s*$",before) or re.search(r"\b(?:в|единица)\s*$",before)):
+        return True
+    if (NORM_CODE.fullmatch(token) and re.match(r"[-‑–]\d",after)
+            or re.fullmatch(r"гост\d{3,}",token)
+            or re.fullmatch(r"сп\d+",token) and re.match(r"\.\d+",after)):
+        return True
+    if MATERIAL_MARK_CONTEXT.search(before):
+        return True
+    return bool(GRADE_MARK.fullmatch(token) and GRADE_CONTEXT.search(before))
+
+
+def _conflicting_native_marks(name, section_mark):
+    for match in estimate_grid.MARK.finditer(name):
+        if estimate_grid.mark(match[0]) == section_mark:
+            continue
+        if _nonstructural_mark(name,match):
+            continue
+        # A second mark, even separated only by comma, remains a possible
+        # different element/section. Do not distribute the combined amount.
+        return True
+    return False
+
+
 def _native_eligible(row, wanted):
     name = row["workName"]
     if (row["rowType"] != "work" or not row["literalIdentity"] or not 0 < len(name) <= 240
-            or not acceptable(name) or not name.isprintable() or UNSAFE.search(norm(name))):
+            or not acceptable(name) or not name.isprintable() or UNSAFE.search(norm(name))
+            or _conflicting_native_marks(name,row["section"]["mark"])):
         return False
     # A combined item can have one amount covering several elements. Do
     # not reduce it to only one of the named operations or constructions.
