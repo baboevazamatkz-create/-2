@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_sample, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_layout_class, letter_sample, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -210,6 +210,7 @@ def mark_document_draft(data, *, own_image=False):
 
 
 def render(con, p, draft):
+    letter_layout_class.verify(con,p,draft)
     selected = draft["activeTemplate"]
     slots = []
     if selected == "builtin":
@@ -342,6 +343,7 @@ def read(con, p, draft):
     from .dossier import delivery_index
 
     docs = {d["id"]: d for d in p["docs"]}
+    letter_layout_class.verify(con,p,draft)
     address=draft.get("letterAddressee",{}).get("provisional")
     if address:
         letter_addressee.verify(con,p,address)

@@ -29,7 +29,7 @@ INCOMING = re.compile(r"\b(?:входящ(?:ее|ий|ая)|архивн(?:ое|
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-LAYOUT_VERSION = 4
+LAYOUT_VERSION = 5
 LETTER_KEYS = {"Адресат", "Дата", "Исходящий номер", "Тема", "Обращение",
                "Подписант", "Реквизиты организации", "Текст письма"}
 LETTER_ALIASES = {**ALIASES, **{key.casefold(): key for key in LETTER_KEYS}}

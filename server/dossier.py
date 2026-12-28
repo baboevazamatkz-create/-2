@@ -190,6 +190,7 @@ def assemble_zip(con, p, draft):
         mappedProvisionalSuggestions=draft.get("mappedProvisionalSuggestions", {}),
         letterAddressee=draft.get("letterAddressee",{}),
         letterExecutive=draft.get("letterExecutive",{}),
+        letterFormSelection=draft.get("letterFormSelection",{}),
         linkEvidence=draft.get("linkEvidence", []),
         profilePurpose=draft.get("profilePurpose"),
         requirements=draft.get("requirements", []),

@@ -382,6 +382,7 @@ def assemble(p, order):
     if len(authorities) > 1:
         graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
 
+    class_selection=template["letterDerived"].get("classSelection") if kind=="correspondence" and template and template.get("derivedLayout") else None
     recipient = (
         letter_addressee.resolve(graph, template)
         if kind == "correspondence" and template and "Адресат" in tags and not error else {}
@@ -677,6 +678,9 @@ def assemble(p, order):
                 )
                 break
     if kind == "correspondence":
+        if class_selection:
+            warning.append("Автоматически выбран представитель "+str(class_selection["exactClassSize"])+" одинаковых бланков из "+
+                           str(len(class_selection["members"]))+" совместимых образцов одной организации; прежние данные письма не используются.")
         if executive.get("warning"):
             warning.append(executive["warning"])
         if recipient.get("warning"):
@@ -764,6 +768,7 @@ def assemble(p, order):
             *([recipient,template["letterDerived"].get("brandIdentity"),template["letterDerived"].get("layoutVersion")]
               if kind=="correspondence" and template and template.get("derivedLayout") else [recipient] if recipient else []),
             *([executive] if executive else []),
+            *([class_selection] if class_selection else []),
         ],
         ensure_ascii=False,
         sort_keys=True,
@@ -794,6 +799,7 @@ def assemble(p, order):
         "mappedProvisionalSuggestions": mapped_suggestions,
         "letterAddressee": recipient,
         "letterExecutive": executive,
+        "letterFormSelection": class_selection or {},
         "body": body,
         "title": title,
         "fields": fields,
