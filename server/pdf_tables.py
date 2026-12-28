@@ -148,6 +148,57 @@ def bitmap_image(page, scale, crop=(0,0,0,0)):
         bitmap.close()
 
 
+def region_geometry(data, page_number, page, base, *, use_vector=True):
+    """Inspect independent line-span regions, retaining strict cell grids.
+
+    Vector geometry is optional and corroborated with the same page pixels.
+    The helper runs only inside the bounded inspection worker in the app.
+    """
+    import numpy as np
+    from . import pdf_grid_regions as rg
+
+    mask=np.asarray(base)<225
+    strict_h,strict_v=axis_segments(mask),axis_segments(mask.T)
+    closed,warnings=grid_regions(strict_h,strict_v)
+    relaxed_h,relaxed_v=rg.relaxed_segments(mask),rg.relaxed_segments(mask.T)
+    raster=rg.regions(relaxed_h,relaxed_v,mask.shape)
+    vh,vv=[],[]
+    if use_vector:
+        try:
+            vh,vv=rg.vector_segments(data,page_number,page.get_size(),mask)
+        except (ValueError,OSError,IndexError,KeyError,TypeError,AttributeError):
+            warnings.append('Векторная геометрия недоступна; использованы только пиксели страницы.')
+    vector=rg.regions(vh,vv,mask.shape)
+    # Do not unite crops by content or approximate adjacency; rank independent
+    # raster/vector candidates and suppress only overlapping fragments.
+    regions=rg.rank_candidates(raster+vector,mask.shape)
+    return closed,regions,warnings,dict(raster=raster,vector=vector,
+                                        segment_counts=[len(relaxed_h),len(relaxed_v),len(vh),len(vv)])
+
+
+def detect_page_regions(data,page_number):
+    """Local geometry-only diagnostic; no OCR, no original-document output."""
+    import pypdfium2 as pdf
+    with pdf.PdfDocument(data) as doc:
+        if not 1<=page_number<=min(len(doc),PDF_MAX_PAGES):raise ValueError('Нет запрошенной страницы PDF')
+        page=doc[page_number-1]
+        try:
+            w,h=page.get_size()
+            if not 1<=w<=100_000 or not 1<=h<=100_000:raise ValueError('Недопустимый размер страницы PDF')
+            base=bitmap_image(page,min(3,MAX_PAGE_PIXELS/max(w,h)))
+            sx,sy=base.width/w,base.height/h
+            closed,regions,warnings,details=region_geometry(data,page_number,page,base)
+            def convert(c):
+                a,b,d,e=c['bounds']
+                return {**{k:v for k,v in c.items() if k not in {'bounds','rows'}},
+                        'bbox':[round(a/sx,2),round(b/sy,2),round(d/sx,2),round(e/sy,2)]}
+            return dict(page=page_number,page_size=[w,h],closed=[convert(c) for c in closed],
+                        regions=[convert(c) for c in regions],warnings=warnings,
+                        raster=[convert(c) for c in details['raster']],vector=[convert(c) for c in details['vector']],
+                        segment_counts=details['segment_counts'])
+        finally:page.close()
+
+
 def tsv(image, psm, deadline, max_seconds):
     remaining = deadline-time.monotonic()
     if remaining < 1:
