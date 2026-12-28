@@ -1030,11 +1030,21 @@ def pdf_page_replacement(result, page, fresh):
             return None
     refs = {line["ref"] for line in fresh["lines"]}
     if (len(refs) != len(fresh["lines"])
-            or any(not isinstance(line["text"], str) or not line["text"].strip()
+            or any(set(line) != {"ref", "text"} or
+                   not isinstance(line["text"], str) or not line["text"].strip() or
+                   not (line["ref"] == f"Стр. {page}" or line["ref"].startswith(f"Стр. {page} · "))
                    for line in fresh["lines"])
-            or any(fact.get("state") != "pending" or
-                   (fact.get("group") and pdf_page_number(fact["group"]) != page)
+            or any(set(fact) != {"ref", "key", "value", "raw", "state", "group"} or
+                   fact["state"] != "pending" or fact["raw"] != fact["value"] or
+                   fact["ref"] not in refs or fact["key"] not in KEYS or
+                   not isinstance(fact["value"], str) or not 0 < len(fact["value"]) <= 500 or
+                   not isinstance(fact["group"], str) or
+                   (fact["group"] and not (fact["group"] == f"Стр. {page}" or
+                                           fact["group"].startswith(f"Стр. {page} · ")))
                    for fact in fresh["facts"])
+            or any(set(item) != {"ref", "name", "unit", "qty"} or item["ref"] not in refs or
+                   any(not isinstance(item[k], str) or not item[k] for k in ("name", "unit", "qty")) or
+                   quantity(item["qty"]) != item["qty"] for item in fresh["items"])
             or any(ref not in refs for ref in fresh["uncertain"])):
         return None
     if (sum(len(line["text"]) for line in result["lines"])
@@ -1055,21 +1065,29 @@ def pdf_page_replacement(result, page, fresh):
 
 
 def retry_incomplete_pdf_pages(data, result, warnings, incomplete, total, completed,
-                               deadline, progress):
+                               deadline, progress, *, retry_progress=None, skip_missing_language=True):
     retry_deadline = min(deadline, time.monotonic() + PDF_RETRY_SECONDS)
     recovered = set()
-    for page in incomplete[:PDF_RETRY_MAX_PAGES]:
+    attempted = 0
+    planned = incomplete[:PDF_RETRY_MAX_PAGES]
+    if retry_progress:
+        retry_progress(0, len(planned))
+    for page in planned:
         remaining = retry_deadline - time.monotonic()
         if remaining < PDF_RETRY_WORKER_SECONDS:
             break
-        # Missing language data is not a transient depleted worker budget.
-        if any(pdf_page_number(w) == page and "не установлен русский язык OCR" in w
-               for w in warnings):
+        # Inside one extraction, missing language data is not transient.
+        # An explicit later reread may follow an OCR installation/repair.
+        if skip_missing_language and any(pdf_page_number(w) == page and "не установлен русский язык OCR" in w
+                                         for w in warnings):
             continue
-        # Progress counts physical pages already visited, not worker calls;
-        # this also retains the existing reread cancellation check.
+        # Main-pass progress still counts physical pages already visited.
+        # Targeted reread has a separate attempted-page count and checks
+        # cancellation both before and after each worker.
         if progress:
             progress(completed, total)
+        if retry_progress:
+            retry_progress(attempted, len(planned))
         remaining = retry_deadline - time.monotonic()
         # Unlike the required first traversal, an optional recovery need
         # not start a worker with a shortened parent timeout (its OCR child
@@ -1084,11 +1102,15 @@ def retry_incomplete_pdf_pages(data, result, warnings, incomplete, total, comple
             coverage = part["pdf_coverage"]
             retry_warnings = part["warnings"]
             retry_ocr = part["ocr"]
-            if (coverage["total"] != total or coverage["first"] != page
+            if (set(coverage) != {"total", "first", "completed", "incomplete"}
+                    or any(type(coverage[k]) is not int for k in ("total", "first", "completed"))
+                    or coverage["total"] != total or coverage["first"] != page
                     or coverage["completed"] != page or coverage["incomplete"] != []
                     or not isinstance(retry_ocr, bool) or not isinstance(retry_warnings, list)
+                    or part["layout"] != [] or part["slots"] != [] or part.get("provisional_visibility")
                     or any(not isinstance(w, str) or pdf_page_number(w) not in (None, page)
-                           or w.startswith(("PDF прочитан частично", "Текст не найден."))
+                           or (w.startswith("Стр.") and pdf_page_number(w) != page)
+                           or w.startswith(("PDF прочитан частично", "Текст не найден.", "PDF: неполное распознавание страниц "))
                            or any(mark in w for mark in PDF_INCOMPLETE_MARKERS)
                            for w in retry_warnings)):
                 continue
@@ -1098,6 +1120,10 @@ def retry_incomplete_pdf_pages(data, result, warnings, incomplete, total, comple
             # An invalid/failed optional retry does not erase the original
             # partial extraction, or turn it into a successful page.
             continue
+        finally:
+            attempted += 1
+            if retry_progress:
+                retry_progress(attempted, len(planned))
         if replacement is None:
             continue
         result.update(replacement)

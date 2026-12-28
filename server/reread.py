@@ -9,7 +9,7 @@ from hashlib import sha256
 
 from fastapi import HTTPException
 
-from . import collaboration_sources, knowledge, provisional, rag, shared_library
+from . import collaboration_sources, knowledge, pdf_reread, provisional, rag, shared_library
 from .extraction import extract
 from .projects import Key, Model, find, now, require, uid
 from .storage import database, project
@@ -20,7 +20,7 @@ MAX_HISTORY_BYTES = 100 * 1024 * 1024
 MAX_ACTIVE_OWNER = 4
 MAX_ACTIVE_GLOBAL = 12
 PARSED_KEYS = {"lines", "layout", "slots", "facts", "items", "ocr", "uncertain", "warnings", "pdf_coverage", "provisional_visibility"}
-RESET_KEYS = {"checked", "reviewer", "formProfile", "letterLayout", "letterDerived", "history"} | PARSED_KEYS
+RESET_KEYS = {"checked", "reviewer", "formProfile", "letterLayout", "letterDerived", "tableDerived", "history"} | PARSED_KEYS
 
 
 class Start(Model):
@@ -163,7 +163,16 @@ def run(owner,pid,key,jid,workers,edit):
                 original = shared_library.source_bytes(con,{"id":pid},d)
                 con.execute("UPDATE reread_jobs SET state='running',updated=? WHERE id=?",(now(),jid))
                 name = d["name"]
-            parsed = extract(name,original,progress=lambda n,total: progress(owner,pid,key,jid,n,total))
+                previous_attempts = con.execute(
+                    """SELECT coalesce(sum(processed),0) FROM reread_jobs
+                       WHERE owner=? AND project=? AND doc=? AND revision=? AND fingerprint=?
+                         AND state='failed' AND error=?""",
+                    (owner,pid,key,row["revision"],row["fingerprint"],pdf_reread.NO_IMPROVEMENT_MESSAGE),
+                ).fetchone()[0]
+            checkpoint = lambda n,total: progress(owner,pid,key,jid,n,total)
+            parsed = pdf_reread.retry(d, original, progress=checkpoint, previous_attempts=previous_attempts)
+            if parsed is None:
+                parsed = extract(name,original,progress=checkpoint)
         with edit(owner,pid) as (con,p):
             row = job(con,owner,pid,key,jid)
             if row["state"] != "running":
@@ -196,6 +205,9 @@ def run(owner,pid,key,jid,workers,edit):
             # Do not regenerate or edit active drafts: their basis checks use the
             # new revision and reject stale artifacts until explicitly rebuilt.
     except Cancelled:
+        return
+    except pdf_reread.NoImprovement:
+        fail(owner,pid,key,jid,pdf_reread.NO_IMPROVEMENT_MESSAGE)
         return
     except HTTPException as exc:
         detail = str(exc.detail)

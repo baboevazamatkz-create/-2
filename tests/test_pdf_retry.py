@@ -244,12 +244,12 @@ class PDFRetry(unittest.TestCase):
         self.assertEqual(old["status"], "review")
         self.assertEqual(old["digest"], digest)
         url = path + "/docs/" + old["id"]
-        with patch.object(ex, "parse_worker", side_effect=[initial, successful_retry]) as worker:
+        with patch.object(ex, "parse_worker", side_effect=[successful_retry]) as worker:
             job = c.post(url + "/reread", json={"revision": old["revision"]}).raise_for_status().json()
-        self.assertEqual(worker.call_count, 2)
+        worker.assert_called_once_with("pdf", raw, 2, 2, timeout=ex.PDF_RETRY_WORKER_SECONDS)
         state = c.get(url + "/reread/" + job["id"]).raise_for_status().json()
         self.assertEqual(state["state"], "completed", state)
-        self.assertEqual((state["processed"], state["total"]), (2, 2))
+        self.assertEqual((state["processed"], state["total"]), (1, 1))
         fresh = c.get(url).raise_for_status().json()
         self.assertNotEqual(fresh["revision"], old["revision"])
         self.assertEqual(fresh["previousReading"], old["revision"])
