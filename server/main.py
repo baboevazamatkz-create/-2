@@ -34,8 +34,10 @@ from . import (
     dossier,
     excerpt_intent,
     form_intent,
+    form_field_suggestion,
     form_profiles,
     knowledge,
+    letter_drafting,
     local_intent,
     matching,
     organizations,
@@ -43,6 +45,7 @@ from . import (
     projections,
     provisional,
     rag,
+    reread,
     semantic_lookup,
     shared_library,
     table_sample,
@@ -75,6 +78,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @asynccontextmanager
 async def lifespan(application):
+    reread.recover_interrupted()
     if auth.MODE == "account":
         auth.require_ready()
         yield
@@ -86,6 +90,7 @@ async def lifespan(application):
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 ACCEPTANCE = os.environ.get("BIS_ACCEPTANCE") == "1"
 app.include_router(correspondence_suggestion.router)
+app.include_router(form_field_suggestion.router)
 if auth.MODE == "account":
     app.include_router(collaboration.router)
     app.include_router(collaboration_sources.router)
@@ -632,6 +637,7 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
             if block
             else graph.suggest(p, name, "\n".join(l["text"] for l in parsed["lines"]))
         )
+        parsed["readerVersion"] = reread.READER_VERSION
         parsed["scopeExplicit"] = bool(scope)
         if scope:
             parsed["scope"] = scope
@@ -675,6 +681,39 @@ def document(pid: str, key: str, owner: Owner):
             if native is not None
             else shared_library.document(con, owner, p, key)
         )
+
+
+@app.post(BASE + "/docs/{key}/reread", status_code=202)
+def start_reread(pid: str, key: str, data: reread.Start, owner: Owner, background: BackgroundTasks):
+    receipt, created = reread.enqueue(owner,pid,key,data.revision)
+    if created:
+        background.add_task(reread.run,owner,pid,key,receipt["id"],workers,edit)
+    return receipt
+
+
+@app.get(BASE + "/docs/{key}/reread")
+def latest_reread(pid: str, key: str, owner: Owner):
+    return reread.latest(owner,pid,key)
+
+
+@app.get(BASE + "/docs/{key}/reread/{job}")
+def reread_status(pid: str, key: str, job: str, owner: Owner):
+    return reread.status(owner,pid,key,job)
+
+
+@app.delete(BASE + "/docs/{key}/reread/{job}")
+def cancel_reread(pid: str, key: str, job: str, owner: Owner):
+    return reread.cancel(owner,pid,key,job)
+
+
+@app.get(BASE + "/docs/{key}/reading-history")
+def reading_history(pid: str,key: str,owner: Owner):
+    return reread.history(owner,pid,key)
+
+
+@app.get(BASE + "/docs/{key}/reading-history/{revision}")
+def old_reading(pid: str,key: str,revision: str,owner: Owner):
+    return reread.historical(owner,pid,key,revision)
 
 
 @app.get(BASE + "/docs/{key}/hints")
@@ -906,9 +945,29 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 or (intent == "search" and semantic_lookup.wants_model(query))
             )
         )
+        letter_enabled = bool(enabled and intent == "correspondence"
+                              and letter_drafting.tail_from(query))
+        letter_items = []
+        if letter_enabled:
+            active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
+            # A repeated command must not overwrite existing text or wording
+            # already edited by the user.
+            if (active and active["type"] == "correspondence" and active["query"].strip() == query
+                    and active.get("correspondenceText")):
+                letter_enabled = False
+            else:
+                letter_graph = workflow.Evidence(initial_view, query)
+                plausible = bool(
+                    any(correspondence.eligible(letter_graph, d) for d in letter_graph.docs)
+                    or correspondence._native_candidates(letter_graph)
+                    or correspondence.sample_options(letter_graph)
+                )
+                letter_enabled = plausible and not letter_graph.blocked and not letter_graph.conflicts
+                if letter_enabled:
+                    letter_items = letter_drafting.source_candidates(con, letter_graph)
         basis_version = p["version"]
         before_context = (
-            initial_view["sharedContext"] if use_model or excerpt_enabled else []
+            initial_view["sharedContext"] if use_model or excerpt_enabled or letter_enabled else []
         )
     # The model receives only query and bounded form-title metadata; never facts,
     # storage records, document bodies, credentials or a database transaction.
@@ -916,6 +975,11 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
     proposal = local_intent.propose(query) if use_model and not form_candidates else []
+    letter_neutral = bool(not letter_enabled and intent == "correspondence" and data.automatic
+                          and not data.task and not data.proposal and not data.formChoice
+                          and letter_drafting.nominal_topic(query))
+    letter_plan = (letter_drafting.propose(query, letter_items) if letter_enabled else
+                   letter_drafting.neutral_plan(query) if letter_neutral else None)
     excerpt_candidates = []
     if excerpt_enabled and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
@@ -954,10 +1018,10 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         else None
     )
     with edit(owner, pid) as (con, p):
-        if use_model or excerpt_enabled:
+        if use_model or excerpt_enabled or letter_enabled:
             require(
                 p["version"] == basis_version
-                and (not use_model or p.get("localPlanner"))
+                and (not (use_model or letter_enabled) or p.get("localPlanner"))
                 and (not excerpt_enabled or p.get("localExcerpt")),
                 "Проект или настройка изменились. Повторите поручение.",
                 409,
@@ -973,10 +1037,16 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         if intent == "spec":
             shared_library.reject_output(con, owner, p)
         view = shared_library.project_view(con, owner, p)
-        if use_model or excerpt_enabled:
+        if use_model or excerpt_enabled or letter_enabled:
             require(
                 view["sharedContext"] == before_context,
                 "Общие основания изменились. Повторите поручение.",
+                409,
+            )
+        if letter_enabled and letter_items:
+            require(
+                letter_drafting.source_candidates(con, workflow.Evidence(view, query)) == letter_items,
+                "Источники для черновика изменились. Повторите поручение.",
                 409,
             )
         confirmed_form = ""
@@ -1056,7 +1126,20 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 confirmed_form=confirmed_form,
                 correspondence_template=correspondence_template,
                 table_template=table_template,
+                letter_plan=letter_plan,
+                letter_attempted=letter_enabled or letter_neutral,
             )
+        if result.intent == "correspondence" and result.kind == "draft" and not result.answer and not letter_enabled:
+            active_letter = next((d for d in view["drafts"] if d["id"] == result.draft), None)
+            if active_letter and not active_letter.get("correspondenceText"):
+                if not local_intent.available():
+                    result.answer = "Локальная модель недоступна. На Windows запустите START-BIS-AI.cmd для установки проверенной бесплатной модели; текст можно ввести вручную."
+                elif not p.get("localPlanner"):
+                    result.answer = "Для автоматического составления письма включите локальную модель в разделе «Три базы», затем повторите поручение."
+        if (letter_enabled and result.intent == "correspondence"
+                and letter_drafting.BASIS.search(query) and not p.get("localExcerpt")):
+            result.answer += (" Для выдержек из подтверждённых документов отдельно разрешите "
+                              "локальной модели читать выдержки в разделе «Три базы».")
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
             require(

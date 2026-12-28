@@ -15,6 +15,7 @@ from . import (
     decisions,
     form_intent,
     knowledge,
+    letter_drafting,
     matching,
     quantities,
     provisional,
@@ -22,7 +23,7 @@ from . import (
     semantic_lookup,
 )
 from .evidence import Evidence, current_document, norm, referenced_scope, unique
-from .orchestrator import TITLES, Order, assemble, save_order
+from .orchestrator import TITLES, Order, assemble, save_order, select_form
 from .projects import Key, Model, now, require
 
 
@@ -557,7 +558,7 @@ def search_result(con, graph, principal, model_proposal=()):
 
 
 def execute(
-    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form="", correspondence_template="", table_template=""
+    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form="", correspondence_template="", table_template="", letter_plan=None, letter_attempted=False
 ):
     tic = monotonic()
     q = cmd.query.strip()
@@ -662,6 +663,29 @@ def execute(
                 + TITLES[intent],
                 method=method,
             )
+        if (intent == "correspondence" and letter_attempted and active
+                and not active.get("correspondenceText") and not active.get("paused")):
+            # Actual stationery must have been resolved by the existing path.
+            # Never synthesize a different form to accommodate proposed prose.
+            graph = Evidence(p, q, active["block"], active.get("organization", ""))
+            selected, _, form_error, _ = select_form(graph, active)
+            generated = letter_drafting.materialize(q, graph, selected, letter_plan) if not form_error else None
+            if generated and letter_drafting.current(graph, selected, *generated):
+                body, meta = generated
+                active.update(correspondenceText=body, autoDraft=meta, partial=True,
+                              template=selected["id"], templateRevision=selected["revision"])
+                artifacts.event(active, "Черновик", "Текст составлен автоматически, требует проверки.",
+                                method=meta["method"])
+                result.method = meta["method"]
+                result.answer = (
+                    "Составлен нейтральный черновик по указанной теме. Уточните желаемое решение и факты, если нужно конкретное уведомление."
+                    if meta.get("neutral") else
+                    "Составлен черновик на выбранном бланке. Проверьте текст, пропуски и основания перед использованием."
+                )
+                if meta.get("omittedTerms"):
+                    result.answer += " Часть поручения могла не войти в текст: " + ", ".join(meta["omittedTerms"]) + "."
+            elif not form_error:
+                result.answer = "Локальная модель не смогла безопасно составить текст по поручению. Уточните цель письма или заполните черновик вручную."
     elif intent in FOLLOW:
         if not active:
             return Result(

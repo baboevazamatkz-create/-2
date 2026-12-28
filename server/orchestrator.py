@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, form_profiles, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -263,7 +263,7 @@ def select_form(graph, order):
             not selected["name"].lower().endswith(".docx")
             or (not TAG.findall(text) and not selected.get("derivedTable"))
             or any(
-                k not in (profile["fields"] if profile else KEYS)
+                k not in (profile["fields"] if profile else {slot["key"] for slot in slots} if selected.get("derivedTable") else KEYS)
                 for k in TAG.findall(text)
             )
         ):
@@ -299,6 +299,7 @@ def assemble(p, order):
     tags = list(dict.fromkeys(TAG.findall(text)))
     fields = {}
     values = {}
+    auto_invalid = False
     title = (
         (template["tableDerived"]["title"] if template.get("derivedTable") else matching.heading(template)) if kind == "custom" and template else TITLES[kind]
     )
@@ -556,7 +557,17 @@ def assemble(p, order):
             error = "Проверьте назначение бланка"
     if kind == "correspondence":
         value = correspondence.text(order.get("correspondenceText", ""))
-        body_value = correspondence.assertion(value) if value else None
+        automatic_meta = order.get("autoDraft")
+        if automatic_meta and not letter_drafting.current(graph, template, value, automatic_meta):
+            error = "Основания, редакция бланка или текст автоматического черновика изменились. Очистите текст и составьте письмо заново."
+            # The persisted proposal stays bound to its original authorization,
+            # but a revoked excerpt must not reappear in a public snapshot.
+            auto_invalid = True
+            value = ""
+        body_value = correspondence.assertion(
+            value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited")),
+            neutral=bool(automatic_meta and automatic_meta.get("neutral"))
+        ) if value else None
         fields[correspondence.BODY] = body_value
         values[correspondence.BODY] = [body_value] if body_value else []
         if not value:
@@ -582,6 +593,10 @@ def assemble(p, order):
     warning = list(dict.fromkeys(graph.issues))
     if template and template.get("derivedTable"):
         warning.append("Производная разметка заполненного образца: сохранена геометрия таблиц, перенесены только распознанные названия полей. Прежние значения, подписи, изображения и нераспознанное содержание удалены; уточните пустые ячейки.")
+        hints=template["tableDerived"].get("fieldMap", [])
+        if hints:
+            manual=sum(h["confidence"]=="manual" for h in hints)
+            warning.append(f"Карта физических мест: {len(hints)} полей, из них {manual} требуют уточнения смысла. Это подсказки, не подтверждённые значения.")
         if not template.get("slots"):
             warning.append("Не распознано ни одного поля для автозаполнения. Это только редактируемый пустой макет, заполните ячейки вручную.")
     elif layout_only:
@@ -634,8 +649,15 @@ def assemble(p, order):
         elif template and template["status"] == "review":
             warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
-            "Текст письма предоставлен пользователем, не подтверждён источниками. Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
+            (("Нейтральный текст составлен по теме поручения; нет подтверждения фактов или конкретного решения. "
+              if order["autoDraft"].get("neutral") else
+              "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ")
+             if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
+            + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
         )
+    if kind == "correspondence" and order.get("autoDraft") and order["autoDraft"].get("omittedTerms"):
+        warning.append("Часть поручения могла не войти в черновик: "
+                       + ", ".join(order["autoDraft"]["omittedTerms"]) + ". Проверьте полноту.")
     if kind == "offer":
         warning.append(
             "Внеплановый характер работ, объём и цену подтвердите до отправки. Сумма основного договора не является ценой предложения."
@@ -661,6 +683,9 @@ def assemble(p, order):
     if shared_invalid:
         error = "Общее основание недоступно или отозвано. Создайте новое поручение."
         warning.insert(0, error)
+    suggestions = draft_suggestions.suggestions(graph, missing, values) if not error and not profiled and not (template and template.get('derivedTable')) else {}
+    if suggestions:
+        warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
         [
             kind,
@@ -669,7 +694,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
-            *([template["tableDerived"]["fingerprint"]] if template and template.get("derivedTable") else []),
+            *([template["tableDerived"]["fingerprint"], template["tableDerived"].get("fieldMap", [])] if template and template.get("derivedTable") else []),
             *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"], template["letterDerived"].get("brandRetained"), template["letterDerived"].get("companyName")] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             *([profile, profile_evidence, values] if profiled else []),
@@ -678,6 +703,8 @@ def assemble(p, order):
             requirements,
             error,
             *([shared_context] if shared_context else []),
+            *([suggestions, bool(order.get('partial'))] if suggestions else []),
+            *([order["autoDraft"]] if kind == "correspondence" and order.get("autoDraft") else []),
         ],
         ensure_ascii=False,
         sort_keys=True,
@@ -694,9 +721,11 @@ def assemble(p, order):
         body = error
     return {
         **order,
+        **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),
         "artifact": artifact,
         "basis": basis,
         "pending": pending,
+        "provisionalSuggestions": suggestions,
         "body": body,
         "title": title,
         "fields": fields,
@@ -725,6 +754,7 @@ def assemble(p, order):
         ),
         "activeTemplate": template_id,
         "layoutOnly": layout_only,
+        "formFieldMap": template["tableDerived"].get("fieldMap", []) if template and template.get("derivedTable") else [],
         "activeBlock": graph.site,
         "activeCompany": graph.company,
         "authorityOptions": [
@@ -807,13 +837,20 @@ def save_order(p, order, key=None):
         saved = find(p["drafts"], key)
         require(not saved.get("paused"), "Сначала возобновите поручение", 409)
         require(saved["type"] == order.type, "Нельзя заменить вид поручения")
+        # Legacy/minimal edit requests may omit the scope fields. Absence
+        # means retain the current bound scope; an explicitly supplied
+        # different scope still clears selections and text as before.
+        if "block" not in order.model_fields_set:
+            data["block"] = saved["block"]
+        if "organization" not in order.model_fields_set:
+            data["organization"] = saved.get("organization", "")
         if (
             order.type == "correspondence"
             and saved.get("template") == order.template
             and not order.templateRevision
         ):
             data["templateRevision"] = saved.get("templateRevision", "")
-        if (order.block, order.organization) != (
+        if (data["block"], data["organization"]) != (
             saved["block"],
             saved.get("organization", ""),
         ):
@@ -830,6 +867,18 @@ def save_order(p, order, key=None):
                     detail="Выбор формы, полей и разрешение пропусков сброшены.",
                 )
             )
+        if order.type == "correspondence" and saved.get("autoDraft"):
+            # User may edit the text. Keep quoted-source provenance until
+            # they explicitly clear the whole body (or change project scope).
+            if not data["correspondenceText"]:
+                saved.pop("autoDraft", None)
+            elif data["correspondenceText"] != saved.get("correspondenceText"):
+                saved["autoDraft"] = dict(
+                    saved["autoDraft"],
+                    textDigest=letter_drafting.digest(data["correspondenceText"]),
+                    edited=True,
+                    omittedTerms=[],
+                )
         saved.update(data)
     else:
         require(len(p["drafts"]) < 100, "Лимит — 100 черновиков на проект")

@@ -32,7 +32,7 @@ export function ChatHistory() {
       return <article className="chat-turn" key={turn.id} data-testid="chat-turn">
         <div className="chat-user"><small>Вы</small><div>{turn.query}</div></div>
         <div className="chat-assistant"><small>Помощник</small>
-          {turn.pending ? <div role="status">Выполняю поручение…</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
+          {turn.pending ? <div role="status">Выполняю поручение… Можно продолжать работу в других разделах.</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
             <div className="reply-body">{result.answer}</div>
             {turn.notice && <div role="status">{turn.notice}</div>}
             {draft && <div className="chat-draft"><b>{draft.title}<small>Текущая редакция черновика</small></b><button className="btn" onClick={()=>{

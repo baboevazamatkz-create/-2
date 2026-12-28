@@ -905,8 +905,13 @@ class Reader:
             self.warnings.add(
                 "Текст не найден. Проверьте оригинал или добавьте поля вручную."
             )
+        visible = {}
+        if ext == 'docx' and not self.warnings and not self.ocr and not self.uncertain:
+            from .draft_visible_word import manifest
+            visible = manifest(data, ALIASES)
         return dict(
             lines=self.lines,
+            **({'provisional_visibility': visible} if visible else {}),
             layout=self.layout,
             slots=self.slots,
             facts=self.facts,

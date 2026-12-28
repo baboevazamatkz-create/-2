@@ -24,7 +24,7 @@ W = forms.W
 
 
 def proof(data, ext, page=0, timeout=TIMEOUT):
-    if len(data) > MAX_SOURCE or ext not in {"docx", "pdf"}:
+    if len(data) > MAX_SOURCE or ext not in {"docx", "docx-draft", "pdf"}:
         return set()
     try:
         p = subprocess.run(
@@ -69,11 +69,15 @@ def safe_properties(root):
     return True
 
 
-def word_lines(data):
+def word_lines(data, *, draft_pairs=False):
     with ZipFile(io.BytesIO(data)) as z:
         if len(z.infolist()) > 1500 or sum(i.file_size for i in z.infolist()) > 60_000_000:
             return set()
         forms.verify_passive(z)
+        if draft_pairs:
+            from .draft_visible_word import blocked_draft_package
+            if blocked_draft_package(z):
+                return set()
         root = forms.xml(z.read("word/document.xml"))
         body = root.find(W + "body")
         if body is None or root.find(W + "background") is not None:
@@ -152,8 +156,12 @@ def word_lines(data):
             if any(not safe_properties(n) for n in p.iter(W+"rPr")):
                 continue
             value = forms.content(p)
-            if 16 <= len(value) <= 350:
+            if (4 if draft_pairs else 16) <= len(value) <= 350:
                 result.add((f"Абзац {index}", value))
+        if draft_pairs:
+            from .draft_visible_word import table_rows
+            text_width = width - int(margin.get(W+"left")) - int(margin.get(W+"right"))
+            result.update(table_rows(z, body, text_width, safe_properties))
         return result
 
 
@@ -230,7 +238,7 @@ def main():
         data = sys.stdin.buffer.read(MAX_SOURCE+1)
         values = set()
         if len(data) <= MAX_SOURCE:
-            values = word_lines(data) if ext == "docx" else pdf_lines(data, int(number), deadline) if ext == "pdf" else set()
+            values = word_lines(data, draft_pairs=ext == "docx-draft") if ext in {"docx", "docx-draft"} else pdf_lines(data, int(number), deadline) if ext == "pdf" else set()
         print(json.dumps(sorted(values), ensure_ascii=False))
     except Exception:
         # A malformed, complex or unavailable source is simply not eligible.

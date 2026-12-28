@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Archive, BookOpen, ArrowUp, FileSearch, Link2, History, ShieldCheck } from 'lucide-react'
 import { request, useApp, type Outcome, type Draft, type Detail, fmt, sharedOutputBlocked } from './model'
 import { Voice } from './Voice'
@@ -286,7 +286,32 @@ export function SourceSetup({
 }
 
 export function DraftStatus({ draft: d, unsaved = false }: { draft: Draft; unsaved?: boolean }) {
-  const { command, busy, file, open, state } = useApp()
+  const { command, busy, file, open, state, p, base, tell } = useApp()
+  const [fieldHints, setFieldHints] = useState<Record<string, string>>({})
+  const [hintBusy, setHintBusy] = useState('')
+  const contextKey = p.id + ':' + d.id + ':' + p.version
+  const activeHint = useRef(contextKey)
+  activeHint.current = contextKey
+  useEffect(() => {
+    setFieldHints({})
+    setHintBusy('')
+  }, [contextKey])
+  async function suggestField(field: string) {
+    const key = contextKey
+    setHintBusy(field)
+    try {
+      const result = await request(base + '/orders/' + d.id + '/form-field-suggestion', 'POST', {version:p.version,field})
+      if (activeHint.current !== key) return
+      const suggestion = result.suggestion
+      setFieldHints(prev => ({...prev,[field]: suggestion
+        ? 'Подсказка: '+suggestion.key+(suggestion.participant ? ' · '+suggestion.participant : '')+' (не применено)'
+        : 'Модель не выбрала однозначный вариант. Поле остаётся пустым.'}))
+    } catch (e) {
+      if (activeHint.current === key) tell((e as Error).message)
+    } finally {
+      if (activeHint.current === key) setHintBusy('')
+    }
+  }
   if (sharedOutputBlocked(state))
     return <div className="notice issue">Выдача черновика с общими источниками заблокирована.</div>
   return (
@@ -306,6 +331,26 @@ export function DraftStatus({ draft: d, unsaved = false }: { draft: Draft; unsav
           {w}
         </div>
       ))}
+      {!!d.formFieldMap?.length && (
+        <details className="map-panel">
+          <summary>Карта полей формы · {d.formFieldMap.length}</summary>
+          <p>Смысловые подсказки не являются подтверждёнными значениями. Неясные поля оставлены пустыми.</p>
+          {d.formFieldMap.map(h => (
+            <div key={h.field}>
+              <b>{h.field}</b>
+              <small>{h.labelCoordinate.ref} → {h.valueCoordinate.ref}</small>
+              <p>{h.canonical || 'Смысл уточнить'}{h.participantRoles.length ? ' · ' + h.participantRoles.join(' / ') : ''}{h.confidence === 'manual' ? ' · нужна проверка' : ' · распознано автоматически'}</p>
+              <small>{({planned:'Подсказка источника: проектные сведения',actual:'Подсказка источника: фактические сведения',normative:'Подсказка источника: регламент',contract_party:'Подсказка источника: договор',organization:'Подсказка источника: карточка организации',manual:'Вручную уточнить источник'} as Record<string,string>)[h.sourceRole] || 'Вручную уточнить источник'}</small>
+              {h.confidence === 'manual' && h.choices.length > 1 && state.localPlannerAvailable && state.localPlannerEnabled && (
+                <button type="button" className="btn" disabled={busy || unsaved || Boolean(hintBusy)} onClick={() => suggestField(h.field)}>
+                  {hintBusy === h.field ? 'Уточняю…' : 'Подсказка локального ИИ'}
+                </button>
+              )}
+              {fieldHints[h.field] && <p role="status">{fieldHints[h.field]}</p>}
+            </div>
+          ))}
+        </details>
+      )}
       {d.artifact.sha256 && !unsaved && (
         <div className="file-proof">
           <ShieldCheck />

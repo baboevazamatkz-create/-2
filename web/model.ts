@@ -68,6 +68,9 @@ export type Doc = {
   blocks: string[]
   warnings: string[]
   reviewer?: string
+  readerVersion?: string
+  rereadAt?: string
+  previousReading?: string
   kind: string
   scope: string
   replaces?: string
@@ -136,7 +139,16 @@ export type Order = {
   selections: Record<string, string>
 }
 type Named = { id: string; name: string }
+export type FormFieldHint = {
+  field: string; canonical: string | null; label: string;
+  labelCoordinate: { ref: string }; valueCoordinate: { ref: string };
+  placement: string; participantRoles: string[]; sourceRole: string; confidence: string;
+  choices: { id: string; key: string; participant: string | null; sourceRole: string }[];
+}
 export type Draft = Order & {
+  formFieldMap?: FormFieldHint[]
+  autoDraft?: {method: string; edited?: boolean; neutral?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
+  autoDraftInvalid?: boolean
   requirements: (Source & { value: string })[]
   conflicts: string[]
   warnings: string[]
@@ -158,6 +170,7 @@ export type Draft = Order & {
   artifact: { sha256?: string; size?: number }
   events?: { time: string; action: string; detail: string }[]
   pending?: (Named & { keys: string[] })[]
+  provisionalSuggestions?: Record<string, Source & { value: string }>
   id: string
   body: string
   created: string
@@ -330,7 +343,7 @@ export type Context = {
   close: () => void
   tell: (text: string) => void
   busy: boolean
-  save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void) => Promise<State | undefined>
+  save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void, background?: boolean) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<boolean>
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
   connected: (v: boolean) => void

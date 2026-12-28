@@ -58,6 +58,42 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
   const [error, setError] = useState('')
   const [expanded, expand] = useState(false)
   const [automatic, setAutomatic] = useState(true)
+  const nativeDoc = p.docs.find((d) => d.id === id)
+  const nativeRevision = nativeDoc?.revision
+  type ReadingJob = {
+    id: string; state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+    revision: string; processed: number; total?: number; error?: string; result_revision?: string
+  }
+  const [reading, setReading] = useState<ReadingJob | null>(null)
+  const [readingBusy, setReadingBusy] = useState(false)
+  const [readingHistory, setReadingHistory] = useState<{revision:string;archived:string;status:string;warningCount:number;factCount:number}[]>([])
+  const lastReading = useRef('')
+  const jobActive = reading?.state === 'queued' || reading?.state === 'running'
+  const waitingRefresh = reading?.state === 'completed' && nativeDoc?.previousReading !== reading.revision
+  const readingLocked = readingBusy || jobActive || waitingRefresh
+  useEffect(() => {
+    // A backend task keeps running after this document/modal is closed.
+    let alive = true
+    setReading(null)
+    setReadingHistory([])
+    lastReading.current = ''
+    if (!nativeRevision) return
+    const query = () => {
+      void request(base+'/docs/'+id+'/reread').then((job: ReadingJob | null) => {
+        if (!alive) return
+        setReading(job)
+        if (job?.state === 'completed' && nativeDoc?.previousReading !== job.revision && lastReading.current !== job.id) {
+          lastReading.current = job.id
+          void save('@/workspace', undefined, 'GET')
+        }
+      }).catch(() => {})
+    }
+    query()
+    void request(base+'/docs/'+id+'/reading-history').then(rows => { if (alive) setReadingHistory(rows) }).catch(() => {})
+    const timer = window.setInterval(query, 2500)
+    return () => { alive = false; window.clearInterval(timer) }
+  }, [base,id,nativeRevision])
+
   const canBuild = facts.some(
     (f) =>
       f.state !== 'rejected' &&
@@ -72,7 +108,6 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         'Застройщик',
       ].includes(f.key),
   )
-  const nativeRevision = p.docs.find((d) => d.id === id)?.revision
   useEffect(() => {
     let current = true
     setError('')
@@ -141,7 +176,28 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
     Boolean(field && f.ref === focus && (field === f.key || (field === 'Подписант' && f.key === 'ФИО')))
   const update = (i: number, patch: Partial<Fact>) =>
     set((old) => old.map((f, j) => (j === i ? { ...f, ...patch } : f)))
+  const startReading = async () => {
+    if (!doc || dirty || readingBusy || jobActive) return
+    if (!window.confirm('Повторное чтение сохранит оригинал и историю, но снимет прежнее подтверждение данных и отзовёт ссылки на старую редакцию. Продолжить?')) return
+    setReadingBusy(true)
+    try {
+      const next = await request(base+'/docs/'+id+'/reread','POST',{revision:doc.revision})
+      setReading(next)
+      tell('Повторное чтение начато. Можно продолжать работу в других разделах.')
+    } catch (e) { tell((e as Error).message) }
+    finally { setReadingBusy(false) }
+  }
+  const cancelReading = async () => {
+    if (!reading || !jobActive) return
+    try {
+      const next: ReadingJob = await request(base+'/docs/'+id+'/reread/'+reading.id,'DELETE')
+      setReading(next)
+      if (next.state === 'cancelled') tell('Повторное чтение отменено. Прежняя редакция сохранена.')
+      else if (next.state === 'completed') tell('Чтение уже завершилось до отмены.')
+    } catch (e) { tell((e as Error).message) }
+  }
   const commit = async (status: string) => {
+    if (readingLocked) return tell('Дождитесь окончания чтения или отмените его.')
     if (links.length === 0) return tell('Выберите блок для документа')
     const confirm = facts.map(({ key, value, state, ref }) => ({
       key,
@@ -183,10 +239,16 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           <Download />
           Оригинал
         </button>
+        {nativeRevision && (
+          <button className="btn" disabled={busy || dirty || readingLocked}
+            title={dirty ? 'Сначала сохраните или отмените изменения' : 'Перечитать оригинал новым способом'}
+            onClick={startReading}>Перечитать документ</button>
+        )}
+        {jobActive && <button className="btn" onClick={cancelReading}>Отменить чтение</button>}
         {profileEligible && (
           <button
             className="btn"
-            disabled={busy || dirty}
+            disabled={busy || dirty || readingLocked}
             title={dirty ? 'Сначала сохраните карту и данные формы' : 'Подтвердить назначение полей бланка'}
             onClick={() => open({ type: 'form-profile', id })}
           >
@@ -198,6 +260,24 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           </button>
         )}
       </div>
+      {reading && (
+        <div className="notice">
+          {jobActive ? (reading.total ? `Повторное чтение: ${reading.processed} из ${reading.total} страниц. ` : 'Повторное чтение в очереди или выполняется. ') + 'Можно закрыть это окно; прежняя редакция действует до успешного завершения.'
+            : reading.state === 'completed' ? 'Повторное чтение завершено. Новые выдержки доступны; прежние подтверждения не перенесены.'
+            : reading.state === 'cancelled' ? 'Повторное чтение отменено. Прежняя редакция сохранена.'
+            : reading.error || 'Повторное чтение не завершено. Прежняя редакция сохранена.'}
+        </div>
+      )}
+      {nativeRevision && readingHistory.length > 0 && (
+        <details className="notice">
+          <summary>История чтения ({readingHistory.length})</summary>
+          {readingHistory.map(h => <div key={h.revision}>
+            {new Date(h.archived).toLocaleString('ru')} · полей {h.factCount} · предупреждений {h.warningCount}
+            <button className="source" onClick={() => void file('/docs/'+id+'/reading-history/'+h.revision,'История чтения '+h.revision+'.json')}>Скачать архив</button>
+          </div>)}
+          <small>Архив не участвует в поиске и формировании документов.</small>
+        </details>
+      )}
       {profileEligible && dirty && (
         <div className="notice">
           Сначала подтвердите изменения карты и данных. Профиль использует только сохранённую редакцию.
@@ -237,7 +317,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           ))}
           {doc.lines.length === 0 && <p>Извлечённого текста нет.</p>}
         </div>
-        <div className="review-fields stack">
+        <div className="review-fields stack" inert={readingLocked}>
           {field && (
             <div className="notice">
               Сверьте поле «{field}» с оригиналом. Исправление изменит источник для связанных поручений.
@@ -414,10 +494,10 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         </div>
       </div>
       <div className="footer">
-        <button className="btn danger" disabled={busy} onClick={() => commit('rejected')}>
+        <button className="btn danger" disabled={busy || readingLocked} onClick={() => commit('rejected')}>
           Отклонить
         </button>
-        <button className="btn primary" disabled={busy} onClick={() => commit('confirmed')}>
+        <button className="btn primary" disabled={busy || readingLocked} onClick={() => commit('confirmed')}>
           <Check />
           Подтвердить данные
         </button>
@@ -524,8 +604,22 @@ export function DraftView({ id }: { id: string }) {
           )}
           {type === 'correspondence' && <div className="stack map-panel">
             <b>Бланк: {d.templates.find(t => t.id === d.activeTemplate)?.name || 'не выбран'}</b>
-            {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без темы помощник не придумывает содержание.</p>}
-            <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить формулировку локальной моделью'}</button>
+            {d.autoDraft && <p role="status" className="notice">{d.autoDraft.edited
+              ? 'Текст изменён после автоматического составления.'
+              : d.autoDraft.neutral ? 'Нейтральный черновик составлен по точной теме, без утверждения фактов.'
+                : 'Локальная модель автоматически составила черновик по вашему поручению.'} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
+            </p>}
+            {!!d.autoDraft?.omittedTerms?.length && <p role="status" className="notice issue">Проверьте полноту поручения: в текст могли не войти {d.autoDraft.omittedTerms.join(', ')}.</p>}
+            {!!d.autoDraft?.sources.length && <div className="stack"><small>Выдержки для сверки:</small>
+              {d.autoDraft.sources.map(source => <button className="source" key={source.doc + source.location}
+                onClick={()=>open({type:'document',id:source.doc,ref:source.location})}>{source.name} · {source.location}</button>)}
+            </div>}
+            {d.autoDraftInvalid && <div className="stack"><p role="alert" className="notice issue">Основания изменились. Устаревший текст скрыт; очистите его и повторите поручение.</p>
+              <button className="btn" disabled={busy || d.stage==='paused'}
+                onClick={()=>{setCorrespondenceText('');void update({correspondenceText:''})}}>Очистить устаревший текст</button>
+            </div>}
+            {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без проверяемой формулировки помощник не придумывает содержание.</p>}
+            <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить нейтральную формулировку'}</button>
             {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
             {wordingError && <p role="alert" className="notice issue">{wordingError}</p>}
             {wording && <div className="stack registry-form">
@@ -535,7 +629,7 @@ export function DraftView({ id }: { id: string }) {
               <button className="btn" disabled={busy||suggesting||dirtyBody} onClick={()=>{setCorrespondenceText(wording.text);setWording(undefined)}}>Перенести предложенный текст в редактор</button>
               <button className="btn" onClick={()=>setWording(undefined)}>Отклонить предложение</button>
             </div>}
-            <label>Текст письма (ввод пользователя, не подтверждённые факты)
+            <label>Текст письма (черновик, не подтверждённые факты)
               <textarea rows={8} maxLength={6000} disabled={busy || suggesting || d.stage === 'paused'} value={correspondenceText} onChange={e=>setCorrespondenceText(e.target.value)}/>
             </label>
             <small>Текст будет вставлен в подтверждённый бланк с отметкой черновика. Проверьте все утверждения самостоятельно; подпись и отправка не выполняются.</small>
@@ -544,6 +638,7 @@ export function DraftView({ id }: { id: string }) {
             {!!d.correspondenceText && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>{setCorrespondenceText('');void update({correspondenceText:''})}}>Очистить сохранённый текст</button>}
           </div>}
           <h3>Источники данных</h3>
+          {!!Object.keys(d.provisionalSuggestions || {}).length && !d.partial && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>void update({partial:true})}>Добавить предварительные значения в приложение к черновику</button>}
           {missing > 0 && (
             <div className="notice">
               Проверьте документы или выберите источник для выделенных полей. Пропуски сохранятся в черновике.
@@ -722,6 +817,11 @@ export function DraftView({ id }: { id: string }) {
               ) : (
                 <span className="orange">Нет подтверждённых данных</span>
               )}
+              {!v && d.provisionalSuggestions?.[k] && <div className="notice" data-testid="provisional-field">
+                <b>Возможное значение · не проверено</b>
+                <span>{d.provisionalSuggestions[k].value}</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.provisionalSuggestions![k].doc,ref:d.provisionalSuggestions![k].ref})}>{d.provisionalSuggestions[k].name} · {d.provisionalSuggestions[k].ref}</button>
+              </div>}
               {v?.confirmed && (
                 <small>
                   {v.original

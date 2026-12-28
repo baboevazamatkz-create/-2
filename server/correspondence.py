@@ -107,16 +107,24 @@ def prefer_native_stationery(graph, intent):
     ))
 
 
-def assertion(value):
+def assertion(value, automatic=False, edited=False, neutral=False):
+    label = (
+        "Текст изменён пользователем после автоматического предложения" if edited else
+        "Нейтральный текст составлен по точной теме поручения" if neutral else
+        "Текст автоматически предложен локальной моделью" if automatic else
+        "Текст принят пользователем"
+    )
+    marker = ("ЧЕРНОВИК · " + label.lower() + ", факты не подтверждены, не подписано"
+              if automatic else MARKER)
     return {
         "id": "request",
         "doc": "request",
-        "ref": "Текст принят пользователем · не источник фактов",
+        "ref": label + " · не источник фактов",
         "kind": "request",
-        "name": "Текст принят пользователем",
+        "name": label,
         "version": 1,
         "key": BODY,
-        "value": MARKER + "\n\n" + value,
+        "value": marker + "\n\n" + value,
     }
 
 

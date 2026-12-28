@@ -189,8 +189,9 @@ class DerivedTable(unittest.TestCase):
         d=r["project"]["drafts"][0]
         self.assertEqual(d["activeTemplate"],src["id"])
         self.assertEqual(d["stage"],"verified",(d["warnings"],d.get("failure")))
-        self.assertEqual(d["fields"],{})
-        self.assertTrue(any("Не распознано ни одного поля" in w for w in d["warnings"]))
+        self.assertTrue(all(value is None for value in d["fields"].values()))
+        self.assertTrue(d["formFieldMap"])
+        self.assertTrue(all(h["canonical"] is None and h["confidence"]=="manual" for h in d["formFieldMap"]))
         self.assertNotIn("ПРЕЖНИЙ",d["body"])
         out=c.get(p+"/orders/"+d["id"]+"/word").raise_for_status().content
         self.assertEqual(shape(raw),shape(out))
