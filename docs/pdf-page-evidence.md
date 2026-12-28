@@ -123,3 +123,26 @@ unit, table or actual quantity. A mark on the selected page is not proof that a
 neighboring table belongs to that mark. The result never confirms fields,
 updates indexing, fills a draft or becomes an approved contextual source.
 A confirmed source does not make its fresh visual OCR confirmed data.
+
+### Targeted numeric OCR reread without correction by inference
+
+A word may lose a decimal comma in both region OCR segmentations. An independent
+small crop of the **original** physical word box at different high-DPI render
+scales/margins and PSM 7/8/13 can expose another literal reading. The word handle
+must already exist in the exact source-digest-bound visual inspection; arbitrary
+coordinates, forged/stale handles and out-of-page boxes are rejected. The source
+word text and box remain unchanged. Raw readings and their crop rectangles,
+render scales and OCR confidence numbers are returned individually. A decimal
+comma/dot is folded only for comparing spelling variants, not for deriving a
+corrected number. `245` and `24,5` remain distinct candidates; no amount is chosen.
+
+The visual page action attempts rereads for suspicious (low confidence or
+conflicting) word boxes. A targeted technical question can also select numeric
+word candidates in a matching raw visual band, not infer a quantity column.
+Nearby OCR variants of the same physical word are deduplicated for the rerender,
+not merged into a fact. At most four words, three independent crop OCR calls each,
+1.2M total crop pixels, 16-second work deadline and 22-second isolated-process
+wall timeout; unattempted/failed readings remain unverified and the first region
+OCR is kept. No document data, approved facts, specification quantities, AOSR
+fields, indexes or contextual fact receipts are modified. This is a spelling
+check of visible candidates, not an automatic engineering-volume calculation.
