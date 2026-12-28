@@ -624,6 +624,7 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
             if block
             else graph.suggest(p, name, "\n".join(l["text"] for l in parsed["lines"]))
         )
+        parsed["scopeExplicit"] = bool(scope)
         if scope:
             parsed["scope"] = scope
             # Role labels on a blank form are field names, not ownership links.

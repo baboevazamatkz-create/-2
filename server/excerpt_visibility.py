@@ -207,7 +207,8 @@ def pdf_lines(data, number, deadline):
     result = set()
     for words in groups.values():
         original = " ".join(t for t, _ in words)
-        if min(conf for _, conf in words) >= 88 and original in native:
+        confidence = [conf for _, conf in words]
+        if min(confidence) >= 85 and sum(confidence) / len(confidence) >= 90 and original in native:
             # Page+line provenance from the verified native layer, corroborated
             # by pixels on this physical page. OCR text alone is never eligible.
             result.update((loc, original) for loc in native[original])

@@ -1,0 +1,57 @@
+"""The explicit own organization base can be used before a graph card exists."""
+import io
+import unittest
+from docx import Document
+from test_shared_library import session, project
+from test_letter_sample import letter
+from server.letter_sample import safe_inspect
+
+
+class ImplicitOrganizationBase(unittest.TestCase):
+    def fresh(self, c, blocks=None):
+        r = c.post("/api/projects", json={"project": {"name":"Независимый объект"}, "blocks":blocks or []}).raise_for_status().json()
+        return "/api/p/"+r["project"]["id"]
+
+    def put(self,c,p,name,raw,scope=None):
+        r=c.post(p+"/upload",params={"scope":scope} if scope else {},files={"file":(name,raw)}).raise_for_status().json()
+        return r["uploaded"]
+
+    def ask(self,c,p,query):
+        return c.post(p+"/command",json={"query":query,"automatic":True}).raise_for_status().json()
+
+    def test_empty_project_explicit_organization_source_not_project_decoy(self):
+        c=session();p=self.fresh(c)
+        raw=letter("Специалист","НЕ ПЕРЕНОСИТЬ",anchored=True)
+        key=self.put(c,p,"Исходящее обращение.docx",raw,"organization")
+        self.put(c,p,"Другой объект.docx",letter("Иное лицо","ЧУЖОЙ",True),"project")
+        query="Составь письмо о предоставлении допуска на площадку"
+        r=self.ask(c,p,query)
+        self.assertEqual(r["result"]["kind"],"draft",r["result"])
+        self.assertFalse(r["project"].get("own"))
+        d=r["project"]["drafts"][0]
+        self.assertEqual(d["activeTemplate"],key)
+        source=c.get(p+"/docs/"+key).raise_for_status().json()
+        self.assertTrue(source["scopeExplicit"])
+        self.assertEqual(source["status"],"review")
+        msg="Просим согласовать предоставление допуска для обследования."
+        d=c.post(p+"/orders",params={"key":d["id"],"version":r["project"]["version"]},json={
+            "type":"correspondence","query":query,"template":key,"templateRevision":source["revision"],
+            "partial":True,"correspondenceText":msg,
+        }).raise_for_status().json()["project"]["drafts"][0]
+        output=c.get(p+"/orders/"+d["id"]+"/word").raise_for_status().content
+        doc=Document(io.BytesIO(output))
+        self.assertTrue(any(msg in x.text for x in doc.paragraphs))
+        self.assertFalse(any("НЕ ПЕРЕНОСИТЬ" in x.text for x in doc.paragraphs))
+        self.assertEqual(c.get(p+"/docs/"+key+"/file").content,raw)
+
+    def test_no_fallback_to_participant_or_auto_scope(self):
+        c=session();p=self.fresh(c,[{"id":"other","type":"organization","kind":"Генподрядчик","name":"Сторонний контрагент"}])
+        raw=letter("Специалист","ЧУЖОЙ")
+        self.put(c,p,"Письмо участника.docx",raw,"organization")
+        r=self.ask(c,p,"Составь письмо о доступе к оборудованию")
+        self.assertEqual(r["result"]["kind"],"clarify")
+        q=self.fresh(c)
+        key=self.put(c,q,"Письмо автоматически.docx",raw)
+        self.assertFalse(c.get(q+"/docs/"+key).json()["scopeExplicit"])
+        r=self.ask(c,q,"Составь письмо о доступе к оборудованию")
+        self.assertEqual(r["result"]["kind"],"clarify")
