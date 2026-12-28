@@ -42,6 +42,7 @@ from . import (
     matching,
     organizations,
     pdf_tables,
+    pdf_numeric,
     preview,
     projections,
     provisional,
@@ -774,7 +775,7 @@ def visual_tables(pid: str, key: str, page: int, revision: str, owner: Owner):
         require(doc["name"].lower().endswith(".pdf"), "Нужен источник PDF", 422)
         data = shared_library.source_bytes(con, p, doc)
     with workers:
-        result = pdf_tables.inspect(data, page)
+        result = pdf_numeric.enhance(data,pdf_tables.inspect(data, page))
     with database() as con:
         con.execute("BEGIN")
         current = find(project(con, owner, pid)["docs"], key)
@@ -925,7 +926,10 @@ def visual_technical_command(pid, data, owner, request, intent):
         raw=shared_library.source_bytes(con,p,find(p["docs"],chosen.doc)) if chosen else None
     if chosen:
         try:
-            with workers: inspection=pdf_tables.inspect(raw,chosen.page)
+            with workers:
+                inspection=pdf_tables.inspect(raw,chosen.page)
+                wanted=technical_pages.wanted_terms(query,selection)
+                inspection=pdf_numeric.enhance(raw,inspection,wanted or None,suspicious_only=not bool(wanted))
         except HTTPException as exc:
             if exc.status_code not in (422,503):raise
             inspection={"page":chosen.page,"source_sha256":chosen.digest,"status":"unverified","tables":[],"warnings":[str(exc.detail)]}

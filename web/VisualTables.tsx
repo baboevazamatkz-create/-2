@@ -5,7 +5,8 @@ type Cell = { ref: string; row: number; column: number; bbox: number[]; text: st
   confidence: number | null; status: 'unverified'; warning: string; second_reading?: string }
 type OCRWord = { text: string; bbox: number[]; confidence: number; second_reading?: string; warning?: string }
 type OCRRow = { ref: string; bbox: number[]; text: string; confidence: number; warning: string; words: OCRWord[] }
-type Reading = { page: number; revision: string; source_sha256: string; status: 'unverified'; warnings: string[];
+type NumericCheck = { id: string; row_ref: string; text: string; bbox: number[]; warning: string; readings: {text:string; confidence:number | null; psm:number; render_scale:number; crop_bbox:number[]}[] }
+type Reading = { page: number; revision: string; source_sha256: string; status: 'unverified'; warnings: string[]; numeric_checks?: { words: NumericCheck[] };
   tables: { ref: string; bbox: number[]; cells: Cell[]; preview_png?: string; mode?: 'closed' | 'region'; detected_type?: 'table-like' | 'unclassified'; rows?: OCRRow[]; alternate_rows?: OCRRow[]; alternate_warning?: string }[] }
 
 // Optional read-only page inspection, not a second review/confirmation flow.
@@ -45,6 +46,7 @@ export function VisualTables({doc, active}: {doc: Detail; active: string}) {
     {reading && <div className="stack">
       <b className="orange">НЕ ПРОВЕРЕНО · стр. {reading.page}</b>
       {reading.warnings.map((w,i)=><small key={i}>{w}</small>)}
+      {!!reading.numeric_checks?.words.length && <details className="map-panel" open><summary>Независимая повторная сверка числовых слов</summary><p>Все варианты OCR сохранены. Число не выбирается автоматически.</p>{reading.numeric_checks.words.map(w=><div key={w.id}><small>{w.row_ref}</small><p>Исходное OCR: «{w.text}»</p>{w.readings.map((r,i)=><small key={i}>Режим {r.psm}, масштаб {r.render_scale}: «{r.text || 'не прочитано'}» {r.confidence!==null?'('+r.confidence+'%)':''}</small>)}<small className="orange">{w.warning}</small></div>)}</details>}
       {reading.tables.map(t=><section key={t.ref}>
         <h4>{t.ref}</h4><small>Область оригинала (координаты слева сверху): {t.bbox.join(', ')}</small>
         {t.preview_png && <details><summary>Увеличенный фрагмент оригинала</summary>

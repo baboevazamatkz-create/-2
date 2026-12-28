@@ -9,6 +9,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from . import matching, provisional, quantities
+from .pdf_numeric import visual_match
 from .evidence import current_document, mentioned
 from .extraction import PDF_MAX_PAGES, pdf_page_number
 
@@ -200,7 +201,7 @@ def preview_rows(rows,wanted,limit):
     # Always retain the first two lines as context, then lexical candidates.
     # The snippets remain raw OCR evidence; term overlap is not a semantic
     # row/column or material association.
-    matched=[i for i,r in enumerate(rows) if wanted & matching.terms(r.get('text',''))]
+    matched=[i for i,r in enumerate(rows) if visual_match(wanted,r.get('text',''))]
     order=list(dict.fromkeys([*range(min(2,len(rows))),*matched,*range(len(rows))]))[:limit]
     return [rows[i] for i in sorted(order)]
 
@@ -209,13 +210,13 @@ def alternate_preview(rows,primary,wanted,limit):
     """Surface alternate OCR near the requested raw visual band, never
     assert a cell relation or combine readings into a quantity.
     """
-    bands=[r.get('bbox') for r in primary if wanted & matching.terms(r.get('text','')) and r.get('bbox')]
+    bands=[r.get('bbox') for r in primary if visual_match(wanted,r.get('text','')) and r.get('bbox')]
     def near(row):
         box=row.get('bbox')
         if not box:return False
         return any(min(box[3],band[3])-max(box[1],band[1])>=.25*min(box[3]-box[1],band[3]-band[1]) for band in bands)
     close=[i for i,r in enumerate(rows) if near(r)]
-    matched=[i for i,r in enumerate(rows) if wanted & matching.terms(r.get('text',''))]
+    matched=[i for i,r in enumerate(rows) if visual_match(wanted,r.get('text',''))]
     # Alternate segmentation often returns one isolated number per line.
     # Favor all nearby raw candidate readings (including numbers), but do
     # not normalize, select or attach them to primary material descriptions.
@@ -246,8 +247,10 @@ def render(selection,query,inspection):
     if not inspection.get('tables'):
         return intro+'\nВизуально прочитать подходящую таблицу не удалось. '+(' '.join(inspection.get('warnings',[])[:2])),[source(t)]
     sources=[];text=[intro];wanted=wanted_terms(query,selection)
+    numeric=inspection.get('numeric_checks',{}).get('words',[])[:4]
+    source_limit=40-len(numeric)
     for table in inspection['tables'][:4]:
-        if len(sources)>=40: text.append('Остальные области доступны в визуальном чтении источника.');break
+        if len(sources)>=source_limit: text.append('Остальные области доступны в визуальном чтении источника.');break
         rows=rows_from(table)
         if not rows:continue
         label=table['ref']
@@ -256,18 +259,25 @@ def render(selection,query,inspection):
         if selection.mark and any(contains_mark(r.get('text',''),selection.mark) and TITLE.search(r.get('text','')) for r in rows[:3]):
             label+=' (марка прочитана в заголовке OCR)'
         text.append(label+':')
-        for row in preview_rows(rows,wanted,min(6,40-len(sources))):
+        for row in preview_rows(rows,wanted,min(6,source_limit-len(sources))):
             if row.get('status')!='unverified':continue
             text.append('• '+row['text'][:240]);sources.append(source(t,row['ref']))
         alternate=table.get('alternate_rows',[])
-        if alternate and len(sources)<40:
+        if alternate and len(sources)<source_limit:
             text.append('Отдельное повторное OCR области (не сопоставлено со строками/столбцами выше):')
             # Preserve raw alternate order and numbers; never merge an alternate
             # quantity with a primary material label.
-            for row in alternate_preview(alternate,rows,wanted,min(8,40-len(sources))):
+            for row in alternate_preview(alternate,rows,wanted,min(8,source_limit-len(sources))):
                 if row.get('status')!='unverified':continue
                 text.append('• '+row['text'][:180]);sources.append(source(t,row['ref']))
         if len(rows)>6 or len(alternate)>8:text.append('Остальные распознанные строки откройте в визуальном чтении источника.')
+    if numeric:
+        text.append('Независимое OCR отдельных числовых слов в увеличенном оригинале (не подтверждение):')
+        for word in numeric:
+            if word.get('status')!='unverified':continue
+            readings=' / '.join('«'+(r.get('text') or 'не прочитано')+'»' for r in word.get('readings',[]))
+            text.append('• '+word['row_ref']+': исходное OCR «'+word['text']+'»; повторные чтения '+(readings or 'не выполнены')+'. '+word['warning'])
+            sources.append(source(t,word['id']))
     text.append('Сверьте оригинал. Эти выдержки не являются подтверждёнными количествами, строками сметы или данными АОСР.')
     warnings=inspection.get('warnings',[])
     if warnings:text.append('Предупреждения: '+' '.join(warnings[:3])[:500])
