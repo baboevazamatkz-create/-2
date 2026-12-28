@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_sample, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_sample, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -112,6 +112,23 @@ def verify(data, draft, slots):
             409,
         )
         expected.discard(correspondence.BODY)
+        # A correct recipient elsewhere in the body is not proof that the
+        # addressee slot was filled. Check exact server-derived position.
+        for key in ("Адресат","Тема","Дата","Подписант"):
+            value=draft["fields"].get(key)
+            suggestion=draft.get("letterAddressee",{}).get("provisional") if key=="Адресат" else None
+            if suggestion:
+                require(not value,"Непроверенный адресат не является подтверждённым полем",409)
+                value={"value":letter_addressee.display(suggestion)}
+            if not value:
+                continue
+            targets=[s for s in slots if s["key"]==key]
+            require(len(targets)==1,"Неоднозначное поле письма: "+key,409)
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                slot=targets[0]
+                ps=list(forms.xml(z.read(slot["part"])).iter(forms.W+"p"))
+                require(1<=slot["paragraph"]<=len(ps) and norm(value["value"]) in norm(forms.content(ps[slot["paragraph"]-1])),
+                        "Не подтверждено точное место поля «"+key+"»",409)
     # For a mapped specimen, success requires the value in the precise
     # server-derived output paragraph, not merely somewhere in the document.
     if draft.get("formFieldMap"):
@@ -201,7 +218,8 @@ def render(con, p, draft):
             require(derived and derived["fingerprint"] == meta["fingerprint"]
                     and derived["layout"] == meta["layout"] and derived["slots"] == meta["slots"]
                     and derived["logoRetained"] == meta["logoRetained"]
-                    and derived["brandRetained"] == meta["brandRetained"],
+                    and derived["brandRetained"] == meta["brandRetained"]
+                    and derived["brandIdentity"] == meta.get("brandIdentity"),
                     "Безопасная производная разметка письма изменилась", 409)
             raw, slots = derived["raw"], derived["slots"]
         elif draft["type"]=="custom" and source.get("tableDerived"):
@@ -226,6 +244,13 @@ def render(con, p, draft):
         if not derived_layout:
             draft_privacy.verify_retained_ocr(original_for_privacy,raw,source,draft,p)
         values = dict(draft["fields"])
+        address = draft.get("letterAddressee",{}).get("provisional")
+        if address:
+            require(draft["type"]=="correspondence" and values.get("Адресат") is None
+                    and len([s for s in slots if s["key"]=="Адресат"])==1,
+                    "Неоднозначное место адресата",409)
+            letter_addressee.verify(con,p,address)
+            values["Адресат"]={"value":letter_addressee.display(address)}
         mapped = draft.get("mappedProvisionalSuggestions", {})
         if mapped:
             require(draft["type"] == "custom" and source.get("tableDerived")
@@ -253,7 +278,8 @@ def render(con, p, draft):
         } if draft["type"] == "custom" and source.get("tableDerived") else set()
         data = (
             raw if draft["type"] == "custom" and source.get("tableDerived") and not slots
-            else forms.render(raw, values, slots, compact_missing=compact_missing)
+            else forms.render(raw, values, slots, compact_missing=compact_missing,
+                              blank_missing=letter_sample.LETTER_KEYS if draft["type"]=="correspondence" and source.get("letterDerived") else ())
         )
     data = mark_document_draft(data)
     if draft.get('partial') and draft.get('provisionalSuggestions'):
@@ -311,6 +337,9 @@ def read(con, p, draft):
     from .dossier import delivery_index
 
     docs = {d["id"]: d for d in p["docs"]}
+    address=draft.get("letterAddressee",{}).get("provisional")
+    if address:
+        letter_addressee.verify(con,p,address)
     if draft.get('partial'):
         draft_suggestions.verify_originals(con, p, draft)
     if draft.get("mappedProvisionalSuggestions"):

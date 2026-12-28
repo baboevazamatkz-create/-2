@@ -247,6 +247,7 @@ def _member_list(docs):
 
 
 def derived_layouts(graph, selected=""):
+    from .letter_sample import LAYOUT_VERSION
     docs = _sample_candidates(graph)
     members = [list(x) for x in _member_list(docs)]
     named = _named_sample(graph, docs)
@@ -258,7 +259,8 @@ def derived_layouts(graph, selected=""):
             continue
         meta = d.get("letterDerived")
         if not meta or (
-            meta["revision"] != d["revision"] or meta["digest"] != d["digest"]
+            meta.get("layoutVersion") != LAYOUT_VERSION
+            or meta["revision"] != d["revision"] or meta["digest"] != d["digest"]
             or meta["own"] != own_scope_identity(graph) or meta["blocks"] != sorted(d["blocks"])
             or meta.get("companyName","") != own_scope_name(graph)
             or not selected and meta["members"] != members
@@ -302,6 +304,10 @@ def recognize_sample(graph, load_original):
     company_name=own_scope_name(graph)
     if len({letter_sample.equivalence(s,company_name) for _,_,s in inspected}) != 1:
         return None
+    if not company_name:
+        brands=[letter_sample.root_brand(s) for _,_,s in inspected]
+        if len({b["short"] if b else "" for b in brands}) != 1:
+            return None
     # Identical stationery geometry/branding (including any top image hash) permit
     # use of a representative; never select based on its old content.
     doc, raw, sample = min(inspected,key=lambda x:x[0]["id"])
@@ -313,6 +319,7 @@ def recognize_sample(graph, load_original):
         blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
         fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
         brandRetained=derived["brandRetained"], companyName=company_name,
+        brandIdentity=derived["brandIdentity"], layoutVersion=letter_sample.LAYOUT_VERSION,
         explicit=bool(named),
         layout=derived["layout"], slots=derived["slots"],
     )
