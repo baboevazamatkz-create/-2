@@ -40,7 +40,7 @@ def page(lines,start=75,step=60,size=(1600,2250),font_size=34):
     return img
 
 
-def columns_page(swap=False,conflicting=False,short=False):
+def columns_page(swap=False,conflicting=False,short=False,foreign=False):
     img=Image.new("RGB",(1600,2250),"white");draw=ImageDraw.Draw(img)
     font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",27)
     left=["ООО «Северный Мост»" if short else "ООО «Вектор»","Место нахождения: 190000, г. Учебный,",
@@ -49,8 +49,9 @@ def columns_page(swap=False,conflicting=False,short=False):
           "проспект Проверки, дом 113, помещение 25",
           "Контакт: +7 999 000 00 00",
           "ОГРН "+RECIPIENT["ОГРН"],"ИНН "+RECIPIENT["ИНН"]+" / КПП "+RECIPIENT["КПП"],
-          "р/с 00000000000000000001","Банк: условный",
-          "Подписант: СТАРОЕ ИМЯ"]
+          "р/с 00000000000000000001","Банк: АО «Третий Банк»",
+          "Адрес: 190010, г. Банковский, ул. Чужая, д. 22",
+          "ИНН "+OWN["ИНН"],"Подписант: СТАРОЕ ИМЯ"]
     right=["ООО «Тестовая Линия»","Место нахождения: 190002, г. Другой,",
            "ул. Другая, д. 18","Почтовый адрес: 190003, г. Другой,",
            "ул. Своя, д. 3","Контакт: +7 999 111 11 11",
@@ -58,6 +59,8 @@ def columns_page(swap=False,conflicting=False,short=False):
            "р/с 00000000000000000002","Банк: условный"]
     if conflicting:
         left.insert(1,"ООО «Тестовая Линия»")
+    if foreign:
+        left.insert(1,"ООО «Третья Сфера»")
     if swap:
         left,right=right,left
     for x,lines in [(104,left),(850,right)]:
@@ -67,7 +70,7 @@ def columns_page(swap=False,conflicting=False,short=False):
     return img
 
 
-def scanned_contract(swap=False,conflicting=False,short=False,number=None):
+def scanned_contract(swap=False,conflicting=False,short=False,number=None,foreign=False):
     lines=helpers.PREAMBLE if short else LINES
     lines=[l.replace("Линия Света","Тестовая Линия") for l in lines]
     if number:
@@ -76,7 +79,7 @@ def scanned_contract(swap=False,conflicting=False,short=False,number=None):
     second=page(["Продолжение условий договора","Условный порядок расчётов","Согласование исполнения","Права и обязанности сторон"],start=75)
     draw=ImageDraw.Draw(second);font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",34)
     draw.text((92,1940),"Адреса и банковские реквизиты",font=font,fill="black")
-    out=io.BytesIO();first.save(out,format="PDF",save_all=True,append_images=[second,columns_page(swap,conflicting,short)],resolution=160)
+    out=io.BytesIO();first.save(out,format="PDF",save_all=True,append_images=[second,columns_page(swap,conflicting,short,foreign)],resolution=160)
     return out.getvalue()
 
 
@@ -233,3 +236,78 @@ class LetterRequisites(unittest.TestCase):
         d=self.ask(c,p,"Составь письмо заказчику о допуске")
         self.assertEqual(d["fields"]["Адресат"]["value"],"ООО «Учебный Контур»")
         self.assert_slot(c,p,d,"Адресат","ООО «Учебный Контур»")
+
+
+    def test_third_entity_heading_before_requisites_rejects_both_or_one_ocr_pass(self):
+        good=["ООО «Вектор»","ИНН "+RECIPIENT["ИНН"]+" / КПП "+RECIPIENT["КПП"]]
+        other=["ООО «Тестовая Линия»","ИНН "+OWN["ИНН"]+" / КПП "+OWN["КПП"]]
+        for text in ("ООО «Третья Сфера»","000 «Третья Сфера»","ООО Третья Сфера"):
+            third=["ООО «Вектор»",text,"Почтовый адрес: 190010, г. Чужой, ул. Другая, д. 2",
+                   "ИНН "+RECIPIENT["ИНН"]+" / КПП "+RECIPIENT["КПП"]]
+            bad=rows(third)
+            # The second pass can omit the third heading, while retaining
+            # the same physical boxes for the later unrelated fields.
+            for second in (bad,[bad[0],*bad[2:]]):
+                with self.subTest(text=text,one_pass=second is not bad):
+                    data={"policy":"separate-party-columns-v1","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+                          "columns":{"left":{"region":[60,40,594,1206],"passes":{"6":bad,"4":second}},
+                                     "right":{"region":[606,40,1140,1206],"passes":{"6":rows(other,700),"4":rows(other,700)}}}}
+                    proof,reason=lr.prove_gate(data,party_data(),"Подрядчик")
+                    self.assertIsNone(proof)
+                    self.assertEqual(reason,"left-foreign-entity-before-boundary")
+        # Repeated exact, explicitly declared full and short aliases are
+        # this one entity, not a competing heading.
+        own_aliases=[good[0],"Общество с ограниченной ответственностью «Проектная Компания Северный Вектор»",good[0],good[1]]
+        a=rows(own_aliases)
+        data={"policy":"separate-party-columns-v1","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+              "columns":{"left":{"region":[60,40,594,1206],"passes":{"6":a,"4":a}},
+                         "right":{"region":[606,40,1140,1206],"passes":{"6":rows(other,700),"4":rows(other,700)}}}}
+        self.assertEqual(lr.prove(data,party_data(),"Подрядчик")["fields"]["ИНН"]["value"],RECIPIENT["ИНН"])
+
+    def test_explicit_financial_or_representative_boundary_cuts_both_passes(self):
+        own=["ООО «Вектор»","Место нахождения: 190000, г. Учебный, ул. Испытательная, д. 47",
+             "ИНН "+RECIPIENT["ИНН"]+" / КПП "+RECIPIENT["КПП"],"ОГРН "+RECIPIENT["ОГРН"]]
+        other=["ООО «Тестовая Линия»","ИНН "+OWN["ИНН"]]
+        for boundary in ("Банковские реквизиты","р/с 00000000000000000001","Банк: АО «Чужой банк»",
+                         "В лице уполномоченного представителя","Подписант: учебное лицо"):
+            a=rows([*own,boundary,"АО «Чужой банк»",
+                    "Адрес: 190010, г. Чужой, ул. Банковская, д. 32","ИНН "+OWN["ИНН"],"КПП "+OWN["КПП"]])
+            for b in (a,[*a[:len(own)],*a[len(own)+1:]]):
+                with self.subTest(boundary=boundary,one_pass=b is not a):
+                    data={"policy":"separate-party-columns-v1","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+                          "columns":{"left":{"region":[60,40,594,1206],"passes":{"6":a,"4":b}},
+                                     "right":{"region":[606,40,1140,1206],"passes":{"6":rows(other,700),"4":rows(other,700)}}}}
+                    proof,reason=lr.prove_gate(data,party_data(),"Подрядчик")
+                    self.assertEqual(reason,"ok")
+                    fields=proof["fields"]
+                    self.assertEqual(fields["ИНН"]["value"],RECIPIENT["ИНН"])
+                    self.assertEqual(fields["ОГРН"]["value"],RECIPIENT["ОГРН"])
+                    self.assertEqual(fields["КПП"]["value"],RECIPIENT["КПП"])
+                    self.assertNotIn("Адрес из реквизитов договора",fields)
+                    self.assertNotIn("Чужой банк",json.dumps(proof,ensure_ascii=False))
+                    self.assertEqual(proof["headingProofs"]["Подрядчик"]["partyBlock"]["endY"],a[len(own)]["bbox"][1])
+
+    def test_actual_foreign_company_scan_keeps_name_only_word_zip(self):
+        if not helpers.extraction_ready():
+            self.skipTest("Optional actual OCR resources unavailable")
+        c=session();p=self.fresh_root(c)
+        raw,_,_=raster_letter("Тестовая Линия")
+        self.put_root(c,p,"Старое письмо.docx",raw,"organization")
+        self.put_root(c,p,"Договор субподряда.pdf",scanned_contract(short=True,foreign=True,number="Т-89"),"project")
+        d=self.ask(c,p,"Составь письмо заказчику о допуске")
+        self.assertEqual(d["letterAddressee"]["provisional"]["value"],"ООО «Северный Мост»")
+        self.assertNotIn("requisites",d["letterAddressee"])
+        self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Северный Мост» (Подрядчик по договору)")
+        with ZipFile(io.BytesIO(c.get(p+"/orders/"+d["id"]+"/package").raise_for_status().content)) as z:
+            meta=json.loads(z.read("manifest.json"))
+            self.assertNotIn("requisites",meta["letterAddressee"])
+
+    def test_old_proof_policy_never_reuses_potentially_misbound_fields(self):
+        candidate={"proofKind":"pdf-first-raster","doc":"source","revision":"r1","sourceDigest":"digest",
+                   "formalRole":"Подрядчик","proof":{"parties":party_data()}}
+        old_key=lr.digest({k:candidate[k] for k in ("doc","revision","sourceDigest","formalRole","proof")})
+        self.assertNotEqual(old_key,lr.candidate_key(candidate))
+        recipient={"provisional":dict(candidate)}
+        lr.attach(recipient,{"letterRequisiteProof":{"key":old_key,"proof":{"fields":{"ИНН":{"value":"stale"}}}}},{})
+        self.assertNotIn("requisites",recipient)
+        self.assertNotIn("wordAddress",recipient["provisional"])
