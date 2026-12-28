@@ -1884,3 +1884,8 @@ td .source {
 .chat-assistant .reply-body { padding:0; margin:0; white-space:pre-wrap; background:transparent }
 .workspace-chat { flex:none; margin: 8px auto 12px; width: min(630px,94%); }
 .workspace-chat .composer { width:100%; }
+
+/* Optional document view: physical cells rather than duplicated merged text. */
+.extracted-row {display:flex;gap:1px;background:var(--line,#dbe3ed);border:1px solid var(--line,#dbe3ed);margin-top:6px;}
+.extracted-row > span {min-width:0;overflow-wrap:anywhere;padding:6px;background:var(--paper,#fff);white-space:pre-wrap;}
+.extracted-context {display:block;margin-top:4px;font-size:11px;opacity:.8;}

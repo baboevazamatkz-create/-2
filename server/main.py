@@ -44,6 +44,7 @@ from . import (
     semantic_lookup,
     shared_library,
     voice,
+    upload_progress,
     workflow,
 )
 from . import orchestrator as tasks
@@ -584,7 +585,8 @@ def connect(
 
 
 @app.post(BASE + "/upload")
-def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks, block: str = "", scope: str = ""):
+def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks, block: str = "", scope: str = "", job: str = ""):
+    require(not job or upload_progress.valid(job), "Некорректный идентификатор загрузки")
     require(not scope or scope in SCOPES, "Неизвестная база")
     with database() as con:
         project(con, owner, pid)
@@ -608,7 +610,7 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
         # Duplicate bytes do not automatically authorise an additional site.
         return dict(**snapshot_for(owner, p), uploaded=existing["id"], duplicate=True)
     with workers:
-        parsed = extract(name, data)
+        parsed = extract(name, data, progress=lambda done,total: upload_progress.publish(owner,pid,job,done,total)) if job else extract(name, data)
     with edit(owner, pid) as (con, p):
         require(
             not any(
@@ -643,6 +645,14 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
     if created:
         background.add_task(provisional.prewarm, owner, pid, doc["id"], doc["revision"])
     return dict(**snapshot_for(owner, p), uploaded=doc["id"], duplicate=not created)
+
+
+@app.get(BASE + "/uploads/{job}/progress")
+def upload_status(pid: str, job: str, owner: Owner):
+    require(upload_progress.valid(job), "Некорректный идентификатор загрузки")
+    with database() as con:
+        project(con, owner, pid)
+    return upload_progress.read(owner, pid, job)
 
 
 @app.get(BASE + "/docs/{key}")
@@ -941,6 +951,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 409,
             )
         confirmed_form = ""
+        correspondence_template = ""
         if data.formChoice:
             require(
                 not data.task and not data.proposal and intent != "restricted",
@@ -949,7 +960,9 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             )
             confirmed_form = form_intent.confirmed(view, query, data.formChoice)
         elif intent == "correspondence" and not data.task and not data.proposal:
-            recognized = correspondence.recognize_layout(workflow.Evidence(view, query))
+            initial_graph = workflow.Evidence(view, query)
+            specific = correspondence.requested_sample(initial_graph)
+            recognized = None if specific else correspondence.recognize_layout(initial_graph)
             if recognized:
                 native = find(p["docs"], recognized["id"])
                 native.update({k: recognized[k] for k in ("slots", "revision", "letterLayout")})
@@ -962,6 +975,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 if sample:
                     find(p["docs"], sample["id"])["letterDerived"] = sample["letterDerived"]
                     method = "Автоматическая производная разметка из письма собственной организации"
+                correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
         if form_candidates:
             require(
                 form_intent.wants(view, query, intent) == form_candidates,
@@ -993,6 +1007,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 principal=owner,
                 model_proposal=proposal,
                 confirmed_form=confirmed_form,
+                correspondence_template=correspondence_template,
             )
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
@@ -1017,6 +1032,17 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 )
                 if view.get("journey"):
                     view["journey"][-1]["method"] = excerpt_intent.METHOD
+        # Only warn about partial coverage for sources actually used by this result.
+        used = {source.get("doc") for source in result.sources}
+        coverage_notes = []
+        for doc in view["docs"]:
+            if doc["id"] not in used:
+                continue
+            coverage = doc.get("pdf_coverage")
+            if coverage and (coverage["completed"] < coverage["total"] or coverage.get("incomplete")):
+                coverage_notes.append(f'{doc["name"]}: обработано {coverage["completed"]} из {coverage["total"]} страниц; неполное распознавание: {len(coverage.get("incomplete", []))}.')
+        if coverage_notes:
+            result.answer += "\n\nВнимание: источники прочитаны не полностью. " + " ".join(coverage_notes) + " Проверьте оригиналы."
         shared_library.annotate(
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )

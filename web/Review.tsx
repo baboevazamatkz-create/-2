@@ -225,7 +225,8 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
                 {l.ref}
                 {doc.uncertain?.includes(l.ref) && ' · Низкая уверенность OCR'}
               </small>
-              {l.text}
+              {l.cells?.length ? <span className="extracted-row" aria-label="Ячейки таблицы">{l.cells.map(c=><span key={c.ref} style={{flexGrow:c.span,flexBasis:0}} title={c.ref}>{c.text || (c.anchor !== c.ref ? '↳ объединено' : '—')}</span>)}</span> : l.text}
+              {!!l.context?.length && <small className="extracted-context">Связанный контекст: {l.context.map(c=>c.text).join(' · ')}</small>}
             </button>
           ))}
           {settings.kind === 'letter_form' && (doc.slots || []).filter(s => s.plainBody).map(s => (

@@ -130,10 +130,11 @@ def render(con, p, draft):
         raw = shared_library.source_bytes(con, p, source)
         if draft["type"] == "correspondence" and source.get("letterDerived"):
             meta = source["letterDerived"]
-            derived = letter_sample.derive(raw, preserve_logo=meta["logoRetained"])
+            derived = letter_sample.derive(raw, preserve_logo=meta["logoRetained"], company_name=meta["companyName"])
             require(derived and derived["fingerprint"] == meta["fingerprint"]
                     and derived["layout"] == meta["layout"] and derived["slots"] == meta["slots"]
-                    and derived["logoRetained"] == meta["logoRetained"],
+                    and derived["logoRetained"] == meta["logoRetained"]
+                    and derived["brandRetained"] == meta["brandRetained"],
                     "Безопасная производная разметка письма изменилась", 409)
             raw, slots = derived["raw"], derived["slots"]
         elif draft["type"] == "custom" and source.get("formProfile"):

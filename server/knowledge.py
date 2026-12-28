@@ -33,6 +33,13 @@ def terms(text):
     )
 
 
+def contextual_text(line, excerpt, excluded=()):
+    """Additional physical context affects search ranking, not quoted source text."""
+    related = " ".join(c["text"] for c in line.get("context", ())
+                       if c["ref"] not in excluded and c["ref"].rsplit(" · ячейка", 1)[0] not in excluded)
+    return mask((related[:300] + " " + excerpt).strip())
+
+
 def fragments(d):
     seen = set()
     for i, f in enumerate(d["facts"]):
@@ -46,7 +53,7 @@ def fragments(d):
         if line["ref"] not in seen and "{{" not in text:
             for offset in range(0, len(text), 500):
                 excerpt = text[offset : offset + 560]
-                yield d, line["ref"], excerpt, mask(excerpt)
+                yield d, line["ref"], excerpt, contextual_text(line, excerpt, seen)
 
 
 def semantic_enabled():

@@ -138,6 +138,9 @@ PDF_MAX_PAGES = 300
 PDF_BATCH_PAGES = 8
 PDF_NATIVE_BATCH_PAGES = 40
 PDF_GLOBAL_SECONDS = 600
+# Aggregate bounds are distinct from the smaller isolated-worker budgets.
+PDF_TOTAL_TEXT_CHARS = 1_200_000
+PDF_TOTAL_TEXT_LINES = 20_000
 MAX_TEXT_CHARS = 150000
 MAX_TEXT_LINES = 3501
 
@@ -464,20 +467,146 @@ class Reader:
             for line in self.layout:
                 if " · ячейка" not in line["ref"]:
                     self.line(line["ref"], line["text"])
-            for i, table in enumerate(doc.tables, 1):
-                seen_cells = set()
+            image_locations = {}
+            from docx.table import _Cell
+            from docx.oxml.ns import qn
+
+            def table_rows(table, prefix, depth=0):
+                """Read physical cells, preserving columns and vertical merge anchors."""
+                metadata = {}
+                heading = None
+                header_cells = []
+                previous = None
+                vertical = {}
+                anchor_text = {}
+                nested = []
+                grid_width = len(table.columns)
+                if depth > 3 or grid_width > 120 or len(prefix) > 120:
+                    self.warnings.add("Слишком сложная вложенная таблица Word не прочитана; проверьте оригинал.")
+                    return
+
                 def physical_rows():
-                    for row in table.rows:
-                        values = []
-                        for c in row.cells:
-                            if c._tc in seen_cells:
-                                values.append("")
-                                self.warnings.add(f"Таблица {i} · объединённые ячейки прочитаны один раз; проверьте связи строк")
+                    nonlocal heading, previous, header_cells
+                    for r, row in enumerate(table.rows, 1):
+                        loc = f"{prefix} · строка {r}"
+                        col = row.grid_cols_before
+                        if not 0 <= col <= 120:
+                            raise ValueError("Слишком широкая таблица Word")
+                        values = [""] * col
+                        cells = []
+                        active = {}
+                        for tc in row._tr.tc_lst:
+                            c = _Cell(tc, table)
+                            width = tc.grid_span
+                            if width < 1 or col + width > 120:
+                                raise ValueError("Слишком широкая таблица Word")
+                            ref = f"{loc} · ячейка {col + 1}"
+                            raw = " ".join(c.text.split())
+                            merge = tc.vMerge
+                            anchor = vertical.get(col) if merge == "continue" else ref
+                            if width > 1 or merge:
+                                self.warnings.add(f"{prefix} · объединённые ячейки прочитаны один раз; проверьте связи строк")
+                            if merge == "continue":
+                                raw = ""
+                            elif merge == "restart" and raw:
+                                anchor_text[ref] = raw
+                            if merge:
+                                for x in range(col, col + width):
+                                    active[x] = anchor
+                            cells.append(dict(ref=ref, column=col + 1, span=width,
+                                              text=raw, anchor=anchor or ref))
+                            values += [raw] + [""] * (width - 1)
+                            for b in tc.iter(qn("a:blip")):
+                                if next(b.iterancestors(qn("w:tc")), None) is not tc:
+                                    continue
+                                embed = b.get(qn("r:embed"))
+                                if embed and embed in doc.part.related_parts:
+                                    path = str(doc.part.related_parts[embed].partname).lstrip("/")
+                                    image_locations.setdefault(path, set()).add(ref)
+                            for j, child in enumerate(c.tables, 1):
+                                nested.append((child, f"{ref} · таблица {j}"))
+                            col += width
+                        vertical.clear()
+                        vertical.update(active)
+                        values += [""] * max(0, grid_width - len(values))
+                        populated = [c for c in cells if c["text"]]
+                        context = []
+                        relation = None
+                        if heading:
+                            context.append(heading)
+                        for c in cells:
+                            a = c["anchor"]
+                            if a != c["ref"] and a in anchor_text and len(anchor_text[a]) <= 150:
+                                entry = dict(ref=a, text=anchor_text[a], relation="merged-above")
+                                if entry not in context:
+                                    context.append(entry)
+                        # A full-width lone cell is a structural heading candidate,
+                        # not a claim that the document calls it a heading.
+                        if len(populated) == 1 and populated[0]["span"] == grid_width:
+                            current = populated[0]
+                            if (len(current["text"]) <= 120 and current["text"].casefold().strip(" .:") not in ALIASES
+                                    and not re.search(r"[.!?:]$", current["text"])):
+                                heading_candidate = dict(ref=current["ref"], text=current["text"], relation="section")
                             else:
-                                seen_cells.add(c._tc)
-                                values.append(c.text)
+                                heading_candidate = None
+                        else:
+                            heading_candidate = None
+                        # Adjacent rows with one cell occupying the same column span
+                        # can be a label/value pair. For unknown labels only offer
+                        # searchable context: no field or fact is fabricated.
+                        if previous and len(populated) == 1:
+                            current = populated[0]
+                            label = previous["text"].strip(" .:")
+                            if (previous["column"] == current["column"] and previous["span"] == current["span"]
+                                    and len(label) <= 100 and len(current["text"]) <= 500
+                                    and (previous["text"].endswith(":") or label.casefold() in ALIASES)
+                                    and not current["text"].endswith(":")
+                                    and current["text"].casefold().strip(" .:") not in ALIASES):
+                                relation = (label, current["text"])
+                                context.append(dict(ref=previous["ref"], text=previous["text"], relation="label-above"))
+                        # Explicit repeated table headers or rows consisting of
+                        # multiple labelled columns provide alignment, not facts.
+                        props = row._tr.find(qn("w:trPr"))
+                        flag = props.find(qn("w:tblHeader")) if props is not None else None
+                        explicit_header = flag is not None and flag.get(qn("w:val"), "true").lower() not in ("false", "0", "off")
+                        labelled_columns = len(populated) >= 2 and all(
+                            len(c["text"]) <= 100 and (c["text"].endswith(":") or c["text"].casefold().strip(" .:") in ALIASES)
+                            for c in populated
+                        )
+                        if heading_candidate and not relation:
+                            context = [c for c in context if c["relation"] != "section"]
+                            heading = heading_candidate
+                            header_cells = []
+                        elif explicit_header or labelled_columns:
+                            header_cells = populated if len(populated) >= 2 else []
+                        else:
+                            for c in populated:
+                                column_header = next((h for h in header_cells if h["column"] == c["column"] and h["span"] == c["span"]), None)
+                                if column_header:
+                                    c["header"] = column_header["ref"]
+                                    context.append(dict(ref=column_header["ref"], text=column_header["text"], relation="column-header"))
+                        previous = populated[0] if len(populated) == 1 and not relation else None
+                        metadata[loc] = (cells, context, relation)
                         yield values
-                self.table(physical_rows(), f"Таблица {i}")
+
+                before = len(self.lines)
+                self.table(physical_rows(), prefix)
+                for line in self.lines[before:]:
+                    if line["ref"] not in metadata:
+                        continue
+                    cells, context, relation = metadata[line["ref"]]
+                    line["cells"] = cells
+                    if context:
+                        line["context"] = context[:6]
+                    if relation and not any(f["ref"] == line["ref"] for f in self.facts):
+                        # A vertical pair at explicit coordinates remains pending.
+                        # Bind only to its own row, never the neighbouring act.
+                        self.fact(*relation, line["ref"], line["ref"])
+                for child, child_prefix in nested:
+                    table_rows(child, child_prefix, depth + 1)
+
+            for i, table in enumerate(doc.tables, 1):
+                table_rows(table, f"Таблица {i}")
             # Keep table coordinates for maps, even when a label was in another cell.
             for l in self.layout:
                 if " · ячейка" in l["ref"] and any(
@@ -494,6 +623,11 @@ class Reader:
                         self.warnings.add("Проверены первые 8 встроенных изображений.")
                         break
                     ref = f"Рисунок Word {i + 1}"
+                    locations = sorted(image_locations.get(name, ()))
+                    if len(locations) == 1 and len(locations[0]) <= 100:
+                        ref += " · " + locations[0]
+                    elif locations:
+                        self.warnings.add(ref + " · изображение используется в нескольких ячейках; точная связь не установлена")
                     before = len(self.lines)
                     start_facts = len(self.facts)
                     try:
@@ -736,7 +870,7 @@ def extract_pdf(data, progress=None):
                 page_rows[int(match[1])][key].append(entry)
         for n, rows in page_rows.items():
             page_chars = sum(len(l["text"]) for l in rows["lines"])
-            if chars + page_chars > MAX_TEXT_CHARS or len(result["lines"]) + len(rows["lines"]) > MAX_TEXT_LINES or len(result["items"]) + len(rows["items"]) > 1000:
+            if chars + page_chars > PDF_TOTAL_TEXT_CHARS or len(result["lines"]) + len(rows["lines"]) > PDF_TOTAL_TEXT_LINES or len(result["items"]) + len(rows["items"]) > 1000:
                 break
             chars += page_chars
             for key in ("lines", "items", "uncertain"):

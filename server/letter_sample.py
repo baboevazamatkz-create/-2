@@ -15,7 +15,9 @@ from hashlib import sha256
 from docx import Document
 from docx.oxml.ns import qn
 from docx.shared import Emu
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from fastapi import HTTPException
+from PIL import Image
 
 from . import forms
 from .extraction import ALIASES
@@ -35,8 +37,17 @@ def possible(doc):
         return False
     if doc["kind"] not in {"other", "record", "letter_form", "archive", "custom_form"} and not re.search(r"\bписьм\w*|исходящ", name, re.I):
         return False
-    rows = [r["text"].strip() for r in doc.get("layout", []) if r["ref"].startswith("Абзац")]
-    return any(SALUTE.match(t) for t in rows) and any(SIGN.match(t) for t in rows)
+    rows = [r["text"].strip() for r in doc.get("layout", [])
+            if r["ref"].startswith("Абзац") and "ячейка" not in r["ref"]]
+    greetings=[i for i,t in enumerate(rows) if SALUTE.match(t)]
+    if not greetings:
+        return False
+    greeting=greetings[0]
+    signers=[i for i,t in enumerate(rows) if i>greeting and SIGN.match(t)]
+    # A fragment or non-letter with only greeting/signature has no letter
+    # content to derive. A readable but genuinely ambiguous letter remains a
+    # candidate and will force clarification if structural inspection fails.
+    return bool(signers and any(len(t)>=30 for t in rows[greeting+1:signers[0]]))
 
 
 def _paragraph_style(paragraph):
@@ -71,44 +82,83 @@ def _leading_logo(doc):
     if not doc.paragraphs:
         return None
     p = doc.paragraphs[0]
-    if p.text.strip():
+    # Restrict to the very first body paragraph. A floated graphic anchored
+    # there but positioned near the bottom of the page is not stationery.
+    if any(n.tag == qn("w:tbl") for n in p._p.itersiblings(preceding=True)):
         return None
     drawings = list(p._p.iter(qn("w:drawing")))
     if len(drawings) != 1:
         return None
     drawing = drawings[0]
-    blips = list(drawing.iter(A + "blip"))
-    extents = list(drawing.iter(WP + "extent"))
+    containers = [n for n in drawing if n.tag in {WP+"anchor",WP+"inline"}]
+    if len(containers)!=1:
+        return None
+    container=containers[0]
+    anchor=container.tag==WP+"anchor"
+    position=None
+    if anchor:
+        v=container.find(WP+"positionV")
+        align=v.findtext(WP+"align") if v is not None else None
+        relative=v.get("relativeFrom") if v is not None else ""
+        if relative in {"bottomMargin","outsideMargin"} or align in {"bottom","outside"} or (align=="center" and relative in {"page","margin"}):
+            return None
+        try:
+            offset=int(v.findtext(WP+"posOffset","0")) if v is not None else 0
+            simple=container.find(WP+"simplePos")
+            simple_y=int(simple.get("y","0")) if simple is not None and container.get("simplePos") in {"1","true"} else 0
+        except ValueError:
+            return None
+        if offset>2_500_000 or simple_y>2_500_000:
+            return None
+        h=container.find(WP+"positionH")
+        if h is not None:
+            alignment=h.findtext(WP+"align")
+            if alignment in {"left","center","right"}:
+                position={"alignment":alignment}
+            elif h.get("relativeFrom") in {"margin","column"}:
+                try:
+                    x=int(h.findtext(WP+"posOffset","0"))
+                    if 0<=x<=3_000_000:
+                        position={"offset":x}
+                except ValueError:
+                    pass
+    blips = list(container.iter(A + "blip"))
+    extents = list(container.iter(WP + "extent"))
     if len(blips) != 1 or len(extents) != 1:
         return None
     key = blips[0].get(R + "embed")
     try:
-        part = doc.part.related_parts[key]
+        # The anchor lives in word/document.xml; resolve only its own part's
+        # relationship, never find a similarly named image in another part.
+        part = p.part.related_parts[key]
         blob = part.blob
         w, h = int(extents[0].get("cx")), int(extents[0].get("cy"))
     except (KeyError, ValueError, TypeError, AttributeError):
         return None
-    if part.content_type not in {"image/png","image/jpeg"} or not 0 < len(blob) <= 4*1024*1024:
+    if part.content_type not in {"image/png","image/jpeg","image/gif","image/bmp","image/tiff"} or not 0 < len(blob) <= 4*1024*1024:
         return None
-    # Leading photograph/signature is not automatically a logo just because it
-    # is an image. Retention requires explicit logo semantics or matching samples.
-    if not (0 < w <= 7500000 and 0 < h <= 2500000):
+    page_width=int(doc.sections[0].page_width or 0)
+    if not (0 < w <= min(10_000_000,page_width+300_000) and 0 < h <= 3_000_000):
         return None
-    descriptions = " ".join((n.get("descr","") + " " + n.get("title","")) for n in drawing.iter(WP+"docPr"))
+    descriptions = " ".join((n.get("descr","") + " " + n.get("title","")) for n in container.iter(WP+"docPr"))
     if re.search(r"подпис|signature|stamp|печать|штамп", descriptions, re.I):
         return None
-    digest = sha256(blob).hexdigest()
+    clean=_clean_logo(blob)
+    if not clean:
+        return None
+    digest=sha256(clean).hexdigest()
     for other in doc.element.iter(qn("w:drawing")):
         if other is drawing:
             continue
         for blip in other.iter(A+"blip"):
             try:
-                if sha256(doc.part.related_parts[blip.get(R+"embed")].blob).hexdigest() == digest:
+                later=_clean_logo(doc.part.related_parts[blip.get(R+"embed")].blob)
+                if later and sha256(later).hexdigest() == digest:
                     return None
             except (KeyError,AttributeError):
                 continue
-    return dict(blob=blob, digest=digest, width=w, height=h,
-                named=bool(re.search(r"\b(?:logo|логотип)\b", descriptions, re.I)))
+    return dict(blob=clean, digest=digest, width=w, height=h, anchored=anchor,
+                position=position, named=bool(re.search(r"\b(?:logo|логотип)\b", descriptions, re.I)))
 
 
 def _cell_groups(table):
@@ -145,6 +195,20 @@ def _copy_properties(target, source, names):
         if orig is not None:
             target.remove(orig)
         target.append(deepcopy(node))
+
+
+def _format_fingerprint(table):
+    tags={qn("w:"+n) for n in ("tblBorders","tcBorders","shd","tblLook","jc","tblLayout","vAlign")}
+    entries=[]
+    for node in table._tbl.iter():
+        if node.tag in tags:
+            entries.append((node.tag,[(child.tag,sorted(child.attrib.items())) for child in node.iter()]))
+    return entries
+
+
+def _pt(value):
+    # 1 pt tolerance represents serialization/rounding differences only.
+    return round(int(value or 0)/12700)
 
 
 def inspect(raw):
@@ -189,17 +253,60 @@ def inspect(raw):
     if not all(v > 0 for v in metrics[:2]):
         return None
     logo = _leading_logo(doc)
-    fingerprint = sha256(json.dumps([
-        metrics, [[len(t.rows),len(t.columns),[int(c.width or 0) for c in t.columns],
-                   str(t.alignment),_cell_groups(t)] for t in tables],
-        _paragraph_style(ps[greeting]), _paragraph_style(ps[body[0]]),
-        _paragraph_style(ps[sign]), logo["digest"] if logo else None,
-    ], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    logo_position = dict(logo["position"] or {}) if logo else {}
+    if "offset" in logo_position:
+        logo_position["offset"] = _pt(logo_position["offset"])
+    stationery = [
+        [_pt(v) for v in metrics],
+        [[len(t.rows),len(t.columns),[_pt(c.width) for c in t.columns],
+          str(t.alignment),_cell_groups(t),_format_fingerprint(t)] for t in tables],
+        [logo["digest"],_pt(logo["width"]),_pt(logo["height"]),logo_position] if logo else None,
+    ]
+    style = [_paragraph_style(ps[greeting]), _paragraph_style(ps[body[0]]),_paragraph_style(ps[sign])]
+    digest=lambda v: sha256(json.dumps(v,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     return dict(doc=doc, greeting=greeting, body=body[0], signer=sign, tables=tables,
-                logo=logo, fingerprint=fingerprint, metrics=metrics)
+                logo=logo, fingerprint=digest([stationery,style]),
+                stationeryFingerprint=digest(stationery), metrics=metrics)
 
 
-def derive(raw, preserve_logo=False):
+def equivalence(found, company_name):
+    # A matching top image or exact own organization title justifies grouping
+    # a common stationery despite incidental body/salutation/signature formats.
+    brand = any(_brand_line(cell.text,company_name)
+                for t in found["tables"] for row in t.rows for cell in row.cells)
+    return found["stationeryFingerprint"] if found["logo"] or brand else found["fingerprint"]
+
+
+def _brand_line(text, company_name):
+    def canonical(value):
+        value = re.sub(r"^\s*(?:ООО|АО|ОАО|ПАО|ИП|ТОО)\b\s*", "", value, flags=re.I)
+        return " ".join(re.findall(r"[^\W_]+", value.casefold().replace("ё","е")))
+    expected=canonical(company_name)
+    if len(expected)<4 or expected in {"генподрядчик","заказчик","организация","компания"}:
+        return ""
+    for line in text.splitlines():
+        line=line.strip()
+        # Copy only the company's exact display name as a stationery label,
+        # never adjacent addresses/contacts, old recipient or old reference.
+        if 0<len(line)<=140 and canonical(line)==expected and not re.search(r"[:@/;]",line):
+            return line
+    return ""
+
+
+def _clean_logo(blob):
+    try:
+        with Image.open(io.BytesIO(blob)) as image:
+            if not 0 < image.width * image.height <= 4_000_000:
+                return None
+            image=image.convert("RGBA" if image.mode == "RGBA" or "transparency" in image.info else "RGB")
+            out=io.BytesIO()
+            image.save(out,format="PNG")  # intentionally strip EXIF, text and custom metadata
+            return out.getvalue()
+    except (OSError,ValueError,Image.DecompressionBombError):
+        return None
+
+
+def derive(raw, preserve_logo=False, company_name=""):
     found = inspect(raw)
     if found is None:
         return None
@@ -212,10 +319,17 @@ def derive(raw, preserve_logo=False):
     out.core_properties.last_modified_by = ""
     out.core_properties.comments = ""
     logo = found["logo"]
-    if logo and (logo["named"] or preserve_logo):
+    clean_logo = _clean_logo(logo["blob"]) if logo and (logo["named"] or preserve_logo) else None
+    if clean_logo:
         p = out.add_paragraph()
         _apply_style(p, old.paragraphs[0])
-        p.add_run().add_picture(io.BytesIO(logo["blob"]), width=Emu(logo["width"]),height=Emu(logo["height"]))
+        pos=logo.get("position") or {}
+        if "alignment" in pos:
+            p.alignment={"left":WD_ALIGN_PARAGRAPH.LEFT,"center":WD_ALIGN_PARAGRAPH.CENTER,"right":WD_ALIGN_PARAGRAPH.RIGHT}[pos["alignment"]]
+        elif "offset" in pos:
+            p.paragraph_format.left_indent=Emu(pos["offset"])
+        p.add_run().add_picture(io.BytesIO(clean_logo), width=Emu(logo["width"]),height=Emu(logo["height"]))
+    brand_retained = False
     for t in found["tables"]:
         fresh=out.add_table(rows=len(t.rows), cols=len(t.columns))
         fresh.alignment=t.alignment
@@ -239,7 +353,9 @@ def derive(raw, preserve_logo=False):
                 "tcW","tcBorders","shd","tcMar","vAlign","textDirection","noWrap"
             })
             # Keep geometry and formatting, not any previous table text.
-            dest.text="⟦Реквизиты организации⟧" if i==0 and j==0 else ""
+            brand = "" if brand_retained else _brand_line(cell.text, company_name)
+            brand_retained = brand_retained or bool(brand)
+            dest.text=brand or ("⟦Реквизиты организации⟧" if i==0 and j==0 else "")
             if cell.paragraphs:
                 _apply_style(dest.paragraphs[0],cell.paragraphs[0])
     ps=old.paragraphs
@@ -260,7 +376,7 @@ def derive(raw, preserve_logo=False):
     clean=buf.getvalue()
     layout,slots=forms.inspect_word(clean,ALIASES)
     return dict(raw=clean,layout=layout,slots=slots,fingerprint=found["fingerprint"],
-                logoRetained=bool(logo and (logo["named"] or preserve_logo)))
+                logoRetained=bool(clean_logo),brandRetained=brand_retained)
 
 
 def safe_inspect(raw):

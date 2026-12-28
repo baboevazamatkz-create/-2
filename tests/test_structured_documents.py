@@ -146,6 +146,74 @@ class StructuredDocuments(unittest.TestCase):
         self.assertEqual(len(result["lines"]), 8)
         self.assertTrue(any("Страницы 9–20 не прочитаны" in w for w in result["warnings"]))
 
+    def test_complex_physical_word_rows_and_context(self):
+        d = Document()
+        t = d.add_table(rows=6, cols=3)
+        t.cell(0,0).merge(t.cell(0,2)).text = "Контроль герметичности"
+        t.cell(1,0).merge(t.cell(2,0)).text = "Группа испытаний"
+        t.cell(1,1).text = "Первый участок"
+        t.cell(1,2).text = "Кольцо А"
+        t.cell(2,1).text = "Второй участок"
+        t.cell(2,2).text = "Кольцо Б"
+        t.cell(3,0).merge(t.cell(3,2)).text = "Номер протокола:"
+        t.cell(4,0).merge(t.cell(4,2)).text = "ПР-757"
+        t.cell(5,0).merge(t.cell(5,2)).text = "Отдельный раздел"
+        nested = t.cell(5,0).add_table(rows=1, cols=2)
+        nested.cell(0,0).text = "Условие"
+        nested.cell(0,1).text = "Без осадков"
+        out = io.BytesIO(); d.save(out)
+        data = extract("nested.docx", out.getvalue())
+        lines = {line["ref"]: line for line in data["lines"]}
+        row = lines["Таблица 1 · строка 3"]
+        self.assertNotIn("Группа испытаний", row["text"])
+        self.assertEqual(row["cells"][0]["anchor"], "Таблица 1 · строка 2 · ячейка 1")
+        self.assertEqual(row["cells"][0]["text"], "")
+        self.assertEqual(row["cells"][1]["column"], 2)
+        self.assertTrue(any(c["relation"] == "merged-above" for c in row["context"]))
+        self.assertTrue(any(c["text"] == "Контроль герметичности" for c in row["context"]))
+        val = lines["Таблица 1 · строка 5"]
+        self.assertEqual(val["text"], "ПР-757")
+        self.assertTrue(any(c["relation"] == "label-above" and c["text"] == "Номер протокола:" for c in val["context"]))
+        self.assertFalse(any(f["value"] == "ПР-757" for f in data["facts"])) # unknown label, no fabricated fact
+        self.assertTrue(any("Без осадков" in l["text"] and "таблица 1" in l["ref"] for l in data["lines"]))
+        from server.knowledge import contextual_text, fragments
+        self.assertIn("Номер протокола", contextual_text(val,val["text"]))
+        row_fragment = next((raw,clean) for _,loc,raw,clean in fragments(data) if loc == val["ref"])
+        self.assertEqual(row_fragment[0], "ПР-757")
+        self.assertIn("Номер протокола", row_fragment[1])
+        self.assertEqual(val["text"], "ПР-757")
+
+    def test_explicit_multicolumn_header_context_only(self):
+        d = Document()
+        t = d.add_table(rows=2, cols=2)
+        t.cell(0,0).text = "Обозначение:"
+        t.cell(0,1).text = "Результат:"
+        t.cell(1,0).text = "Зона 17"
+        t.cell(1,1).text = "Герметично"
+        out = io.BytesIO(); d.save(out)
+        result = extract("table.docx",out.getvalue())
+        row = next(l for l in result["lines"] if l["ref"] == "Таблица 1 · строка 2")
+        self.assertEqual(row["text"], "Зона 17 | Герметично")
+        self.assertEqual(row["cells"][1]["header"], "Таблица 1 · строка 1 · ячейка 2")
+        self.assertTrue(any(c["relation"] == "column-header" and c["text"] == "Результат:" for c in row["context"]))
+        self.assertEqual(result["facts"], [])
+
+    @unittest.skipUnless(shutil.which("tesseract") and (DATA / "rus.traineddata").exists(), "Local OCR required")
+    def test_image_in_word_table_has_physical_cell(self):
+        d = Document()
+        t = d.add_table(rows=1, cols=2)
+        t.cell(0,0).text = "Фотография проверки"
+        img = Image.new("RGB", (1100, 350), "white")
+        font = ImageFont.truetype("arial.ttf" if sys.platform == "win32" else "DejaVuSans.ttf", 45)
+        ImageDraw.Draw(img).text((50, 50), "Сертификат: С-717", font=font, fill="black")
+        buf = io.BytesIO(); img.save(buf,"PNG"); buf.seek(0)
+        t.cell(0,1).paragraphs[0].add_run().add_picture(buf, width=Inches(2))
+        out = io.BytesIO(); d.save(out)
+        result = extract("table.docx",out.getvalue())
+        image = next(f for f in result["facts"] if f["ref"].startswith("Рисунок Word"))
+        self.assertIn("Таблица 1 · строка 1 · ячейка 2", image["ref"])
+        self.assertEqual(image["state"], "pending")
+
     def test_native_pdf_above_old_page_limit(self):
         result = extract("large.pdf", native_pdf(180))
         self.assertEqual(len(result["lines"]), 180)
@@ -157,8 +225,14 @@ class StructuredDocuments(unittest.TestCase):
         self.assertEqual(result["lines"][-1]["ref"], f"Стр. {PDF_MAX_PAGES}")
         self.assertTrue(any(f"{PDF_MAX_PAGES + 1}–{PDF_MAX_PAGES + 5}" in w for w in result["warnings"]))
 
-    def test_pdf_text_budget_rolls_back_partial_page(self):
+    def test_pdf_total_text_exceeds_one_worker_budget(self):
         result = extract("large.pdf", native_pdf(70, repeat=50))
+        self.assertEqual(result["pdf_coverage"]["completed"], 70)
+        self.assertGreater(sum(len(l["text"]) for l in result["lines"]), 150000)
+
+    def test_pdf_text_budget_rolls_back_partial_page(self):
+        with patch("server.extraction.PDF_TOTAL_TEXT_CHARS", 150000):
+            result = extract("large.pdf", native_pdf(70, repeat=50))
         self.assertTrue(any("прочитан частично" in w for w in result["warnings"]), result["warnings"])
         last_ref = result["lines"][-1]["ref"].split(" · ")[0]
         self.assertEqual(sum(l["ref"].split(" · ")[0] == last_ref for l in result["lines"]), 50)

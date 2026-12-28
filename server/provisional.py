@@ -59,7 +59,7 @@ def retrieve(graph, limit=5):
                 continue
             for start in range(0, len(raw), 500):
                 excerpt = raw[start:start + 560]
-                clean = knowledge.mask(excerpt)
+                clean = knowledge.contextual_text(line, excerpt)
                 terms = knowledge.terms(clean)
                 lexical = sum(terms[k] * tokens[k] for k in terms.keys() & tokens.keys()) / math.sqrt(
                     max(1, length * sum(n * n for n in terms.values()))

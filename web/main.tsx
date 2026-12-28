@@ -257,7 +257,14 @@ function App({ initial }: { initial: State }) {
       markUpload(job.id, {status: 'processing'})
       const data = new FormData()
       data.set('file', file)
-      void request('/p/' + encodeURIComponent(job.project) + '/upload?block=' + encodeURIComponent(job.block) + '&scope=' + encodeURIComponent(job.scope), 'POST', data)
+      const serverJob = crypto.randomUUID()
+      const progressPath = '/p/' + encodeURIComponent(job.project) + '/uploads/' + serverJob + '/progress'
+      const timer = window.setInterval(() => {
+        if (live.current && sessionKey() === queueSession.current) void request(progressPath).then(v => {
+          if (v.total) markUpload(job.id, {processed:v.processed,total:v.total})
+        }).catch(() => {})
+      }, 2500)
+      void request('/p/' + encodeURIComponent(job.project) + '/upload?block=' + encodeURIComponent(job.block) + '&scope=' + encodeURIComponent(job.scope) + '&job=' + serverJob, 'POST', data)
         .then((next: State) => {
           if (!live.current || sessionKey() !== queueSession.current) return
           if (!next.uploaded) throw new Error('Сервер не вернул загруженный документ')
@@ -277,7 +284,7 @@ function App({ initial }: { initial: State }) {
 
         })
         .catch(err => markUpload(job.id,{status:'failed',error:err instanceof Error ? err.message : 'Ошибка обработки'}))
-        .finally(() => { runningUploads.current -= 1; pumpUploads() })
+        .finally(() => { window.clearInterval(timer); runningUploads.current -= 1; pumpUploads() })
     }
   }
   const enqueueUploads: Context['enqueueUploads'] = (files, block, scope) => {

@@ -458,7 +458,7 @@ function UploadRows({jobs}: {jobs: ReturnType<typeof useApp>['uploads']}) {
   return <>{jobs.map(job => <div className="notice" key={job.id} data-testid="upload-job">
         <b>{job.name}</b>
         <div>{job.projectName} · {scopes[job.scope] || job.scope} · {job.blockName}</div>
-        <div>{job.duplicate ? 'Уже загружен' : label[job.status]}{job.error ? ' · '+job.error : ''}</div>
+        <div>{job.duplicate ? 'Уже загружен' : label[job.status]}{job.status==='processing' && job.total ? ' · страницы '+job.processed+' из '+job.total : ''}{job.error ? ' · '+job.error : ''}</div>
         {job.doc && <button className="btn" disabled={busy} onClick={()=>void reviewUpload(job)}>{job.project===p.id ? 'Открыть и проверить' : 'Перейти к проекту и проверить'}</button>}
       </div>)}</>
 }

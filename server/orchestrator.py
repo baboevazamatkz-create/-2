@@ -597,7 +597,7 @@ def assemble(p, order):
                 break
     if kind == "correspondence":
         if template and template.get("derivedLayout"):
-            warning.append("Разметка автоматически получена из ранее оформленного письма. Старые реквизиты, содержание, подпись и содержательные изображения не перенесены. " + ("Сохранён ведущий логотип по структуре образцов; сверьте его." if template["letterDerived"]["logoRetained"] else "Логотип не перенесён без достаточного основания."))
+            warning.append("Разметка автоматически получена из ранее оформленного письма. Старые реквизиты, содержание, подпись и содержательные изображения не перенесены. " + ("Сохранён ведущий логотип по структуре образцов; сверьте его." if template["letterDerived"]["logoRetained"] else "Логотип не перенесён без достаточного основания.") + (" Название организации совпало с карточкой; остальные реквизиты оставлены пустыми." if template["letterDerived"].get("brandRetained") else ""))
         elif template and template["status"] == "review":
             warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
@@ -636,7 +636,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
-            *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"]] if template and template.get("derivedLayout") else []),
+            *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"], template["letterDerived"].get("brandRetained"), template["letterDerived"].get("companyName")] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             *([profile, profile_evidence, values] if profiled else []),
             text,

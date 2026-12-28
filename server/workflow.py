@@ -531,7 +531,7 @@ def search_result(con, graph, principal, model_proposal=()):
 
 
 def execute(
-    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form=""
+    con, p, cmd, intent, method, *, principal=None, model_proposal=(), confirmed_form="", correspondence_template=""
 ):
     tic = monotonic()
     q = cmd.query.strip()
@@ -564,10 +564,26 @@ def execute(
             )
     if intent == "correspondence":
         graph = Evidence(p, q)
+        named = correspondence.requested_sample(graph)
+        if (named and not correspondence.named_derived(graph)) or (
+            re.search(r"по образцу\s+.+\.docx", q, re.I) and not named
+        ):
+            return Result(kind="clarify", intent="correspondence",
+                          answer="Указанный образец не найден в базе собственной организации или его разметку нельзя безопасно отделить от старого содержания и подписи. Выберите другой файл либо загрузите пустой бланк.",
+                          sources=correspondence.sample_options(graph))
         if not any(
             correspondence.eligible(graph, d) and current_document(p["id"], d)
             for d in graph.docs + correspondence.recognized_layouts(graph) + correspondence.derived_layouts(graph)
         ):
+            examples = correspondence.sample_options(graph)
+            if examples:
+                return Result(
+                    kind="clarify", intent="correspondence", sources=examples,
+                    answer="Не удалось однозначно и безопасно выбрать разметку из заполненных писем. "
+                           "Укажите точное имя нужного файла в поручении, например: "
+                           "«Составь письмо по образцу " + examples[0]["name"] + "». "
+                           "Если в выбранном образце нельзя отделить старое содержание и подпись, нужен пустой бланк.",
+                )
             return Result(
                 kind="clarify",
                 intent="purpose",
@@ -579,7 +595,7 @@ def execute(
             not active
             or active["type"] != intent
             or norm(active["query"]) != norm(q)
-            or (confirmed_form and active.get("template") != confirmed_form)
+            or ((confirmed_form or correspondence_template) and active.get("template") != (confirmed_form or correspondence_template))
         ):
             partial = bool(
                 re.search(
@@ -595,7 +611,7 @@ def execute(
                 )
             )
             active = save_order(
-                p, Order(type=intent, query=q, partial=partial, template=confirmed_form)
+                p, Order(type=intent, query=q, partial=partial, template=confirmed_form or correspondence_template)
             )
             artifacts.event(
                 active,

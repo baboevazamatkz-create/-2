@@ -162,6 +162,22 @@ def _sample_candidates(graph):
     ]
 
 
+def _named_sample(graph, docs):
+    from .evidence import mentioned
+    # Exact filename, not fuzzy title or another project's document.
+    found = [d for d in docs if mentioned(d["name"], graph.query)]
+    return found[0] if len(found) == 1 else None
+
+
+def sample_options(graph):
+    from .evidence import ref
+    result=[]
+    for d in _sample_candidates(graph)[:8]:
+        loc=next((r["ref"] for r in d.get("layout",[]) if r["ref"].startswith("Абзац") and r["text"]), "Оригинал")
+        result.append({**ref(d,loc), "provisional":d["status"]=="review"})
+    return result
+
+
 def _member_list(docs):
     return sorted((d["id"], d["revision"], d["digest"]) for d in docs)
 
@@ -169,6 +185,9 @@ def _member_list(docs):
 def derived_layouts(graph, selected=""):
     docs = _sample_candidates(graph)
     members = [list(x) for x in _member_list(docs)]
+    named = _named_sample(graph, docs)
+    if not selected and named:
+        selected = named["id"]
     result = []
     for d in docs:
         if selected and d["id"] != selected:
@@ -177,7 +196,11 @@ def derived_layouts(graph, selected=""):
         if not meta or (
             meta["revision"] != d["revision"] or meta["digest"] != d["digest"]
             or meta["own"] != graph.p.get("own") or meta["blocks"] != sorted(d["blocks"])
+            or meta.get("companyName","") != graph.blocks[graph.p["own"]]["name"]
             or not selected and meta["members"] != members
+            or not selected and meta.get("explicit") and (
+                not _named_sample(graph,docs) or _named_sample(graph,docs)["id"] != d["id"]
+            )
         ):
             continue
         # These are not actual extracted facts. Never put this projection in
@@ -190,32 +213,49 @@ def derived_layouts(graph, selected=""):
 def recognize_sample(graph, load_original):
     from . import letter_sample
 
-    if _native_candidates(graph) or any(eligible(graph,d) for d in graph.docs):
+    docs = _sample_candidates(graph)
+    named = _named_sample(graph, docs)
+    if not named and (_native_candidates(graph) or any(eligible(graph,d) for d in graph.docs)):
         return None
     if derived_layouts(graph):
         return None
-    docs = _sample_candidates(graph)
-    if not 1 <= len(docs) <= 12:
+    if not 1 <= len(docs) <= 12 and not named:
+        return None
+    chosen = [named] if named else docs
+    if sum(d["size"] for d in chosen) > 48 * 1024 * 1024:
         return None
     inspected = []
-    for d in docs:
+    for d in chosen:
         raw = load_original(d)
         sample = letter_sample.safe_inspect(raw)
         if sample is None:
             return None
         inspected.append((d,raw,sample))
-    if len({s["fingerprint"] for _,_,s in inspected}) != 1:
+    company_name=graph.blocks[graph.p["own"]]["name"]
+    if len({letter_sample.equivalence(s,company_name) for _,_,s in inspected}) != 1:
         return None
-    # Identical structural fingerprints (including any top image hash) permit
+    # Identical stationery geometry/branding (including any top image hash) permit
     # use of a representative; never select based on its old content.
     doc, raw, sample = min(inspected,key=lambda x:x[0]["id"])
-    derived = letter_sample.derive(raw, preserve_logo=len(inspected)>1)
+    derived = letter_sample.derive(raw, preserve_logo=len(inspected)>1, company_name=company_name)
     if not derived:
         return None
     doc["letterDerived"] = dict(
         revision=doc["revision"], digest=doc["digest"], own=graph.p["own"],
         blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
         fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
+        brandRetained=derived["brandRetained"], companyName=company_name,
+        explicit=bool(named),
         layout=derived["layout"], slots=derived["slots"],
     )
     return doc
+
+def named_derived(graph):
+    docs = _sample_candidates(graph)
+    named = _named_sample(graph, docs)
+    if named and derived_layouts(graph, named["id"]):
+        return named["id"]
+    return ""
+
+def requested_sample(graph):
+    return _named_sample(graph, _sample_candidates(graph))

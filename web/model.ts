@@ -74,7 +74,7 @@ export type Doc = {
 // Warnings remain attached to the exact document revision even after factual review.
 export function readingIncomplete(doc: Pick<Doc, 'warnings'>) {
   return (doc.warnings || []).some((warning) =>
-    /не (?:прочитан|распознан|выполнено|завершено|найден)|ограничено|прочитан[ыа]? перв|разделите документ|координаты страницы различаются|скрытый лист|пересекается с текстовым слоем/i.test(warning),
+    /не (?:прочитан|распознан|выполнено|завершено|найден)|неполное распознавание|прочитан частично|ограничено|прочитан[ыа]? перв|разделите документ|координаты страницы различаются|скрытый лист|пересекается с текстовым слоем/i.test(warning),
   )
 }
 
@@ -106,7 +106,7 @@ export type Detail = Doc & {
   slots?: { id: string; raw: string; ref: string; label: string; key: string; learned?: number; plainBody?: boolean }[]
   history?: { reviewer?: string; status: string; checked?: string }[]
   uncertain?: string[]
-  lines: { ref: string; text: string }[]
+  lines: { ref: string; text: string; cells?: { ref:string; column:number; span:number; text:string; anchor:string }[]; context?: { ref:string; text:string; relation:string }[] }[]
   facts: Fact[]
   items: (Item & { ref: string })[]
 }
@@ -311,6 +311,8 @@ export type UploadJob = {
   status: 'queued' | 'processing' | 'done' | 'failed'
   doc?: string
   duplicate?: boolean
+  processed?: number
+  total?: number
   error?: string
 }
 export type ChatTurn = { id: string; query: string; result?: Outcome; pending?: boolean; error?: string }
