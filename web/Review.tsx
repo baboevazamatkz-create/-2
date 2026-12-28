@@ -838,6 +838,11 @@ export function DraftView({ id }: { id: string }) {
                   <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.ownImageProof!.doc,ref:d.letterAddressee!.ownImageProof!.ref})}>{d.letterAddressee.ownImageProof.name} · ведущее изображение</button>
                 </>}
               </div>}
+              {k === 'Подписант' && !v && d.letterExecutive?.provisional && <div className="notice" data-testid="provisional-executive">
+                <b>{d.letterExecutive.provisional.inCell ? "Печатное имя в черновике" : "Предложение в реестре"} · НЕ ПРОВЕРЕНО</b>
+                <span>{d.letterExecutive.provisional.value} · полномочия и подпись не подтверждены</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.letterExecutive!.provisional!.doc,ref:d.letterExecutive!.provisional!.ref})}>{d.letterExecutive.provisional.name} · {d.letterExecutive.provisional.ref}</button>
+              </div>}
               {!v && d.mappedProvisionalSuggestions?.[k] && <div className="notice" data-testid="mapped-provisional-field">
                 <b>{d.mappedProvisionalSuggestions[k].inCell ? "Вставлено в черновик" : "Отдельное предложение (ячейка остаётся пустой)"} · НЕ ПРОВЕРЕНО</b>
                 <span>{d.mappedProvisionalSuggestions[k].value}</span>
