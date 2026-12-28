@@ -173,7 +173,7 @@ def visible_draft_mark(z):
     return False
 
 
-def mark_document_draft(data):
+def mark_document_draft(data, *, own_image=False):
     """Keep existing letterhead graphics, while every issued file is an unsigned draft."""
     document = Document(io.BytesIO(data))
     seen = set()
@@ -183,6 +183,11 @@ def mark_document_draft(data):
         if part in seen:
             continue
         seen.add(part)
+        if own_image:
+            run=header.add_paragraph().add_run("[НЕ ПРОВЕРЕНО] Принадлежность шапки и адресат — OCR")
+            run.bold=True
+            run.font.size=Pt(8)
+            run.font.color.rgb=RGBColor(90,90,90)
         if any("черновик" in line.text.casefold() for line in header.paragraphs):
             continue
         first = header.paragraphs[0] if header.paragraphs else None
@@ -281,7 +286,7 @@ def render(con, p, draft):
             else forms.render(raw, values, slots, compact_missing=compact_missing,
                               blank_missing=letter_sample.LETTER_KEYS if draft["type"]=="correspondence" and source.get("letterDerived") else ())
         )
-    data = mark_document_draft(data)
+    data = mark_document_draft(data,own_image=bool(draft.get("letterAddressee",{}).get("ownImageProof")))
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)
         marked = Document(io.BytesIO(data))

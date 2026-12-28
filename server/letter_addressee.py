@@ -71,11 +71,18 @@ def company_value(value,role,graph):
     return ""
 
 
-def target(parties,own_name,own_role,asked):
-    own=[p for p in parties if party_names.equal_identity(p["company"],own_name)]
+def target(parties,own_name,own_role,asked,*,strict=False):
+    if strict and len(parties)!=2:
+        return None
+    def same(value):
+        if strict:
+            i=party_names.exact_identity(value)
+            return bool(i and i==party_names.exact_identity(own_name))
+        return party_names.equal_identity(value,own_name)
+    own=[p for p in parties if same(p["company"])]
     if len(own)!=1 or own_role and own[0]["role"]!=own_role:
         return None
-    other=[p for p in parties if not party_names.equal_identity(p["company"],own_name)]
+    other=[p for p in parties if not same(p["company"])]
     direct=[p for p in other if p["role"]==asked]
     if len(direct)==1:
         return direct[0],False
@@ -87,16 +94,16 @@ def target(parties,own_name,own_role,asked):
     return None
 
 
-def _unique_parties(pairs,graph):
+def _unique_parties(pairs,graph,*,strict=False):
     found={}
     for key,value,fact in pairs:
         if key not in ROLES:
             continue
         company=company_value(value,key,graph)
-        if not company:
+        if not company or strict and not party_names.exact_identity(value):
             # Do not ignore an unrecognized competing legal party.
             return []
-        if key in found and not party_names.equal_identity(found[key]["company"],company):
+        if key in found and not (party_names.exact_identity(found[key]["company"])==party_names.exact_identity(company) if strict else party_names.equal_identity(found[key]["company"],company)):
             return []
         found[key]={"role":key,"company":company,"fact":fact}
     return list(found.values())
@@ -123,7 +130,7 @@ def exact_requisites(doc,record,role):
     return found if len(found)==1 else []
 
 
-def confirmed_party(graph,doc,own_name,own_role,asked):
+def confirmed_party(graph,doc,own_name,own_role,asked,*,strict=False):
     if doc["status"]!="confirmed" or doc.get("ocr"):
         return None
     # A current substantive contract record must include a number and
@@ -135,8 +142,8 @@ def confirmed_party(graph,doc,own_name,own_role,asked):
     pairs=[(k,f["value"],f) for k in ROLES for f in row.get(k)]
     if not pairs or any(not f.get("original") or f.get("confidence")!="text" for _,_,f in pairs):
         return None
-    parties=_unique_parties(pairs,graph)
-    hit=target(parties,own_name,own_role,asked)
+    parties=_unique_parties(pairs,graph,strict=strict)
+    hit=target(parties,own_name,own_role,asked,strict=strict)
     if not hit:
         return None
     p,relative=hit
@@ -145,20 +152,20 @@ def confirmed_party(graph,doc,own_name,own_role,asked):
     value=name+(" · "+details[0]["value"] if details else "")
     f={**p["fact"],"key":"Адресат","value":value,"formalRole":p["role"],"relative":relative,
        "sourceDigest":doc["digest"]}
-    own=[x["fact"] for x in parties if party_names.equal_identity(x["company"],own_name)]
+    own=[x["fact"] for x in parties if (party_names.exact_identity(x["company"])==party_names.exact_identity(own_name) if strict else party_names.equal_identity(x["company"],own_name))]
     return {"confirmed":f,"evidence":own+details,"number":row.one("Договор"),
-            "contract":doc["id"],"company":name,"formalRole":p["role"],"relative":relative}
+            "contract":doc["id"],"company":name,"formalRole":p["role"],"relative":relative,"sourceRoleValue":p["fact"]["value"]}
 
 
-def native_pending(graph,doc,own_name,own_role,asked):
+def native_pending(graph,doc,own_name,own_role,asked,*,strict=False):
     if doc["status"]!="review" or not draft_suggestions.native(doc) or any(doc.get(k) for k in ("warnings","ocr","uncertain")):
         return None
     pairs=list(draft_suggestions.original_pairs(doc))
     nums={f["value"] for f in pairs if f["key"]=="Договор"}
     if len(nums)!=1:
         return None
-    parties=_unique_parties([(f["key"],f["value"],f) for f in pairs],graph)
-    hit=target(parties,own_name,own_role,asked)
+    parties=_unique_parties([(f["key"],f["value"],f) for f in pairs],graph,strict=strict)
+    hit=target(parties,own_name,own_role,asked,strict=strict)
     if not hit:
         return None
     p,relative=hit
@@ -208,13 +215,13 @@ def pdf_preamble(doc):
             "number":number[1] if number else ""}
 
 
-def pdf_candidate(doc,own_name,own_role,asked):
+def pdf_candidate(doc,own_name,own_role,asked,*,strict=False):
     if not doc["name"].lower().endswith(".pdf"):
         return None
     proof=pdf_preamble(doc)
     if not proof:
         return None
-    hit=target(proof["parties"],own_name,own_role,asked)
+    hit=target(proof["parties"],own_name,own_role,asked,strict=strict)
     if not hit:
         return None
     p,relative=hit
@@ -234,6 +241,13 @@ def resolve(graph,template):
     if graph.blocked or graph.conflicts:
         return {"warning":"Адресат не определён: область поручения или основания неоднозначны."}
     own,role=own_identity(graph,template)
+    image=None
+    if not own and template and template.get("derivedLayout") and len(graph.blocks)==1:
+        image=template.get("letterDerived",{}).get("brandImageProof")
+        if image and image.get("sourceDigest")==template["digest"] and image.get("doc")==template["id"]:
+            own=image["proof"]["short"]
+        else:
+            image=None
     if not own:
         return {"warning":"Адресат не определён: нет однозначной текстовой идентификации нашей организации в бланке или карточке."}
     replaced={d.get("replaces") for d in graph.p["docs"]}
@@ -247,11 +261,25 @@ def resolve(graph,template):
             return {"warning":"Адресат не определён: в проекте несколько договоров; укажите номер."}
         docs=named
     doc=docs[0]
-    result=(confirmed_party(graph,doc,own,role,asked) or native_pending(graph,doc,own,role,asked)
-            or pdf_candidate(doc,own,role,asked))
+    result=(confirmed_party(graph,doc,own,role,asked,strict=bool(image))
+            or native_pending(graph,doc,own,role,asked,strict=bool(image))
+            or pdf_candidate(doc,own,role,asked,strict=bool(image)))
     if not result:
         return {"warning":"Адресат не определён: договор не связывает однозначно нашу организацию и запрошенную сторону."}
     result["askedRole"]=asked
+    if image:
+        # Even a reviewed contract cannot prove a sender inferred only
+        # from an image. Never upgrade either to a confirmed addressee.
+        if result.get("confirmed"):
+            value=result.pop("confirmed")
+            result["provisional"]={**ref(doc,value["ref"]),"key":"Адресат",
+                "value":result["company"],"formalRole":result["formalRole"],"relative":result["relative"],
+                "sourceDigest":doc["digest"],"provisional":True,"proofKind":"reviewed-contract","sourceRoleValue":result["sourceRoleValue"],
+                "proof":[dict(key=f["key"],ref=f["ref"],value=f["value"]) for f in result.pop("evidence",[])
+                           if f["key"] in ROLES]}
+        result["provisional"]["ownImageProof"]=image
+        result["ownImageProof"]=image
+        result["warning"]="Собственная организация определена предварительно по OCR ведущей шапки и точной паре сторон договора; сверьте обе организации с оригиналами."
     if position:
         result["requestedPosition"]=position
         from .letter_signatory import counterparty_person
@@ -262,7 +290,7 @@ def resolve(graph,template):
             result["personPosition"]=position
             result["evidence"]+=person["evidence"]+[source]
         else:
-            result["warning"]="Запрошена должность «"+position+"», но ФИО в текущем источнике этой организации не подтверждено."
+            result["warning"]=(result.get("warning","")+" ").lstrip()+"Запрошена должность «"+position+"», но ФИО в текущем источнике этой организации не подтверждено."
     return result
 
 
@@ -279,6 +307,20 @@ def verify(con,p,candidate):
             and doc["digest"]==candidate["sourceDigest"] and doc["status"] in {"review","confirmed"},
             "Основание адресата изменилось. Обновите черновик.",409)
     raw=shared_library.source_bytes(con,p,doc)
+    if candidate.get("ownImageProof"):
+        from . import letter_image_brand
+        letter_image_brand.verify(con,p,candidate["ownImageProof"])
+    if candidate["proofKind"]=="reviewed-contract":
+        require(doc["status"]=="confirmed" and not doc.get("ocr")
+                and candidate.get("ownImageProof") and candidate.get("proof"),
+                "Подтверждённый источник сторон больше не применим",409)
+        from .documents import is_original_fact
+        expected=[*candidate["proof"],{"key":candidate["formalRole"],"ref":candidate["ref"],"value":candidate["sourceRoleValue"]}]
+        require(all(any(f["key"]==x["key"] and f["ref"]==x["ref"] and f["value"]==x["value"]
+                        and f["state"]=="confirmed" and is_original_fact(doc,i,f)
+                        for i,f in enumerate(doc["facts"])) for x in expected),
+                "Сведения сторон договора изменились.",409)
+        return
     if candidate["proofKind"]=="native-pairs":
         draft_suggestions.verify_originals(con,p,{"provisionalSuggestions":{str(i):f for i,f in enumerate(candidate["proof"])}})
         return

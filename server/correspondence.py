@@ -314,12 +314,16 @@ def recognize_sample(graph, load_original):
     derived = letter_sample.derive(raw, preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))), company_name=company_name)
     if not derived:
         return None
+    brand_image=None
+    if not company_name and not derived["brandIdentity"] and derived["logoRetained"]:
+        from . import letter_image_brand
+        brand_image=letter_image_brand.derive(doc,sample)
     doc["letterDerived"] = dict(
         revision=doc["revision"], digest=doc["digest"], own=own_scope_identity(graph),
         blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
         fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
         brandRetained=derived["brandRetained"], companyName=company_name,
-        brandIdentity=derived["brandIdentity"], layoutVersion=letter_sample.LAYOUT_VERSION,
+        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, layoutVersion=letter_sample.LAYOUT_VERSION,
         explicit=bool(named),
         layout=derived["layout"], slots=derived["slots"],
     )

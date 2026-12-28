@@ -827,6 +827,10 @@ export function DraftView({ id }: { id: string }) {
                 <b>Вставлено в черновик · НЕ ПРОВЕРЕНО</b>
                 <span>{d.letterAddressee.provisional.value} ({d.letterAddressee.provisional.formalRole} по договору)</span>
                 <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.provisional!.doc,ref:d.letterAddressee!.provisional!.ref})}>{d.letterAddressee.provisional.name} · {d.letterAddressee.provisional.ref}</button>
+                {d.letterAddressee.ownImageProof && <>
+                  <span>Шапка своей организации · OCR · НЕ ПРОВЕРЕНО: {d.letterAddressee.ownImageProof.proof.short}</span>
+                  <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.ownImageProof!.doc,ref:d.letterAddressee!.ownImageProof!.ref})}>{d.letterAddressee.ownImageProof.name} · ведущее изображение</button>
+                </>}
               </div>}
               {!v && d.mappedProvisionalSuggestions?.[k] && <div className="notice" data-testid="mapped-provisional-field">
                 <b>{d.mappedProvisionalSuggestions[k].inCell ? "Вставлено в черновик" : "Отдельное предложение (ячейка остаётся пустой)"} · НЕ ПРОВЕРЕНО</b>
