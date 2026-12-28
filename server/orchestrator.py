@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, draft_suggestions, form_profiles, letter_addressee, letter_drafting, letter_signatory, mapped_fields, mapped_plan, mapped_provisional, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_addressee, letter_drafting, letter_signatory, mapped_fields, mapped_participants, mapped_plan, mapped_provisional, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -738,6 +738,14 @@ def assemble(p, order):
             f"{len(mapped_suggestions)-placed} отдельно в реестре (нет безопасного места). "
             "Это не подтверждённые факты."
         )
+    participant_values = (
+        mapped_participants.resolve(graph, template, fields, mapped_suggestions)
+        if not error and template and template.get("derivedTable") else {}
+    )
+    if participant_values:
+        warning.append("Предварительные стороны договора: только проверка названий организаций. "
+                       "НЕ ПРОВЕРЕНО. Участие в выполнении работ, заказчик строительства, "
+                       "представители, реквизиты и полномочия не предполагаются.")
     mapped_plan_values = (
         mapped_plan.resolve(graph, template, fields, mapped_suggestions, jobs)
         if not error and template and template.get("derivedTable") else {}
@@ -769,6 +777,7 @@ def assemble(p, order):
             *([shared_context] if shared_context else []),
             *([suggestions, bool(order.get('partial'))] if suggestions else []),
             *([mapped_suggestions] if mapped_suggestions else []),
+            *([participant_values] if participant_values else []),
             *([mapped_plan_values] if mapped_plan_values else []),
             *([order["autoDraft"]] if kind == "correspondence" and order.get("autoDraft") else []),
             *([recipient,template["letterDerived"].get("brandIdentity"),template["letterDerived"].get("layoutVersion")]
@@ -787,6 +796,7 @@ def assemble(p, order):
         artifact = {}
     displayed = {**fields, **{key: {"value": draft_suggestions.in_cell_value(value)}
                                for key, value in mapped_suggestions.items() if value.get("inCell")}}
+    displayed.update({k: {'value': mapped_participants.display_value(v)} for k, v in participant_values.get('slots', {}).items()})
     displayed.update({k: {'value': mapped_plan.display_value(v)} for k, v in mapped_plan_values.get('slots', {}).items()})
     if kind=="correspondence" and template and template.get("derivedLayout"):
         displayed = {k:(v or {"value":""}) for k,v in displayed.items()}
@@ -803,6 +813,7 @@ def assemble(p, order):
         "pending": pending,
         "provisionalSuggestions": suggestions,
         "mappedProvisionalSuggestions": mapped_suggestions,
+        "mappedParticipants": participant_values,
         "mappedPlan": mapped_plan_values,
         "letterAddressee": recipient,
         "letterExecutive": executive,

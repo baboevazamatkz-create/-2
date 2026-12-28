@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_sample, mapped_plan, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_sample, mapped_participants, mapped_plan, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -143,6 +143,12 @@ def verify(data, draft, slots):
                             and candidate["valueCoordinate"] == hint["valueCoordinate"],
                             "Непроверенное значение не соответствует карте", 409)
                     value = {"value": draft_suggestions.in_cell_value(candidate)}
+                party = draft.get("mappedParticipants", {}).get("slots", {}).get(hint["field"])
+                if party:
+                    require(not value and not candidate and party["outputSlot"] == hint["outputSlot"]
+                            and party["valueCoordinate"] == hint["valueCoordinate"],
+                            "Предварительная сторона не соответствует физическому полю",409)
+                    value = {"value": mapped_participants.display_value(party)}
                 planned = draft.get("mappedPlan", {}).get("slots", {}).get(hint["field"])
                 if planned:
                     require(not value and not candidate and planned["outputSlot"] == hint["outputSlot"]
@@ -160,7 +166,17 @@ def verify(data, draft, slots):
                 paragraph = forms.content(ps[slot["paragraph"] - 1])
                 require(norm(value["value"]) in norm(paragraph), "Не подтверждено точное место поля «" + hint["field"] + "»", 409)
 
+    party_appendix = mapped_participants.appendix_lines(draft.get("mappedParticipants", {}))
     appendix = mapped_plan.appendix_lines(draft.get("mappedPlan", {}))
+    if party_appendix:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            root = forms.xml(z.read("word/document.xml"))
+            direct = [forms.content(p) for p in root.find(forms.W+"body") if p.tag==forms.W+"p"]
+            expected_parties = [mapped_participants.APPENDIX_TITLE, *party_appendix]
+            if appendix:
+                expected_parties += ["", mapped_plan.APPENDIX_TITLE, *appendix]
+            require(len(direct)>=len(expected_parties) and direct[-len(expected_parties):]==expected_parties,
+                    "Нет отдельного точного приложения о сторонах договора",409)
     if appendix:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             root = forms.xml(z.read("word/document.xml"))
@@ -282,6 +298,13 @@ def render(con, p, draft):
             draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": mapped})
             values.update({k: {"value": draft_suggestions.in_cell_value(v)}
                            for k, v in mapped.items() if v.get("inCell")})
+        if draft.get("mappedParticipants"):
+            party_slots = draft["mappedParticipants"]["slots"]
+            require(draft["type"]=="custom" and source.get("tableDerived")
+                    and all(k in values and values[k] is None for k in party_slots),
+                    "Предварительная сторона не является подтверждённым полем",409)
+            mapped_participants.verify(con,p,draft)
+            values.update({k:{"value":mapped_participants.display_value(v)} for k,v in party_slots.items()})
         if draft.get("mappedPlan"):
             plan_slots = draft["mappedPlan"]["slots"]
             require(draft["type"] == "custom" and source.get("tableDerived")
@@ -325,6 +348,20 @@ def render(con, p, draft):
             for name in before.namelist():
                 if name.startswith('word/media/'):
                     require(before.read(name) == after.read(name), 'Потеря изображения', 409)
+        data = result.getvalue()
+    party_appendix = mapped_participants.appendix_lines(draft.get("mappedParticipants", {}))
+    if party_appendix:
+        marked = Document(io.BytesIO(data))
+        marked.add_page_break()
+        marked.add_paragraph(mapped_participants.APPENDIX_TITLE).runs[0].bold = True
+        for line in party_appendix:
+            marked.add_paragraph(line)
+        result = io.BytesIO()
+        marked.save(result)
+        with zipfile.ZipFile(io.BytesIO(data)) as before, zipfile.ZipFile(io.BytesIO(result.getvalue())) as after:
+            for name in before.namelist():
+                if name.startswith("word/media/"):
+                    require(before.read(name)==after.read(name),"Потеря изображения",409)
         data = result.getvalue()
     appendix = mapped_plan.appendix_lines(draft.get("mappedPlan", {}))
     if appendix:
@@ -388,6 +425,7 @@ def read(con, p, draft):
         draft_suggestions.verify_originals(con, p, draft)
     if draft.get("mappedProvisionalSuggestions"):
         draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": draft["mappedProvisionalSuggestions"]})
+    mapped_participants.verify(con,p,draft)
     mapped_plan.verify(con, p, draft)
     for key in delivery_index(p, draft):
         doc = docs[key]

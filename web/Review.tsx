@@ -798,6 +798,20 @@ export function DraftView({ id }: { id: string }) {
               </select>
             </label>
           )}
+          {!!d.mappedParticipants?.context?.length && <div className="notice" data-testid="preliminary-participants">
+            <b>Стороны договора · НЕ ПРОВЕРЕНО. Не подтверждение участия в работах</b>
+            {d.mappedParticipants.context.map((item,index)=><div key={index} className="fact">
+              <strong>{item.formalRole} по договору: {item.value}</strong>
+              <small>{Object.values(d.mappedParticipants?.slots||{}).some(slot=>slot.formalRole===item.formalRole)
+                ? 'Предварительное поле Word' : 'В приложении Word, поле бланка не заполнено'}</small>
+              <button className="source" onClick={()=>open({type:'document',id:item.doc,ref:item.ref})}>
+                {item.name} · {item.ref}
+              </button>
+            </div>)}
+            {d.mappedParticipants.own && <button className="source" onClick={()=>open({type:'document',id:d.mappedParticipants!.own!.doc,ref:d.mappedParticipants!.own!.ref})}>
+              Основание своей организации: {d.mappedParticipants.own.short} · {d.mappedParticipants.own.name}
+            </button>}
+          </div>}
           {!!d.mappedPlan?.context?.length && <div className="notice" data-testid="project-plan-context">
             <b>Проектная подготовка · не подтверждение выполнения</b>
             {d.mappedPlan.context.map((item, index) => <div key={index} className="fact">
@@ -846,6 +860,11 @@ export function DraftView({ id }: { id: string }) {
                 <b>{d.mappedProvisionalSuggestions[k].inCell ? "Вставлено в черновик" : "Отдельное предложение (ячейка остаётся пустой)"} · НЕ ПРОВЕРЕНО</b>
                 <span>{d.mappedProvisionalSuggestions[k].value}</span>
                 <button className="source" onClick={()=>open({type:'document',id:d.mappedProvisionalSuggestions![k].doc,ref:d.mappedProvisionalSuggestions![k].ref})}>{d.mappedProvisionalSuggestions[k].name} · {d.mappedProvisionalSuggestions[k].ref}</button>
+              </div>}
+              {!v && d.mappedParticipants?.slots?.[k] && <div className="notice" data-testid="preliminary-participant-field">
+                <b>В черновике · НЕ ПРОВЕРЕНО</b>
+                <span>{d.mappedParticipants.slots[k].value}</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.mappedParticipants!.slots![k].doc,ref:d.mappedParticipants!.slots![k].ref})}>{d.mappedParticipants.slots[k].name} · {d.mappedParticipants.slots[k].ref}</button>
               </div>}
               {!v && d.mappedPlan?.slots?.[k] && <div className="notice">
                 <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : 'ПРОЕКТ · не факт'}</b>
