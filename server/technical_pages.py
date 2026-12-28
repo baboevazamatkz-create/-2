@@ -16,9 +16,11 @@ from .extraction import PDF_MAX_PAGES, pdf_page_number
 METHOD='Локально · автоматический выбор страницы и визуальное OCR (не проверено)'
 MAX_SCAN_LINES=80_000
 MAX_OPTIONS=8
-TECHNICAL=re.compile(r'\b(?:объ[её]м\w*|количеств\w*|сколько|материал\w*|спецификац\w*|ведомост\w*|черт[её]ж\w*|таблиц\w*|бетон\w*|арматур\w*|расход\w*|проектн\w*)\b',re.I)
+TECHNICAL=re.compile(r'\b(?:объ[её]м\w*|количеств\w*|сколько|материал\w*|спецификац\w*|ведомост\w*|черт[её]ж\w*|таблиц\w*|бетон\w*|арматур\w*|расход\w*|проектн\w*|глубин\w*|уклон\w*|отметк\w*|размер\w*|диаметр\w*|бурен\w*|скважин\w*|примечан\w*|надпис\w*|пояснен\w*)\b',re.I)
 NONTECHNICAL=re.compile(r'\b(?:денег|времени|дней|часов|лет|стоит|стоимост\w*|сумм\w*|цен\w*|аван[сш]\w*|предоплат\w*|штраф\w*)\b',re.I)
 TITLE=re.compile(r'\b(?:спецификац\w*|ведомост\w*|specification\w*|schedule\s+of)\b',re.I)
+NOTE_LIKE=re.compile(r'\b(?:глубин\w*|уклон\w*|отметк\w*|бурен\w*|скважин\w*|примечан\w*|надпис\w*|пояснен\w*)\b|\b(?:какой|какие|какого|какая)\s+(?:размер\w*|диаметр\w*)\b',re.I)
+READ_NOTE=re.compile(r'\b(?:прочитай|прочесть|распознай|сверь|покажи|найди)\b.{0,70}\b(?:надпис\w*|примечан\w*|пояснен\w*)\b',re.I)
 READ_TABLE=re.compile(r'\b(?:прочитай|прочесть|распознай|сверь|покажи|найди)\b.{0,70}\b(?:таблиц\w*|спецификац\w*|ведомост\w*)\b',re.I)
 PHYSICAL=re.compile(r'\b(?:физическ\w*\s+)?(?:страниц[аеуы]|стр\.)\s*(\d{1,4})(?!\d)',re.I)
 # Exact designator, including letter/digit suffix and punctuation within a
@@ -136,7 +138,7 @@ def select(graph):
     # Existing approved typed volume answers and conflicts stay authoritative.
     # Visual inspection is a fallback, except an explicit read-table request.
     approved=quantities.requested_volume(graph) if set(kinds)&PLAN_KIND else None
-    if approved and approved[1] and not READ_TABLE.search(query):return None
+    if approved and approved[1] and not (READ_TABLE.search(query) or READ_NOTE.search(query)):return None
     if len(marks)>1 or len(pages)>1:
         return Selection('ambiguous',', '.join(marks),(),graph.site,graph.company,'Уточните одну марку конструкции или одну физическую страницу. Несколько поручений не объединены.')
     mark=marks[0] if marks else ''
@@ -238,12 +240,53 @@ def rows_from(table):
     return rows
 
 
+def note_terms(wanted):
+    # Numeric page/dimension tokens and filenames are not note-subject
+    # anchors. Keep only lexical subject hints, not a guessed value.
+    return {v for v in wanted if v.isalpha() and len(v)>=3 and v not in {'pdf','файл','лист','стр','физическ'}}
+
+
+def note_requested(selection,query,wanted):
+    # A count of wells/elements is a potential specification question, not
+    # a request for an isolated depth/volume note. Explicit read-note wording
+    # takes priority; no material quantity is silently converted to note OCR.
+    count_only=bool(re.search(r'\b(?:сколько|количество)\s+скважин\w*\b',query,re.I) and not re.search(r'\b(?:глубин\w*|бурен\w*|объ[её]м\w*|примечан\w*)\b',query,re.I))
+    table_cue=bool(re.search(r'\b(?:таблиц\w*|спецификац\w*|ведомост\w*)\b',query,re.I))
+    return bool(selection.state=='selected' and selection.targets[0].kind in {'design','scheme'}
+                and note_terms(wanted) and NOTE_LIKE.search(query) and (not table_cue or READ_NOTE.search(query)) and not count_only)
+
+
+def note_render(selection,inspection,intro):
+    t=selection.targets[0];sources=[];text=[intro]
+    notes=inspection.get('notes',[])
+    if not notes:
+        text.append('Подходящую надпись вне таблиц прочитать не удалось. '+(' '.join(inspection.get('warnings',[])[:3])))
+        return '\n'.join(text),[source(t)]
+    text.append('Найденные визуальные надписи вне распознанных сеток (не расчёт, не привязка к марке):')
+    for note in notes[:2]:
+        if note.get('status')!='unverified':continue
+        text.append(note['ref']+': «'+note['text'][:500]+'»')
+        sources.append({**source(t,note['ref']),'bbox':note['bbox']})
+        for reading in note.get('readings',[])[:2]:
+            if reading.get('status')!='unverified':continue
+            text.append('• '+reading['ref']+': «'+(reading['text'] or 'не прочитано')+'»')
+            sources.append({**source(t,reading['ref']),'bbox':reading['crop_bbox']})
+        text.append(note['warning'])
+    text.append('Числа и единицы приведены дословно из OCR. Объём не вычислен, не подтверждён и не подставлен в АОСР.')
+    warnings=inspection.get('warnings',[])
+    if warnings:text.append('Предупреждения: '+' '.join(warnings[:3])[:500])
+    return '\n'.join(text),sources or [source(t)]
+
+
 def render(selection,query,inspection):
     t=selection.targets[0]
     title={'design':'Рабочая/проектная документация','estimate':'Смета/ведомость','journal':'Журнал','scheme':'Исполнительная схема','protocol':'Протокол'}.get(t.kind,t.kind)
     intro=f'Автоматически выбрана физическая стр. {t.page} PDF «{t.name}» ({title}). {selection.reason}\nНЕ ПРОВЕРЕНО: визуальное OCR; проектный и фактический объёмы не подменяются друг другом.'
     if selection.mark:
-        intro+=f' Совпадение марки «{selection.mark}» на странице не доказывает принадлежность соседней таблицы этой марке.'
+        subject='надписи' if inspection.get('note_requested') else 'соседней таблицы'
+        intro+=f' Совпадение марки «{selection.mark}» на странице не доказывает принадлежность {subject} этой марке.'
+    if inspection.get('note_requested'):
+        return note_render(selection,inspection,intro)
     if not inspection.get('tables'):
         return intro+'\nВизуально прочитать подходящую таблицу не удалось. '+(' '.join(inspection.get('warnings',[])[:2])),[source(t)]
     sources=[];text=[intro];wanted=wanted_terms(query,selection)

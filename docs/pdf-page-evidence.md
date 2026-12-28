@@ -146,3 +146,28 @@ wall timeout; unattempted/failed readings remain unverified and the first region
 OCR is kept. No document data, approved facts, specification quantities, AOSR
 fields, indexes or contextual fact receipts are modified. This is a spelling
 check of visible candidates, not an automatic engineering-volume calculation.
+
+### Drawing-note OCR separate from specification tables
+
+Questions about drilling, depths, levels, slopes, drawing annotations or
+explicit dimensions can target a **note** on an already-selected physical PDF
+page. A specific material/count or explicit table question continues to use
+visual table OCR instead. The note worker renders one bounded coarse page,
+uses sparse PSM11 word boxes, splits text lines across large physical gaps,
+excludes obvious independently detected grid regions, and locates up to two
+local lines matching the requested lexical subject. A similar-looking mark or
+another physical page is never included as proof. An OCR anchor on the page is
+not proof of a relationship between the note and the requested construction.
+
+Each candidate line is independently rendered again from the original PDF
+pixels at two different higher scales, with a limited surrounding margin, and
+read in PSM7. The original coarse OCR and both high-resolution readings,
+physical rectangles, source digest and page reference are retained literally;
+unit glyphs, commas and signs are not corrected by inference. If no matching
+note is found, the assistant does not silently supply unrelated specification
+amounts. Multiple local matches stay separate. Limit: two note candidates,
+4M total crop pixels, 16-second work deadline and 22-second isolated-process
+wall timeout; no page-wide high-resolution raster or OCR of other pages.
+A note may still be missed because of ambiguous geometry, OCR spelling, or
+limits. No computed volume, verified quantity, actual work record, draft field,
+index entry or approved contextual fact is generated from these excerpts.

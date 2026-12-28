@@ -43,6 +43,7 @@ from . import (
     organizations,
     pdf_tables,
     pdf_numeric,
+    pdf_notes,
     preview,
     projections,
     provisional,
@@ -925,14 +926,21 @@ def visual_technical_command(pid, data, owner, request, intent):
         chosen=selection.targets[0] if selection.state=="selected" else None
         raw=shared_library.source_bytes(con,p,find(p["docs"],chosen.doc)) if chosen else None
     if chosen:
+        wanted=technical_pages.wanted_terms(query,selection)
+        note=technical_pages.note_requested(selection,query,wanted)
         try:
             with workers:
-                inspection=pdf_tables.inspect(raw,chosen.page)
-                wanted=technical_pages.wanted_terms(query,selection)
-                inspection=pdf_numeric.enhance(raw,inspection,wanted or None,suspicious_only=not bool(wanted))
+                if note:
+                    # Explicit drawing-note questions need a localized line,
+                    # not an unrelated specification or page-wide quantity.
+                    inspection=pdf_notes.inspect(raw,chosen.page,technical_pages.note_terms(wanted))
+                else:
+                    inspection=pdf_tables.inspect(raw,chosen.page)
+                    inspection=pdf_numeric.enhance(raw,inspection,wanted or None,suspicious_only=not bool(wanted))
         except HTTPException as exc:
             if exc.status_code not in (422,503):raise
-            inspection={"page":chosen.page,"source_sha256":chosen.digest,"status":"unverified","tables":[],"warnings":[str(exc.detail)]}
+            inspection={"page":chosen.page,"source_sha256":chosen.digest,"status":"unverified","tables":[],"notes":[],"warnings":[str(exc.detail)]}
+        if note:inspection["note_requested"]=True
         require(inspection.get("page")==chosen.page and inspection.get("source_sha256")==chosen.digest
                 and inspection.get("status")=="unverified","Некорректный результат визуального чтения",409)
         answer,sources=technical_pages.render(selection,query,inspection)
