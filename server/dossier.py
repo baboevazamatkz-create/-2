@@ -64,6 +64,18 @@ def delivery_index(p, draft):
     for key, field in draft["fields"].items():
         if field and field["doc"] != "request":
             add(field["doc"], key)
+    if draft["type"] == "correspondence" and draft.get("autoDraft"):
+        for quote in draft["autoDraft"]["sources"]:
+            key = quote["doc"]
+            already = key in sources
+            add(key, "Выдержка для сверки · черновик письма")
+            if not already:
+                # The user asked for a draft, not automatic packaging of
+                # every consulted original. Include only the exact citation.
+                sources[key]["originalIncluded"] = False
+            sources[key].setdefault("quotedExcerpts", []).append({
+                "ref": quote["location"], "text": quote["text"], "sha256": quote["text_digest"],
+            })
     for field in draft.get("linkEvidence", []):
         add(
             field["doc"],
@@ -109,7 +121,7 @@ def html_report(info):
             f'<tr><td>{esc(key)}</td><td>{esc(field["value"])}</td><td>{name} · версия {doc["version"]} · {esc(field["ref"])}</td></tr>'
         )
     docs = [
-        (f'<li>{esc(s["name"])} · исходный пример, не включён в комплект</li>' if s.get("originalIncluded") is False else f'<li><a href="{s["file"]}">{esc(s["name"])}</a> · {esc(s["kind"])} · {esc(", ".join(s["reasons"]))}</li>')
+        (f'<li>{esc(s["name"])} · оригинал не включён в комплект</li>' if s.get("originalIncluded") is False else f'<li><a href="{s["file"]}">{esc(s["name"])}</a> · {esc(s["kind"])} · {esc(", ".join(s["reasons"]))}</li>')
         for s in info["sources"].values()
     ]
     checks = [
