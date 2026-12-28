@@ -82,6 +82,58 @@ def brand_pair(text):
         return {"full":m["full"],"short":m["short"]}
 
 
+
+def exact_identity(value):
+    """Strict OCR-to-source comparison; never change any letter inside names."""
+    pair=FULL_PAIR.fullmatch(" ".join(value.split()))
+    if pair:
+        a,b=exact_identity(pair["full"]),exact_identity(pair["short"])
+        return b if a and a==b else None
+    legal=legal_name(value)
+    if not legal:
+        return None
+    match=LEGAL.fullmatch(legal[0])
+    if not match:
+        return None
+    return legal[1][0]," ".join(match["name"][1:-1].casefold().split())
+
+
+_OCR_SHORT=r"(?:"+SHORT+r"|[ОO0]{3})"
+_OCR_PAIR=re.compile(r"(?<!\w)(?P<full>"+FULL_NAME+r")\s*[([]?\s*"
+                     r"(?P<abbrev>"+_OCR_SHORT+r")\s*(?P<quoted>"+QUOTED+r")",re.I)
+
+
+def image_brand_pair(text):
+    """Redundant full/short identity on one leading raster banner.
+
+    Only ООО abbreviation may contain OCR zeros/Latin O. The company name
+    itself is never corrected, and must independently agree in both forms.
+    """
+    text=" ".join(text.split())
+    if re.search(r"(?i)\b(?:кому|адресат|получатель|подпись|подписант|исходящий номер)\s*[:=]",text):
+        return None
+    hits=list(_OCR_PAIR.finditer(text))
+    if len(hits)!=1:
+        return None
+    m=hits[0]
+    if len(list(re.finditer(FULL_NAME,text,re.I)))!=1:
+        return None
+    raw_abbrev=m["abbrev"]
+    abbrev="ООО" if re.fullmatch(r"[ОO0]{3}",raw_abbrev,re.I) else raw_abbrev.upper()
+    first,second=legal_name(m["full"]),legal_name(abbrev+" "+m["quoted"])
+    if not first or not second or exact_identity(first[0])!=exact_identity(second[0]):
+        return None
+    # Any unrelated explicit corporate name on the same graphic makes the
+    # sender ambiguous. A duplicate identical short name is not new proof.
+    for name in LEGAL.finditer(text):
+        if exact_identity(name[0])!=exact_identity(first[0]):
+            return None
+    for name in re.finditer(r"(?<!\w)[ОO0]{3}\s*(?P<quoted>"+QUOTED+r")",text,re.I):
+        if exact_identity("ООО "+name["quoted"])!=exact_identity(first[0]):
+            return None
+    return {"full":first[0],"short":second[0],"abbreviationRead":raw_abbrev,
+            "start":m.start(),"end":m.end()}
+
 def equal_identity(value, expected):
     a,b=legal_name(value),legal_name(expected)
     if a and b:
@@ -118,7 +170,7 @@ def declared_parties(text):
     out=[]
     for m in DECLARATION.finditer(text):
         name=legal_name(m["company"])
-        if not name:
+        if not name or not exact_identity(m["company"]):
             return []
         out.append({"company":name[0],"identity":list(name[1]),"role":FORMAL[folded(m["role"])],
                     "start":m.start(),"end":m.end()})
