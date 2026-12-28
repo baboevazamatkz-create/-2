@@ -22,6 +22,16 @@ TITLE=re.compile(r'\b(?:спецификац\w*|ведомост\w*|specificatio
 NOTE_LIKE=re.compile(r'\b(?:глубин\w*|уклон\w*|отметк\w*|бурен\w*|скважин\w*|примечан\w*|надпис\w*|пояснен\w*)\b|\b(?:какой|какие|какого|какая)\s+(?:размер\w*|диаметр\w*)\b',re.I)
 READ_NOTE=re.compile(r'\b(?:прочитай|прочесть|распознай|сверь|покажи|найди)\b.{0,70}\b(?:надпис\w*|примечан\w*|пояснен\w*)\b',re.I)
 READ_TABLE=re.compile(r'\b(?:прочитай|прочесть|распознай|сверь|покажи|найди)\b.{0,70}\b(?:таблиц\w*|спецификац\w*|ведомост\w*)\b',re.I)
+# A question about the reference itself is different from opening its
+# physical page or reading a value on the drawing. Match the requested
+# reference at the start, not incidental words inside the work description.
+DRAWING_REFERENCE=re.compile(
+    r'^\s*(?:(?:подскажи|скажи|укажи|назови|найди|сообщи)\s+)?(?:'
+    r'(?:какой|какая|какие|какое|какого|какую|каком|каких)\s+(?:номер\s+)?'
+    r'(?:черт[её]ж\w*|лист\w*|шифр\w*|редакци\w*)'
+    r'|(?:номер\w*|шифр\w*|редакци\w*)\s+(?:черт[её]ж\w*|лист\w*)'
+    r'|(?:черт[её]ж\w*|лист\w*)\s+и\s+(?:номер\s+)?(?:черт[её]ж\w*|лист\w*))\b',re.I)
+VISUAL_CONTENT=re.compile(r'\b(?:сколько|объ[её]м\w*|количеств\w*|таблиц\w*|спецификац\w*|ведомост\w*)\b',re.I)
 PHYSICAL=re.compile(r'\b(?:физическ\w*\s+)?(?:страниц[аеуы]|стр\.)\s*(\d{1,4})(?!\d)',re.I)
 # Exact designator, including letter/digit suffix and punctuation within a
 # mark. Do not equate Ф2, Ф20, Ф-2, F2 or a similar-looking Latin glyph.
@@ -139,6 +149,16 @@ def select(graph):
     # Visual inspection is a fallback, except an explicit read-table request.
     approved=quantities.requested_volume(graph) if set(kinds)&PLAN_KIND else None
     if approved and approved[1] and not (READ_TABLE.search(query) or READ_NOTE.search(query)):return None
+    # Reference metadata, including a confirmed lack of a unique link, belongs
+    # to the existing exact journal/design matcher. Visual layout inspection
+    # cannot improve that answer and must never conceal it. Explicit physical
+    # page, named PDF, table/quantity or drawing-note requests stay on their
+    # existing visual path; without a linked answer it remains a fallback.
+    if (DRAWING_REFERENCE.search(query)
+            and not (pages or named or READ_TABLE.search(query) or READ_NOTE.search(query)
+                     or NOTE_LIKE.search(query) or VISUAL_CONTENT.search(query))
+            and matching.linked_answer(graph) is not None):
+        return None
     if len(marks)>1 or len(pages)>1:
         return Selection('ambiguous',', '.join(marks),(),graph.site,graph.company,'Уточните одну марку конструкции или одну физическую страницу. Несколько поручений не объединены.')
     mark=marks[0] if marks else ''

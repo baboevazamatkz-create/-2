@@ -85,6 +85,29 @@ class Selection(unittest.TestCase):
                 g.query='Покажи таблицу спецификации П17';self.assertEqual(tp.select(g).state,'selected')
                 g.query='Сколько материала марки П17'
 
+    def test_linked_drawing_reference_priority_without_weakening_visual_requests(self):
+        d=doc('drawing',[(7,'Спецификация Р-71'),(8,'Спецификация Р-72')])
+        g=graph('Какой чертёж и лист для Р-71?',(d,))
+        for answer in (('Чертёж — КЖ-71\nЛист — 7',[{'doc':'drawing'}]),
+                       ('Чертёж — нет подтверждения\nЛист — нет подтверждения',[])):
+            with patch.object(tp.matching,'linked_answer',return_value=answer):
+                self.assertIsNone(tp.select(g))
+                g.query='Подскажи номер чертежа и лист для Р-71'
+                self.assertIsNone(tp.select(g))
+                g.query='Какой чертёж и лист для Р-71?'
+        with patch.object(tp.matching,'linked_answer',return_value=None):
+            self.assertEqual(tp.select(g).state,'selected')
+            g.query='Какой чертёж и лист для Р-73?'
+            self.assertEqual(tp.select(g).state,'missing')
+        with patch.object(tp.matching,'linked_answer',return_value=('Чертёж — КЖ-71',[{'doc':'drawing'}])) as linked:
+            for query in ('Прочитай таблицу на странице 7 файла «drawing.pdf»',
+                          'Какой чертёж и лист для Р-71, покажи таблицу',
+                          'Сколько материала Р-71 по чертежу',
+                          'Какая отметка по чертежу Р-71'):
+                g.query=query
+                self.assertEqual(tp.select(g).targets[0].page,7,query)
+            linked.assert_not_called()
+
     def test_alternate_visual_band_keeps_raw_decimal_candidate(self):
         primary=[{'text':'Спецификация Р-71','bbox':[0,0,100,10]},
                  {'text':'Бетон В25 294','bbox':[0,100,120,110]}]

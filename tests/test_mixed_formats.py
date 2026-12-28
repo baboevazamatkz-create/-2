@@ -356,7 +356,9 @@ class MixedFormats(unittest.TestCase):
     def test_design_exact_sheet_and_ambiguous_same_page_rejected(self):
         c = session()
         p = project(c, "Учебные чертежи")
-        nonce = secrets.token_hex(3)
+        # Fixed mixed letter/digit suffix reproduces a legitimate mark that
+        # also fits the visual page detector. A random nonce can miss it.
+        nonce = "785f61"
         valid, ambiguous, competing = (
             "Регулировка задвижки З-" + num + nonce for num in ("8", "80", "81")
         )
@@ -388,6 +390,10 @@ class MixedFormats(unittest.TestCase):
             "site",
             "journal",
         )
+        # Both positive reference lookup and ambiguous linked record must
+        # stay in the exact matcher, never launch visual OCR of the PDF.
+        worker = self.enterContext(patch("server.pdf_tables.inspect", side_effect=AssertionError("reference lookup must not read visual table")))
+        note_worker = self.enterContext(patch("server.pdf_notes.inspect", side_effect=AssertionError("reference lookup must not read visual note")))
         response = (
             c.post(
                 p + "/command",
@@ -427,6 +433,8 @@ class MixedFormats(unittest.TestCase):
         self.assertNotIn("КЖ-" + nonce, str(negative), negative)
         self.assertFalse(negative["sources"], negative)
         self.assertIn("нет подтверждения", negative["answer"])
+        worker.assert_not_called()
+        note_worker.assert_not_called()
         self.assertTrue(
             all(
                 f["group"].startswith("pdf-unbound:")
