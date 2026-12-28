@@ -263,7 +263,7 @@ def derived_layouts(graph, selected=""):
             or meta["revision"] != d["revision"] or meta["digest"] != d["digest"]
             or meta["own"] != own_scope_identity(graph) or meta["blocks"] != sorted(d["blocks"])
             or meta.get("companyName","") != own_scope_name(graph)
-            or not selected and meta["members"] != members
+            or (not selected or meta.get("classSelection")) and meta["members"] != members
             or not selected and meta.get("explicit") and (
                 not _named_sample(graph,docs) or _named_sample(graph,docs)["id"] != d["id"]
             )
@@ -311,29 +311,52 @@ def recognize_sample(graph, load_original):
     if not inspected:
         return None
     company_name=own_scope_name(graph)
+    class_selection=None
+    inspected_ids={d["id"] for d,_,_ in inspected}
+    upload_order=[d["id"] for d in graph.p["docs"] if d["id"] in inspected_ids]
+    upload_rank={doc:-i for i,doc in enumerate(upload_order)}
     if len({letter_sample.equivalence(s,company_name) for _,_,s in inspected}) != 1:
-        return None
-    if not company_name:
-        brands=[letter_sample.root_brand(s) for _,_,s in inspected]
-        if len({b["short"] if b else "" for b in brands}) != 1:
+        # Differently rasterized/positioned letters may represent one
+        # physical class only with independent exact identity and anatomy.
+        from . import letter_layout_class
+        result=letter_layout_class.select(inspected,company_name,upload_order)
+        if not result:
             return None
-    # Identical stationery geometry/branding (including any top image hash) permit
-    # use of a representative; never select based on its old content.
-    doc, raw, sample = min(inspected,key=lambda x:x[0]["id"])
-    derived = letter_sample.derive(raw, preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))), company_name=company_name)
+        (doc,raw,sample,derived),class_selection=result
+    else:
+        brands=[letter_sample.root_brand(s) for _,_,s in inspected]
+        if not company_name:
+            if len({b["short"] if b else "" for b in brands}) != 1:
+                return None
+        elif any(brands):
+            # Even an identical stationery class must not override a
+            # conflicting independently readable company name.
+            from . import letter_layout_class
+            pairs=[letter_layout_class.own_pair(b) for b in brands if b]
+            if any(not pair or not letter_layout_class.known_company(pair,company_name) for pair in pairs):
+                return None
+        # Identical stationery class: choose newest server upload; the old
+        # outgoing date or body matter neither to class nor representative.
+        doc,raw,sample=max(inspected,key=lambda x:(x[0].get("added",""),upload_rank[x[0]["id"]],x[0]["id"]))
+        derived=letter_sample.derive(raw,preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))),company_name=company_name)
     if not derived:
         return None
     brand_image=None
     brand_image_status="not-applicable"
     if not company_name and not derived["brandIdentity"] and derived["logoRetained"]:
-        from . import letter_image_brand
-        brand_image,brand_image_status=letter_image_brand.derive_gate(doc,sample)
+        if class_selection:
+            member=next(m for m in class_selection["members"] if m["doc"]==doc["id"])
+            brand_image=member["identity"].get("imageProof")
+            brand_image_status="ok" if brand_image else "not-applicable"
+        else:
+            from . import letter_image_brand
+            brand_image,brand_image_status=letter_image_brand.derive_gate(doc,sample)
     doc["letterDerived"] = dict(
         revision=doc["revision"], digest=doc["digest"], own=own_scope_identity(graph),
         blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
         fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
         brandRetained=derived["brandRetained"], companyName=company_name,
-        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, brandImageStatus=brand_image_status, layoutVersion=letter_sample.LAYOUT_VERSION,
+        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, brandImageStatus=brand_image_status, classSelection=class_selection, layoutVersion=letter_sample.LAYOUT_VERSION,
         explicit=bool(named),
         layout=derived["layout"], slots=derived["slots"],
     )
