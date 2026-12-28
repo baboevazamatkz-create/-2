@@ -114,7 +114,7 @@ export type Detail = Doc & {
   facts: Fact[]
   items: (Item & { ref: string })[]
 }
-export type Source = { doc: string; name: string; ref: string; version: number; revision?: string; provisional?: boolean; warning?: string }
+export type Source = { doc: string; name: string; ref: string; version: number; revision?: string; provisional?: boolean; warning?: string; visualInspection?: boolean; sourceStatus?: 'review' | 'confirmed' }
 export type Result = Source & { text: string }
 type Value = Source & {
   id: string
@@ -145,9 +145,10 @@ export type FormFieldHint = {
   placement: string; participantRoles: string[]; sourceRole: string; confidence: string;
   choices: { id: string; key: string; participant: string | null; sourceRole: string }[];
 }
+type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan'; doc: string; name: string; ref: string }
 export type Draft = Order & {
   formFieldMap?: FormFieldHint[]
-  autoDraft?: {method: string; edited?: boolean; neutral?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
+  autoDraft?: {method: string; edited?: boolean; neutral?: boolean; literal?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
   autoDraftInvalid?: boolean
   requirements: (Source & { value: string })[]
   conflicts: string[]
@@ -172,6 +173,8 @@ export type Draft = Order & {
   pending?: (Named & { keys: string[] })[]
   provisionalSuggestions?: Record<string, Source & { value: string }>
   mappedProvisionalSuggestions?: Record<string, Source & { value: string; inCell?: boolean }>
+  letterAddressee?: { formalRole?: string; relative?: boolean; warning?: string; ownImageProof?: Source & { proof: { short: string; full: string } }; provisional?: Source & { value: string; formalRole: string; relative?: boolean } }
+  mappedPlan?: {context?: PlannedValue[]; slots?: Record<string, PlannedValue>}
   id: string
   body: string
   created: string

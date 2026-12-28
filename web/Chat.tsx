@@ -8,7 +8,7 @@ function sourceCurrent(source: Source, state: State) {
   if (own) {
     if (state.project.docs.some(d => d.replaces === source.doc)) return false
     return own.version === source.version && (!source.revision || own.revision === source.revision)
-      && own.status === (source.provisional ? 'review' : 'confirmed')
+      && own.status === (source.visualInspection ? source.sourceStatus : source.provisional ? 'review' : 'confirmed')
   }
   const shared = state.sharedSources?.find(d => d.id === source.doc && d.available)
   return Boolean(shared?.available && shared.version === source.version &&

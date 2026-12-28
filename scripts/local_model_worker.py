@@ -150,6 +150,8 @@ def main():
         "--conversation",
         "--single-turn",
         "--simple-io",
+        # Pinned Windows completion CLI can otherwise emit ANSI SGR in JSON.
+        *(["--color", "off"] if windows else []),
         "--no-display-prompt",
         "--no-warmup",
         "--reasoning",

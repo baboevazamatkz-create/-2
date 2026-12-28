@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_sample, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_sample, mapped_plan, shared_library, table_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -112,6 +112,23 @@ def verify(data, draft, slots):
             409,
         )
         expected.discard(correspondence.BODY)
+        # A correct recipient elsewhere in the body is not proof that the
+        # addressee slot was filled. Check exact server-derived position.
+        for key in ("Адресат","Тема","Дата","Подписант"):
+            value=draft["fields"].get(key)
+            suggestion=draft.get("letterAddressee",{}).get("provisional") if key=="Адресат" else None
+            if suggestion:
+                require(not value,"Непроверенный адресат не является подтверждённым полем",409)
+                value={"value":letter_addressee.display(suggestion)}
+            if not value:
+                continue
+            targets=[s for s in slots if s["key"]==key]
+            require(len(targets)==1,"Неоднозначное поле письма: "+key,409)
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                slot=targets[0]
+                ps=list(forms.xml(z.read(slot["part"])).iter(forms.W+"p"))
+                require(1<=slot["paragraph"]<=len(ps) and norm(value["value"]) in norm(forms.content(ps[slot["paragraph"]-1])),
+                        "Не подтверждено точное место поля «"+key+"»",409)
     # For a mapped specimen, success requires the value in the precise
     # server-derived output paragraph, not merely somewhere in the document.
     if draft.get("formFieldMap"):
@@ -126,6 +143,12 @@ def verify(data, draft, slots):
                             and candidate["valueCoordinate"] == hint["valueCoordinate"],
                             "Непроверенное значение не соответствует карте", 409)
                     value = {"value": draft_suggestions.in_cell_value(candidate)}
+                planned = draft.get("mappedPlan", {}).get("slots", {}).get(hint["field"])
+                if planned:
+                    require(not value and not candidate and planned["outputSlot"] == hint["outputSlot"]
+                            and planned["valueCoordinate"] == hint["valueCoordinate"],
+                            "Проектное значение не соответствует карте", 409)
+                    value = {"value": mapped_plan.display_value(planned)}
                 if not value:
                     continue
                 slot = indexed.get(hint["field"])
@@ -137,6 +160,18 @@ def verify(data, draft, slots):
                 paragraph = forms.content(ps[slot["paragraph"] - 1])
                 require(norm(value["value"]) in norm(paragraph), "Не подтверждено точное место поля «" + hint["field"] + "»", 409)
 
+    appendix = mapped_plan.appendix_lines(draft.get("mappedPlan", {}))
+    if appendix:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            root = forms.xml(z.read("word/document.xml"))
+            body = root.find(forms.W + "body")
+            direct = [forms.content(p) for p in body if p.tag == forms.W + "p"]
+            expected_appendix = [mapped_plan.APPENDIX_TITLE, *appendix]
+            # The advisory is a distinct trailing body section, never in a
+            # signed/form assertion cell. Verify exact paragraph text and order.
+            require(len(direct) >= len(expected_appendix)
+                    and direct[-len(expected_appendix):] == expected_appendix,
+                    "Нет точного отдельного приложения о поручении и проекте", 409)
     for k, v in draft["fields"].items():
         if v and k in expected:
             require(
@@ -156,7 +191,7 @@ def visible_draft_mark(z):
     return False
 
 
-def mark_document_draft(data):
+def mark_document_draft(data, *, own_image=False):
     """Keep existing letterhead graphics, while every issued file is an unsigned draft."""
     document = Document(io.BytesIO(data))
     seen = set()
@@ -166,6 +201,11 @@ def mark_document_draft(data):
         if part in seen:
             continue
         seen.add(part)
+        if own_image:
+            run=header.add_paragraph().add_run("[НЕ ПРОВЕРЕНО] Принадлежность шапки и адресат — OCR")
+            run.bold=True
+            run.font.size=Pt(8)
+            run.font.color.rgb=RGBColor(90,90,90)
         if any("черновик" in line.text.casefold() for line in header.paragraphs):
             continue
         first = header.paragraphs[0] if header.paragraphs else None
@@ -201,7 +241,8 @@ def render(con, p, draft):
             require(derived and derived["fingerprint"] == meta["fingerprint"]
                     and derived["layout"] == meta["layout"] and derived["slots"] == meta["slots"]
                     and derived["logoRetained"] == meta["logoRetained"]
-                    and derived["brandRetained"] == meta["brandRetained"],
+                    and derived["brandRetained"] == meta["brandRetained"]
+                    and derived["brandIdentity"] == meta.get("brandIdentity"),
                     "Безопасная производная разметка письма изменилась", 409)
             raw, slots = derived["raw"], derived["slots"]
         elif draft["type"]=="custom" and source.get("tableDerived"):
@@ -226,6 +267,13 @@ def render(con, p, draft):
         if not derived_layout:
             draft_privacy.verify_retained_ocr(original_for_privacy,raw,source,draft,p)
         values = dict(draft["fields"])
+        address = draft.get("letterAddressee",{}).get("provisional")
+        if address:
+            require(draft["type"]=="correspondence" and values.get("Адресат") is None
+                    and len([s for s in slots if s["key"]=="Адресат"])==1,
+                    "Неоднозначное место адресата",409)
+            letter_addressee.verify(con,p,address)
+            values["Адресат"]={"value":letter_addressee.display(address)}
         mapped = draft.get("mappedProvisionalSuggestions", {})
         if mapped:
             require(draft["type"] == "custom" and source.get("tableDerived")
@@ -234,6 +282,13 @@ def render(con, p, draft):
             draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": mapped})
             values.update({k: {"value": draft_suggestions.in_cell_value(v)}
                            for k, v in mapped.items() if v.get("inCell")})
+        if draft.get("mappedPlan"):
+            plan_slots = draft["mappedPlan"]["slots"]
+            require(draft["type"] == "custom" and source.get("tableDerived")
+                    and all(k in values and values[k] is None for k in plan_slots),
+                    "Проектные сведения не являются подтверждённым полем", 409)
+            mapped_plan.verify(con, p, draft)
+            values.update({k: {"value": mapped_plan.display_value(v)} for k, v in plan_slots.items()})
         if draft["type"] != "correspondence" and any(
             s["key"] == "Текст письма" for s in slots
         ):
@@ -253,9 +308,10 @@ def render(con, p, draft):
         } if draft["type"] == "custom" and source.get("tableDerived") else set()
         data = (
             raw if draft["type"] == "custom" and source.get("tableDerived") and not slots
-            else forms.render(raw, values, slots, compact_missing=compact_missing)
+            else forms.render(raw, values, slots, compact_missing=compact_missing,
+                              blank_missing=letter_sample.LETTER_KEYS if draft["type"]=="correspondence" and source.get("letterDerived") else ())
         )
-    data = mark_document_draft(data)
+    data = mark_document_draft(data,own_image=bool(draft.get("letterAddressee",{}).get("ownImageProof")))
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)
         marked = Document(io.BytesIO(data))
@@ -269,6 +325,20 @@ def render(con, p, draft):
             for name in before.namelist():
                 if name.startswith('word/media/'):
                     require(before.read(name) == after.read(name), 'Потеря изображения', 409)
+        data = result.getvalue()
+    appendix = mapped_plan.appendix_lines(draft.get("mappedPlan", {}))
+    if appendix:
+        marked = Document(io.BytesIO(data))
+        marked.add_page_break()
+        marked.add_paragraph(mapped_plan.APPENDIX_TITLE).runs[0].bold = True
+        for line in appendix:
+            marked.add_paragraph(line)
+        result = io.BytesIO()
+        marked.save(result)
+        with zipfile.ZipFile(io.BytesIO(data)) as before, zipfile.ZipFile(io.BytesIO(result.getvalue())) as after:
+            for name in before.namelist():
+                if name.startswith("word/media/"):
+                    require(before.read(name) == after.read(name), "Потеря изображения", 409)
         data = result.getvalue()
     require(0 < len(data) < 16 * 1024 * 1024, "Проверьте размер результата", 409)
     verify(data, draft, slots)
@@ -311,10 +381,14 @@ def read(con, p, draft):
     from .dossier import delivery_index
 
     docs = {d["id"]: d for d in p["docs"]}
+    address=draft.get("letterAddressee",{}).get("provisional")
+    if address:
+        letter_addressee.verify(con,p,address)
     if draft.get('partial'):
         draft_suggestions.verify_originals(con, p, draft)
     if draft.get("mappedProvisionalSuggestions"):
         draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": draft["mappedProvisionalSuggestions"]})
+    mapped_plan.verify(con, p, draft)
     for key in delivery_index(p, draft):
         doc = docs[key]
         if not doc.get("shared"):

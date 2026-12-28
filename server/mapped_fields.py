@@ -9,6 +9,7 @@ from collections import Counter
 
 from . import form_fields, matching
 from .evidence import acceptable, norm, unique
+from .documents import SITES
 from .quantities import row_name
 
 IDENTITY = {"Объект", "Договор"} | form_fields.ORG_FIELDS
@@ -54,6 +55,17 @@ def work_subject(query, title):
     return wanted
 
 
+def project_scope(graph, doc):
+    # Explicit single site or, if the graph has no site card, the project root.
+    attached = set(doc["blocks"])
+    sites = {k for k, b in graph.blocks.items() if b["type"] in SITES}
+    roots = {k for k, b in graph.blocks.items() if b["type"] == "project"}
+    return doc["scope"] == "project" and (
+        attached & sites == {graph.site} if graph.site else
+        not sites and len(roots) == 1 and attached == roots
+    )
+
+
 def jobs_for(graph, title):
     wanted = work_subject(graph.query, title)
     if not wanted:
@@ -62,7 +74,7 @@ def jobs_for(graph, title):
     # The chosen physical record must describe this whole work, not a more
     # extensive composite task that merely contains the requested terms.
     return [r for r in matching.select_jobs(graph, wanted)
-            if graph.site and graph.site in r.doc["blocks"]
+            if project_scope(graph, r.doc)
             and not re.search(r"\b(?:не|отменен\w*)\b", norm(r.one("Работы")))
             and (matching.terms(row_name(r)) - noise) <= wanted]
 
@@ -81,10 +93,11 @@ def _trusted(opts, key, excluded):
 
 
 def _contract(graph, key, template):
-    if not graph.site or len(graph.contract_ids) != 1:
+    if len(graph.contract_ids) != 1:
         return []
     vals = graph.contractual(key)
-    if not vals or any(f["scope"] != "project" or graph.site not in f["blocks"] for f in vals):
+    docs = {d["id"]: d for d in graph.docs}
+    if not vals or any(f["doc"] not in docs or not project_scope(graph, docs[f["doc"]]) for f in vals):
         return []
     # A pending contract/amendment could change parties or identity; don't
     # auto-fill a supposedly certain legal identity while it competes.
@@ -99,7 +112,9 @@ def _contract(graph, key, template):
         if any(f["key"] == key and norm(f["value"]) not in {norm(v["value"]) for v in vals}
                for f in doc["facts"]):
             return []
-    if key == "Объект" and any(norm(f["value"]) != norm(graph.blocks[graph.site]["name"]) for f in vals):
+    root = next((b for b in graph.blocks.values() if b["type"] == "project"), None)
+    site = graph.blocks.get(graph.site) or root
+    if key == "Объект" and (not site or any(norm(f["value"]) != norm(site["name"]) for f in vals)):
         return []
     if key in form_fields.ORG_FIELDS:
         cards = [b for b in graph.blocks.values() if b["type"] == "organization" and b["kind"] == key]
@@ -107,6 +122,29 @@ def _contract(graph, key, template):
             cards = [graph.blocks[graph.company]]
         if cards and (len(cards) != 1 or any(norm(f["value"]) != norm(cards[0]["name"]) for f in vals)):
             return []
+    return _trusted(vals, key, template)
+
+
+def _own_card(graph, key, template):
+    """Same bound own-organization identity, not inferred authority."""
+
+    own = graph.p.get("own") or graph.company
+    card = graph.blocks.get(own)
+    if not card or card["type"] != "organization" or card["kind"] != key:
+        return []
+    if graph.contractual(key) or len(graph.contract_ids) > 1:
+        return []
+    candidates = [r for r in graph.rows("card") if r.doc["scope"] == "organization"
+                  and own in r.doc["blocks"] and r.valid()]
+    if len(candidates) != 1:
+        return []
+    if any(d["id"] != template and (d["kind"] == "card" and own in d["blocks"]
+            or d["kind"] in {"contract", "amendment"} and project_scope(graph,d))
+           for d in graph.pending):
+        return []
+    vals = candidates[0].get(key)
+    if not vals or any(norm(f["value"]) != norm(card["name"]) for f in vals):
+        return []
     return _trusted(vals, key, template)
 
 
@@ -154,7 +192,7 @@ def resolve(graph, template, job, links):
     for hint in eligible(template):
         key = hint["canonical"]
         if key in IDENTITY:
-            options = _contract(graph, key, template["id"])
+            options = _contract(graph, key, template["id"]) or _own_card(graph,key,template["id"])
         elif key in WORK and job:
             related = links.get(key, [])
             if key == "Требуется":
