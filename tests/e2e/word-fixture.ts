@@ -20,17 +20,25 @@ export function wordFixture(code: string, args: string[] = []): Buffer {
 }
 
 export async function uploadFixture(page: Page, data: {name: string, mimeType: string, buffer: Buffer}) {
-  const pending = page.waitForResponse(response =>
-    response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/upload'),
-  )
   await page.locator('input[accept^=".pdf"]').setInputFiles(data)
-  const response = await pending
-  expect(response.ok(), 'Upload response: ' + await response.text()).toBeTruthy()
   await openUploadedReview(page,data.name)
 }
 
-// Upload is asynchronous; open the optional detail explicitly.
+// Explicitly confirm the selected file, wait for its upload, then open it
+// from the corresponding full-page registry. No automatic review dialog.
 export async function openUploadedReview(page: Page, name: string) {
+  const pending = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/upload'),
+  )
   const dialog = page.getByRole('dialog', { name: 'Загрузить документы' })
-  await dialog.locator('[data-testid=upload-job]').filter({ hasText: name }).last().getByRole('button', {name:'Открыть и проверить'}).click({timeout:60000})
+  await dialog.getByRole('button',{name:/^Загрузить \(/}).click()
+  const response = await pending
+  expect(response.ok(), 'Upload response: ' + await response.text()).toBeTruthy()
+  const result=await response.json()
+  const doc=result.project.docs.find((d:{id:string})=>d.id===result.uploaded)
+  expect(doc?.name).toBe(name)
+  const labels:Record<string,string>={knowledge:'База знаний',organization:'База организации',project:'База проекта'}
+  await page.locator('nav').getByText('Три базы',{exact:true}).click()
+  await page.locator('.base-info').filter({hasText:labels[doc.scope]}).click()
+  await page.locator('.base-file').filter({hasText:name}).click({timeout:60000})
 }

@@ -303,6 +303,7 @@ def attach(p, doc, ids):
         doc.pop("letterLayout", None)
         doc.pop("letterDerived", None)
         doc.pop("tableDerived", None)
+        doc.pop("orderDerived", None)
     doc["blocks"] = list(dict.fromkeys(ids))
 
 
@@ -541,6 +542,7 @@ def review(p, key, decision, role):
     doc.pop("letterLayout", None)
     doc.pop("letterDerived", None)
     doc.pop("tableDerived", None)
+    doc.pop("orderDerived", None)
     doc.update(status=decision.status, revision=uid(), checked=now(), reviewer=role)
 
 

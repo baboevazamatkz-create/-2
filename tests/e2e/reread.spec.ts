@@ -12,7 +12,8 @@ const start = async (page: Page) => {
   await expect(page.getByRole('dialog')).toContainText(/Повторное чтение/)
 }
 const openDoc = async (page: Page, name: string) => {
-  await page.locator('nav').getByText('Документы').click()
+  await page.locator('nav').getByText('Три базы').click()
+  await page.locator('.base-info').filter({hasText:'База проекта'}).click()
   await page.getByText(name,{exact:true}).click()
   await expect(page.getByRole('dialog')).toContainText(name)
 }
@@ -34,7 +35,7 @@ function manyPages() {
 test('В фоне перечитать настоящий Word, открыть другую базу и историю',async ({page}) => {
   await page.goto('/')
   await expect(page.locator('.project-card')).toBeVisible()
-  await page.getByTitle('Загрузить',{exact:true}).click()
+  await page.getByTitle('Прикрепить документ',{exact:true}).click()
   const name='Повторное чтение.docx'
   const raw = wordFixture('import sys;from docx import Document;d=Document();d.add_paragraph("Поставщик: Синтетическая организация");d.save(sys.argv[1])')
   await uploadFixture(page,{name,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:raw})
@@ -63,7 +64,7 @@ test('Реальный многостраничный PDF: отмена, кон�
   test.setTimeout(120000)
   await page.goto('/')
   await expect(page.locator('.project-card')).toBeVisible()
-  await page.getByTitle('Загрузить',{exact:true}).click()
+  await page.getByTitle('Прикрепить документ',{exact:true}).click()
   const name='Пакет страниц.pdf'
   await uploadFixture(page,{name,mimeType:'application/pdf',buffer:manyPages()})
   await start(page)
@@ -102,7 +103,7 @@ test('Неполный PDF: перепроверить только пропущ
   } finally {rmSync(dir,{recursive:true,force:true})}
   await page.goto('/')
   await expect(page.locator('.project-card')).toBeVisible()
-  await page.getByTitle('Загрузить',{exact:true}).click()
+  await page.getByTitle('Прикрепить документ',{exact:true}).click()
   const name='PDF с пустой страницей.pdf'
   await uploadFixture(page,{name,mimeType:'application/pdf',buffer:raw!})
   const {p,headers}=await workspace(page)

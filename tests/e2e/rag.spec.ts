@@ -14,8 +14,8 @@ test('Три базы · новый проект, девять Word и Excel, о
   try {
     execFileSync('python', ['tests/rag_examples.py', dir])
     await page.goto('/')
-    await page.locator('.base-launch').click()
-    await page.getByText('Свой проект', { exact: true }).click()
+    await page.locator('.switch').click()
+    await page.getByRole('button',{name:'Новый проект с участниками',exact:true}).click()
     await page.getByLabel('Моя организация').fill('ООО СтройПроверка')
     await page.getByLabel('Название проекта').fill('Терминал')
     await page.getByLabel('Заказчик', { exact: true }).fill('ООО Учебный порт')
@@ -35,16 +35,23 @@ test('Три базы · новый проект, девять Word и Excel, о
     }
     for (const [base, files] of Object.entries(groups)) {
       for (const f of files) {
-        await page.getByTitle('Добавить · ' + base).click()
+        await page.getByTitle('Загрузить · ' + base).click()
         await page.locator('input[accept^=".pdf"]').setInputFiles(join(dir, f))
         await openUploadedReview(page,f)
         await page.getByText('Подтвердить данные', { exact: true }).click({ timeout: 45000 })
-        await expect(page.locator('.base-file').filter({ hasText: f })).toContainText('Векторов ·', {
-          timeout: 50000,
-        })
+        await expect(page.locator('.base-file').filter({ hasText: f })).toBeVisible()
+        // The registry no longer displays technical vector counts. Check the
+        // underlying index for the exact uploaded revision instead.
+        await expect.poll(async()=>page.evaluate(async name=>{
+          const token=localStorage.getItem('stroysvod.session')||localStorage.getItem('stroysvod.acceptance.v1')||localStorage.getItem('stroysvod.bis2.lab')
+          const response=await fetch('/api/workspace',{headers:{Authorization:'Bearer '+token}})
+          const {project}=await response.json()
+          const doc=project.docs.find((d:{name:string})=>d.name===name)
+          return doc ? (project.vectors?.[doc.id]||0) : 0
+        },f),{timeout:50000}).toBeGreaterThan(0)
       }
     }
-    await page.getByText('К помощнику').click()
+    await page.locator('nav').getByText('Схема проекта').click()
     await page.reload()
     const ask = async (q: string) => {
       const input = page.getByLabel('Поручение', { exact: true }).last()
@@ -86,8 +93,11 @@ test('Терминал · телефон, загрузка примера и ч�
   test.setTimeout(150000)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
-  await page.locator('.base-launch').click()
+  await page.getByRole('button',{name:'Показать боковую панель'}).click()
+  await page.locator('aside .switch').click()
   await page.getByText('Открыть учебный проект «Терминал»').click()
+  await expect(page.locator('.canvas.phone')).toBeVisible()
+  await page.getByLabel('Поручение',{exact:true}).click()
   const rail = page.locator('.phone .shortcuts')
   await expect(rail).toBeVisible()
   for (const [name, needle] of [
@@ -96,6 +106,7 @@ test('Терминал · телефон, загрузка примера и ч�
     ['Составить КП', 'временной дороги'],
     ['АОСР на Ф-2', 'КЖ-22'],
   ]) {
+    await page.getByLabel('Поручение',{exact:true}).click()
     await rail.getByText(name, { exact: true }).click()
     if (name === 'Составить КП' || name === 'АОСР на Ф-2') { await openChatDraft(page); await expect(page.getByRole('dialog')).toContainText(needle, { timeout: 40000 }) }
     else await expect(page.getByTestId('chat-turn').last()).toContainText(needle, {timeout:40000})

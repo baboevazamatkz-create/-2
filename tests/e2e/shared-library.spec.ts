@@ -3,16 +3,15 @@ import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 
-const bases = (page: Page) => page.getByRole('dialog', { name: 'Три базы помощника' })
+const bases = (page: Page) => page.getByRole('region', { name: 'Три базы' })
 const library = (page: Page) => page.getByRole('dialog', { name: 'Общая библиотека' })
 const openLibrary = async (page: Page) => {
-  await bases(page)
-    .getByRole('button', { name: /Общая библиотека ·/ })
-    .click()
+  await page.locator('.switch').click()
+  await page.getByRole('button', { name: /Общая библиотека ·/ }).click()
 }
 const createProject = async (page: Page, name: string) => {
-  await page.locator('.base-launch').click()
-  await bases(page).getByText('Свой проект', { exact: true }).click()
+  await page.locator('.switch').click()
+  await page.getByRole('button',{name:'Новый проект с участниками',exact:true}).click()
   await page.getByLabel('Моя организация').fill('Макет')
   await page.getByLabel('Название проекта').fill(name)
   await page.getByLabel('Заказчик', { exact: true }).fill('Учебный заказчик')
@@ -20,7 +19,7 @@ const createProject = async (page: Page, name: string) => {
   await expect(bases(page)).toBeVisible()
 }
 const uploadApproved = async (page: Page, scope: string, name: string, data: string) => {
-  await page.getByTitle('Добавить · ' + scope).click()
+  await page.getByTitle('Загрузить · ' + scope).click()
   await page.locator('input[accept^=".pdf"]').setInputFiles({
     name,
     mimeType: 'text/plain',
@@ -47,7 +46,6 @@ test('Общая редакция: сохранение, явное подклю
   await dialog.getByRole('button', { name: 'Сохранить редакцию в библиотеку' }).click()
   await expect(dialog.locator('.shared-revision').filter({ hasText: name })).toContainText('Доступна')
   await dialog.getByRole('button', { name: 'Закрыть' }).click()
-  await bases(page).getByRole('button', { name: 'Закрыть' }).click()
   await createProject(page, 'Получатель ' + nonce)
   await openLibrary(page)
   const revisionSelect = dialog.getByLabel('Редакция библиотеки')

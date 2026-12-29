@@ -277,7 +277,7 @@ def validate(query, raw):
 def complete(prompt_text, schema_value, mode="fields"):
     """One verified, resource-limited worker; callers validate output separately."""
     if (
-        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "field_hints"}
+        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "drafting_compact", "field_hints"}
         or len(prompt_text) > 3000
     ):
         return ""
@@ -339,7 +339,11 @@ def complete(prompt_text, schema_value, mode="fields"):
                     close_fds=True,
                 )
                 try:
-                    returncode = process.wait(timeout=150 if windows else 90)
+                    # The compact selection must not occupy an interactive
+                    # request as long as free-text generation on a slow CPU.
+                    # Its verified output is at most a handful of short IDs.
+                    wall = 95 if windows and mode == "drafting_compact" else 150 if windows else 90
+                    returncode = process.wait(timeout=wall)
                 except subprocess.TimeoutExpired:
                     try:
                         process.kill() if windows else os.killpg(process.pid, signal.SIGKILL)

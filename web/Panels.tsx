@@ -30,7 +30,7 @@ import {
 } from './model'
 import { DocRow, Empty } from './Pages'
 import { Integrations } from './Integrations'
-import { Bases, Setup } from './Bases'
+import { Setup } from './Bases'
 import { OrganizationRegistry } from './OrganizationRegistry'
 import { FormProfileEditor } from './FormProfileEditor'
 import { SharedLibrary, SharedSourceView } from './SharedLibrary'
@@ -92,7 +92,7 @@ export function Modal({
 }
 
 function Projects({ create }: { create: boolean }) {
-  const { p, state, save, open, go, busy, tell } = useApp()
+  const { p, state, save, open, close, go, busy, tell } = useApp()
   const [name, setName] = useState(''),
     [city, setCity] = useState('')
   const input = useRef<HTMLInputElement>(null)
@@ -177,6 +177,7 @@ function Projects({ create }: { create: boolean }) {
           <Plus />
           Новый проект
         </button>
+        <button className="btn" onClick={()=>{close();open({type:'setup'})}}><Plus/>Новый проект с участниками</button>
         <button className="btn" onClick={() => input.current?.click()}>
           <FileJson />
           Загрузить проект из JSON
@@ -207,22 +208,21 @@ function Projects({ create }: { create: boolean }) {
           <FolderPlus />
           Создать копию учебного проекта
         </button>
-        <p>
-          Файл JSON содержит блоки и связи. Документы добавляются отдельно. Все проекты доступны в этом
-          браузере.
-        </p>
+        <button className="btn" disabled={busy} onClick={()=>submit('/terminal')}><FolderPlus/>Открыть учебный проект «Терминал»</button>
+        <button className="btn" onClick={()=>{close();open({type:'organization-registry'})}}>Реестр организаций · {state.organizationBindings?.length||0}</button>
+        <button className="btn" onClick={()=>{close();open({type:'shared-library'})}}>Общая библиотека · {state.sharedSources?.length||0}</button>
       </div>
     </Modal>
   )
 }
 
-function Edit({ b, kind }: { b?: Block; kind?: Kind }) {
+function Edit({ b, kind, organizationRole }: { b?: Block; kind?: Kind; organizationRole?: string }) {
   const { p, save, go, close, tell, busy } = useApp()
   const type = b?.type || kind!
   const [name, setName] = useState(
     b?.name || (['knowledge', 'supply', 'pto'].includes(type) ? blockTypes[type][0] : ''),
   )
-  const [extra, setExtra] = useState(b?.kind || (type === 'organization' ? 'Заказчик' : ''))
+  const [extra, setExtra] = useState(b?.kind || (type === 'organization' ? organizationRole || 'Заказчик' : ''))
   const [pin, setPin] = useState(b?.pinned || false)
   const [remove, setRemove] = useState(false)
   async function commit() {
@@ -239,7 +239,7 @@ function Edit({ b, kind }: { b?: Block; kind?: Kind }) {
     }
   }
   return (
-    <Modal title={b ? 'Изменить блок' : blockTypes[type][0]}>
+    <Modal title={b ? 'Изменить блок' : organizationRole || blockTypes[type][0]}>
       <form
         className="pad stack"
         onSubmit={(e) => {
@@ -247,7 +247,7 @@ function Edit({ b, kind }: { b?: Block; kind?: Kind }) {
           commit()
         }}
       >
-        {type === 'organization' && (
+        {type === 'organization' && (b || !organizationRole) && (
           <label>
             Роль организации
             <select value={extra} onChange={(e) => setExtra(e.target.value)}>
@@ -368,114 +368,28 @@ function BlockView({ b }: { b: Block }) {
 const MAX_FILE_MIB = 50
 
 function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string }) {
-  const [scope, setScope] = useState(initialScope || '')
-  const { p, open, close, enqueueUploads, uploads } = useApp()
-  const [block, setBlock] = useState(id || '')
-  const input = useRef<HTMLInputElement>(null),
-    folder = useRef<HTMLInputElement>(null)
-  function upload(files: FileList | null) {
-    if (files?.length) enqueueUploads(Array.from(files), block, scope)
+  const { close, enqueueUploads, tell } = useApp()
+  const [files,setFiles] = useState<File[]>([])
+  const input = useRef<HTMLInputElement>(null), folder = useRef<HTMLInputElement>(null)
+  function stage(items:FileList|null) {
+    if(!items?.length)return
+    const incoming=Array.from(items)
+    if(files.length+incoming.length>100){tell('За один раз можно выбрать не больше 100 файлов.');return}
+    setFiles(old=>[...old,...incoming])
   }
-  return (
-    <Modal title="Загрузить документы">
-      <div className="pad stack">
-        <label>
-          База документов
-          <select value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="">Определить автоматически</option>
-            <option value="knowledge">База знаний</option>
-            <option value="organization">База организации</option>
-            <option value="project">База проекта</option>
-          </select>
-        </label>
-        <label>
-          Куда добавить
-          <select value={block} onChange={(e) => setBlock(e.target.value)}>
-            <option value="">Определить блоки автоматически</option>
-            {p.blocks.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          className="dropzone"
-          onClick={() => input.current?.click()}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault()
-            upload(e.dataTransfer.files)
-          }}
-        >
-          <Upload />
-          <b>Выберите файлы или перетащите сюда</b>
-          <small>{`PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до ${MAX_FILE_MIB} МБ каждый`}</small>
-        </button>
-        <input
-          hidden
-          multiple
-          ref={input}
-          type="file"
-          accept=".pdf,.doc,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"
-          onChange={(e) => {
-            upload(e.target.files)
-            e.target.value = ''
-          }}
-        />
-        <input
-          hidden
-          multiple
-          ref={folder}
-          type="file"
-          {...{ webkitdirectory: '' }}
-          onChange={(e) => {
-            upload(e.target.files)
-            e.target.value = ''
-          }}
-        />
-        <button className="btn" onClick={() => folder.current?.click()}>
-          <FolderOpen />
-          Загрузить папку
-        </button>
-        {(
-          <button className="source" onClick={() => open({ type: 'projects' })}>
-            <FileJson size={16} /> Импорт схемы проекта из JSON
-          </button>
-        )}
-        <p>
-          Используйте тестовые данные. Распознавание выполняется на сервере приложения. В черновики попадут
-          только подтверждённые значения.
-        </p>
-        <UploadRows jobs={uploads.filter(j=>j.project===p.id && j.scope===scope && j.block===block)} />
-        <div className="row">
-          <button className="btn" onClick={() => open({type:'uploads'})}>Очередь загрузки</button>
-          <button className="btn primary" onClick={close}>Продолжить работу</button>
-        </div>
-        <small>Файлы добавляются в фоновую очередь. Можно закрыть окно и загрузить документы в другую базу. Не закрывайте и не обновляйте вкладку до окончания обработки.</small>
-      </div>
-    </Modal>
-  )
-}
-function UploadRows({jobs}: {jobs: ReturnType<typeof useApp>['uploads']}) {
-  const {reviewUpload,busy,p} = useApp()
-  const scopes: Record<string,string> = {knowledge:'База знаний',organization:'База организации',project:'База проекта','':'Автоматически'}
-  const label = {queued:'Ожидает',processing:'Обрабатывается',done:'Загружен',failed:'Ошибка'}
-  return <>{jobs.map(job => <div className="notice" key={job.id} data-testid="upload-job">
-        <b>{job.name}</b>
-        <div>{job.projectName} · {scopes[job.scope] || job.scope} · {job.blockName}</div>
-        <div>{job.duplicate ? 'Уже загружен' : label[job.status]}{job.status==='processing' && job.total ? ' · страницы '+job.processed+' из '+job.total : ''}{job.error ? ' · '+job.error : ''}</div>
-        {job.doc && <button className="btn" disabled={busy} onClick={()=>void reviewUpload(job)}>{job.project===p.id ? 'Открыть и проверить' : 'Перейти к проекту и проверить'}</button>}
-      </div>)}</>
-}
-function UploadQueue() {
-  const {uploads, clearFinishedUploads} = useApp()
-  return <Modal title="Очередь загрузки">
-    <div className="pad stack">
-      <p>Обработка продолжается при переходе между разделами. Одновременно обрабатываются не более двух файлов. При закрытии или обновлении вкладки очередь может прерваться.</p>
-      {uploads.length===0 && <p>Пока нет файлов в очереди.</p>}
-      <UploadRows jobs={uploads} />
-      {uploads.some(j=>j.status==='done'||j.status==='failed') && <button className="btn" onClick={clearFinishedUploads}>Очистить завершённые</button>}
+  return <Modal title="Загрузить документы">
+    <div className="pad stack upload-compact" data-testid="upload-selection" data-scope={initialScope||''}>
+      <button className="dropzone" onClick={()=>input.current?.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();stage(e.dataTransfer.files)}}>
+        <Upload/><b>Выберите файлы или перетащите</b>
+        <small>{'PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до '+MAX_FILE_MIB+' МБ'}</small>
+      </button>
+      <input hidden multiple ref={input} type="file" accept=".pdf,.doc,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg" onChange={e=>{stage(e.target.files);e.target.value=''}}/>
+      <input hidden multiple ref={folder} type="file" {...{webkitdirectory:''}} onChange={e=>{stage(e.target.files);e.target.value=''}}/>
+      <button className="btn" onClick={()=>folder.current?.click()}><FolderOpen/>Загрузить папку</button>
+      {!!files.length&&<div className="selected-upload-files">
+        {files.map((f,i)=><div className="selected-upload-file" key={i+':'+f.name}><span>{f.name}</span><small>{Math.max(1,Math.round(f.size/1024))} КБ</small><button className="icon" aria-label={'Убрать '+f.name} onClick={()=>setFiles(old=>old.filter((_,j)=>j!==i))}><X size={15}/></button></div>)}
+      </div>}
+      <button className="btn primary" disabled={!files.length} onClick={()=>{if(enqueueUploads(files,id||'',initialScope||''))close()}}><Upload size={17}/>Загрузить{files.length?' ('+files.length+')':''}</button>
     </div>
   </Modal>
 }
@@ -602,8 +516,6 @@ export function Panels({ layer: l }: { layer: Layer }) {
   const { state, p, open, close, save } = useApp()
   const b = p.blocks.find((b) => b.id === l.id)
   switch (l.type) {
-    case 'bases':
-      return <Bases />
     case 'organization-registry':
       return <OrganizationRegistry key={p.id} initialBlock={l.id} />
     case 'form-profile':
@@ -629,8 +541,7 @@ export function Panels({ layer: l }: { layer: Layer }) {
             </p>
             {p.own && (
               <p>
-                Роль текущего проекта определяется вашей организацией. Для другой роли откройте «Три базы» и
-                выберите «Свой проект».
+                Роль текущего проекта определяется вашей организацией.
               </p>
             )}
             <div className="options">
@@ -656,32 +567,24 @@ export function Panels({ layer: l }: { layer: Layer }) {
         <Modal title="Добавить блок">
           <div className="pad stack">
             <div className="grid">
-              {(Object.keys(blockTypes) as Kind[]).map((k) => {
-                const [label, Icon, color] = blockTypes[k]
-                return (
-                  <button
-                    key={k}
-                    onClick={() => open(k === 'project' ? { type: 'create' } : { type: 'edit', kind: k })}
-                  >
-                    <span className={'badge ' + color}>
-                      <Icon />
-                    </span>
-                    {label}
-                  </button>
-                )
+              {(['Заказчик','Подрядчик','Генподрядчик','Субподрядчик','Застройщик','Инвестор','Проектировщик','Технический заказчик','Поставщик','Технадзор']).map(role=>{
+                const [label,Icon,color]=orgs[role]
+                return <button key={role} onClick={()=>open({type:'edit',kind:'organization',organizationRole:role})}>
+                  <span className={'badge '+color}><Icon/></span>{label}
+                </button>
+              })}
+              {(Object.keys(blockTypes) as Kind[]).filter(k=>k!=='project'&&k!=='organization').map(k=>{
+                const [label,Icon,color]=blockTypes[k]
+                return <button key={k} onClick={()=>open({type:'edit',kind:k})}><span className={'badge '+color}><Icon/></span>{label}</button>
               })}
             </div>
-            <p>
-              Новый блок свяжется с проектом автоматически. Выбор «Проект» создаст отдельное рабочее
-              пространство.
-            </p>
           </div>
         </Modal>
       )
     case 'block':
       return b ? <BlockView b={b} /> : null
     case 'edit':
-      return <Edit b={b} kind={l.kind} />
+      return <Edit b={b} kind={l.kind} organizationRole={l.organizationRole} />
     case 'document':
       return p.docs.some((doc) => doc.id === l.id) ? (
         <Review id={l.id!} focus={l.ref} field={l.field} />
@@ -702,45 +605,9 @@ export function Panels({ layer: l }: { layer: Layer }) {
       return <DraftView id={l.id!} />
     case 'link':
       return <LinkEdit index={Number(l.id)} />
-    case 'uploads':
-      return <UploadQueue />
     case 'upload':
       return <UploadFiles id={l.id} initialScope={l.scope} />
     case 'search':
       return <SearchPanel query={l.query || ''} />
-    case 'help':
-      return (
-        <Modal title="Как работать в СтройСводе">
-          <div className="pad stack guide">
-            <h3>Начните со схемы</h3>
-            <p>
-              Перемещайте блоки мышью. Прокрутка меняет масштаб, зажатое колёсико двигает холст. Протяните
-              линию между точками двух блоков, чтобы связать их. Нажмите на связь для редактирования.
-            </p>
-            <h3>Проверьте учебный проект</h3>
-            <p>
-              Откройте уведомление по объекту в разделе «Документы» и при необходимости подтвердите данные. Затем выберите «Составить письмо».
-              Реквизиты и основание подтянутся автоматически.
-            </p>
-            <h3>Загрузите свои тестовые данные</h3>
-            <p>
-              Нажмите на название проекта, создайте новый или импортируйте JSON. Для извлечения реквизитов
-              используйте строки вида «Заказчик: ТОО Пример». В бланках обозначайте поля двойными фигурными
-              скобками, например {'{{Заказчик}}'}. Примеры доступны в базе знаний.
-            </p>
-            <h3>Автоматические действия</h3>
-            <p>
-              Доступны письмо о приостановлении, акт монтажа опоры, спецификация из таблиц и поиск фрагментов
-              по вопросу. Подключить свою модель или обмениваться заданиями с агентами можно в разделе «ИИ и
-              MCP». Для вопросов с документами сначала просмотрите выдержки и подтвердите отправку. Проверяйте
-              черновики до подписания.
-            </p>
-            <p>
-              Тестовые проекты привязаны к хранилищу этого браузера. После очистки данных сайта доступ к ним
-              будет потерян.
-            </p>
-          </div>
-        </Modal>
-      )
   }
 }

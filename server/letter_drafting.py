@@ -13,6 +13,8 @@ from .documents import FORMS
 from .evidence import current_document
 
 METHOD = "Локальная Qwen3-4B · автоматически составленный черновик"
+GROUNDED_METHOD = "Локальный черновик · точные просьбы и найденные выдержки"
+COMPACT_METHOD = "Локальная Qwen3-4B · структура просьб и точные выдержки"
 NEUTRAL_METHOD = "Локальный нейтральный черновик · точная тема поручения"
 LITERAL_METHOD = "Локальный черновик · дословная просьба пользователя"
 MAX_REQUESTS = 3
@@ -204,32 +206,25 @@ def valid_request(tail, entry):
     return all(normword(w) in FUNCTION or anchored_word(w, anchors) for w in words)
 
 
-def literal_plan(query):
-    """Draft only a complete, explicitly requested action in the user's words.
+def explicit_body(query, *, allow_basis=False):
+    """Complete explicit request only; never remove a qualifying side clause.
 
-    This intentionally recognizes a narrow syntactic frame, not a subject,
-    arbitrary narrative, or an instruction to infer evidence. Keep every
-    coordinated action and negation together in its original order; do not
-    extract a plausible-looking fragment from an ambiguous larger instruction.
+    Even when source candidates exist, retain the user's basis wording in
+    the request. The source itself remains a separate exact quotation.
     """
     tail = tail_from(query)
-    if not tail or BASIS.search(query):
+    if not tail or (BASIS.search(query) and not allow_basis):
         return None
-    # Allow only an optional generic role, then an explicit request marker.
-    # A final ordinary period is presentation punctuation, not a lost clause.
     _, delivery = party_names.recipient_prefix(tail)
     match = re.fullmatch(
-        r"(?:(?:" + "|".join(RECIPIENTS.values()) + r")\s+)?"
-        r"(?:с просьбой\s+|просим(?:\s+вас)?\s+)(?P<body>.+)",
+        r"(?:(?:" + "|".join(RECIPIENTS.values()) + r")[, ]+)?"
+        r"(?:с просьбой\s+|просим(?:\s+вас)?\s+|попроси(?:ть)?\s+)"
+        r"(?P<body>.+)",
         delivery, re.I,
     )
     if not match:
         return None
-    body = match.group("body")
-    if body.endswith("."):
-        body = body[:-1]
-    # No partial parsing: a condition, qualification from documents, a
-    # second sentence, or a factual/authority assertion requires review.
+    body = match.group("body").removesuffix(".")
     if (not body or re.search(
             r"\b(?:если|когда|пока|при\s+условии|в\s+случае|после\s+того\s+как|"
             r"вместо\s+того\s+чтобы|а\s+затем|затем|якобы|возможно|"
@@ -238,10 +233,164 @@ def literal_plan(query):
             body, re.I)):
         return None
     entry = {"anchor": body, "sentence": "Просим " + body + "."}
-    if not valid_request(tail, entry):
+    return body if valid_request(tail, entry) else None
+
+
+def literal_plan(query):
+    """Transfer a complete, explicitly requested action to a safe draft."""
+    body = explicit_body(query)
+    if not body:
         return None
-    return {"requests": [entry["sentence"]], "statements": [], "sources": [],
+    return {"requests": ["Просим " + body + "."], "statements": [], "sources": [],
             "method": LITERAL_METHOD}
+
+
+# A deliberately conservative split grammar. Mere lists of nouns or a
+# shared negation are left intact, not interpreted as independent actions.
+COORDINATE = re.compile(
+    r"(?:,\s+а\s+также\s+|\s+и\s+)(?=(?:не\s+)?"
+    r"[а-яё]{3,}(?:ировать|овать|нуть|ить|ться|[бвгджзклмнпрстфхцчшщ]ти)\b)",
+    re.I,
+)
+
+
+def compact_layouts(query):
+    body = explicit_body(query, allow_basis=True)
+    if not body:
+        return {}
+    layouts = {"one": ["Просим " + body + "."]}
+    matches = list(COORDINATE.finditer(body))
+    if not matches or len(matches) >= MAX_REQUESTS:
+        return layouts
+    # Do not reinterpret the scope of a negation, exception, or alternative.
+    # A single complete sentence remains available in all such cases.
+    if re.search(r"\b(?:не|без|кроме|исключая|или)\b", body, re.I):
+        return layouts
+    parts = COORDINATE.split(body)
+    tail = tail_from(query)
+    entries = [{"anchor": part, "sentence": "Просим " + part + "."} for part in parts]
+    if len(entries) <= MAX_REQUESTS and all(valid_request(tail, entry) for entry in entries):
+        # Repeated or overlapping action subphrases could duplicate or drop
+        # meaning; unique exact spans in original order are required.
+        positions = [tail.index(entry["anchor"]) for entry in entries]
+        if all(a+len(entries[i]["anchor"]) <= b for i, (a, b) in
+               enumerate(zip(positions, positions[1:]))):
+            layouts["separate"] = [entry["sentence"] for entry in entries]
+    return layouts
+
+
+def compact_schema(layouts, items):
+    return {
+        "type": "object",
+        "properties": {
+            "layout": {"type": "string", "enum": list(layouts) + [""]},
+            "evidence": {"type": "array", "maxItems": len(items),
+                         "items": {"type": "string", "enum": [p["handle"] for p in public(items)] or [""]}},
+        },
+        "required": ["layout", "evidence"], "additionalProperties": False,
+    }
+
+
+def validate_compact(query, layouts, items, raw):
+    if not isinstance(raw, str) or len(raw.encode("utf-8")) > 1024:
+        return None
+    raw = raw.strip().removesuffix("[end of text]").strip()
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate")
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return None
+    if (not isinstance(value, dict) or set(value) != {"layout", "evidence"}
+            or not isinstance(value["layout"], str) or value["layout"] not in layouts
+            or not isinstance(value["evidence"], list) or len(value["evidence"]) > len(items)):
+        return None
+    offered = {"e" + str(i): item for i, item in enumerate(items, 1)}
+    evidence = value["evidence"]
+    if (not all(isinstance(e, str) and e in offered for e in evidence)
+            or len(set(evidence)) != len(evidence)):
+        return None
+    # Don't claim a successful evidence-grounded proposal with an empty
+    # selection when candidate sources were available for an explicit basis.
+    if items and BASIS.search(query) and not evidence:
+        return None
+    return {"requests": layouts[value["layout"]], "statements": [],
+            "sources": [asdict(offered[e]) for e in evidence],
+            "method": COMPACT_METHOD, "compactLayout": value["layout"]}
+
+
+def strong_terms(text):
+    """Exact words and conservative morphological stems for candidate coverage.
+
+    This is not a semantic fact check. Require at least two meaningful word
+    matches per explicit action, and never infer the applicability of a quote.
+    Generic wrappers and basis cues cannot be the evidence for a match.
+    """
+    generic = FUNCTION | {"просим", "предоставить", "сообщить", "уточнить", "проверить",
+                          "согласовать", "порядок", "документ", "документы", "регламенту",
+                          "договору", "основании", "данному", "вопросу", "сведений"}
+    return {folded(w).rstrip("ь") for w in WORD.findall(text.casefold())
+            if normword(w) not in generic and w.isalpha() and len(folded(w).rstrip("ь")) >= 4}
+
+
+def grounded_plan(query, layouts, items):
+    """Fast exact-request draft with an unambiguous, exact quote per action.
+
+    Multiple equally plausible sources are not resolved here. The small
+    language model may propose their selection, but never generate facts.
+    """
+    if not layouts or not items or not BASIS.search(query):
+        return None
+    layout = "separate" if "separate" in layouts else "one"
+    requests = layouts[layout]
+    chosen = []
+    # An ambiguous unsplit multi-action bundle cannot safely be matched
+    # by two words from only one action. Leave it to the model.
+    if layout == "one" and (COORDINATE.search(requests[0]) or
+                            re.search(r"\b(?:и|а|или|не|без|кроме|исключая)\b", requests[0], re.I)):
+        return None
+    for request in requests:
+        words = strong_terms(BASIS.split(request, maxsplit=1)[0])
+        if len(words) < 2:
+            return None
+        eligible = [item for item in items if len(words & strong_terms(item.text)) >= 2]
+        if len(eligible) != 1:
+            return None
+        if eligible[0] not in chosen:
+            chosen.append(eligible[0])
+    return {"requests": requests, "statements": [],
+            "sources": [asdict(item) for item in chosen], "method": GROUNDED_METHOD,
+            "compactLayout": layout}
+
+
+def compact_propose(query, layouts, items):
+    # An exact complete request without a requested source basis already has
+    # all of its substantive content. Model selection of paragraph spacing is
+    # not a useful inference. Keep the whole request, formatted into separate
+    # paragraphs only where the safe split grammar allows it.
+    if not items and not BASIS.search(query):
+        if "separate" in layouts:
+            return {"requests": layouts["separate"], "statements": [], "sources": [],
+                    "method": LITERAL_METHOD, "literalLayout": "separate"}
+        return literal_plan(query)
+    exact = grounded_plan(query, layouts, items)
+    if exact:
+        return exact
+    prompt = json.dumps({"request": tail_from(query),
+                         "layouts": [{"id": k, "requests": v} for k, v in layouts.items()],
+                         "excerpts": public(items)}, ensure_ascii=False)
+    if len(prompt) > 3000:
+        return literal_plan(query) if not items else None
+    plan = validate_compact(query, layouts, items,
+                            local_intent.complete(prompt, compact_schema(layouts, items), "drafting_compact"))
+    return plan or (literal_plan(query) if not items else None)
 
 
 def valid_statement(tail, value):
@@ -258,10 +407,23 @@ def source_candidates(con, graph):
     if (graph.blocked or graph.conflicts or not graph.p.get("localExcerpt")
             or not BASIS.search(graph.query)):
         return []
-    return [
+    candidates = [
         item for item in excerpt_intent.candidates(con, graph)
         if len(item.text) <= MAX_CITATION
-    ][:MAX_SOURCES]
+    ]
+    # A multi-part request should not expend its whole small budget on
+    # adjacent fragments from one source. Keep the strongest retrieved hit
+    # from distinct documents, then fill remaining slots by original rank.
+    # This is a bounded candidate list; the model still chooses excerpts and
+    # none of them is promoted to a fact.
+    if len(compact_layouts(graph.query).get("separate", ())) > 1:
+        distinct, seen = [], set()
+        for item in candidates:
+            if item.doc not in seen:
+                distinct.append(item)
+                seen.add(item.doc)
+        candidates = distinct + [item for item in candidates if item not in distinct]
+    return candidates[:MAX_SOURCES]
 
 
 def public(items):
@@ -357,6 +519,9 @@ def propose(query, items):
     neutral_without_sources = neutral_plan(query)
     if neutral_without_sources and not items:
         return neutral_without_sources
+    layouts = compact_layouts(query)
+    if layouts:
+        return compact_propose(query, layouts, items)
     prompt = json.dumps({"request": tail, "excerpts": public(items)}, ensure_ascii=False)
     if len(prompt) > 3000:
         return None
@@ -418,6 +583,9 @@ def materialize(query, graph, selected_template, plan):
         "method": plan.get("method", METHOD), "queryDigest": digest(query), "textDigest": digest(value),
         "neutral": plan.get("method") == NEUTRAL_METHOD,
         "literal": plan.get("method") == LITERAL_METHOD,
+        **({"literalLayout": plan["literalLayout"]} if plan.get("literalLayout") else {}),
+        "grounded": plan.get("method") == GROUNDED_METHOD,
+        **({"compactLayout": plan["compactLayout"]} if plan.get("method") in {COMPACT_METHOD, GROUNDED_METHOD} else {}),
         "template": selected_template["id"], "templateRevision": selected_template["revision"],
         "templateDigest": selected_template["digest"], "sources": sources,
         "omittedTerms": missing,
@@ -428,7 +596,7 @@ def current(graph, selected, value, meta):
     """Recheck live authorized context on assembly and every artifact reissue."""
     if not isinstance(meta, dict) or graph.blocked or graph.conflicts or not selected:
         return False
-    if (meta.get("method") not in {METHOD, NEUTRAL_METHOD, LITERAL_METHOD} or meta.get("queryDigest") != digest(graph.query)
+    if (meta.get("method") not in {METHOD, COMPACT_METHOD, GROUNDED_METHOD, NEUTRAL_METHOD, LITERAL_METHOD} or meta.get("queryDigest") != digest(graph.query)
             or meta.get("textDigest") != digest(value)
             or meta.get("template") != selected["id"]
             or meta.get("templateRevision") != selected["revision"]
@@ -442,8 +610,25 @@ def current(graph, selected, value, meta):
         return False
     if literal:
         original = literal_plan(graph.query)
+        layout = meta.get("literalLayout")
+        if layout is not None:
+            layouts = compact_layouts(graph.query)
+            if (layout != "separate" or not original or "separate" not in layouts):
+                return False
+            original = {"requests": layouts["separate"]}
         if not original or (not meta.get("edited") and value != "\n\n".join(original["requests"])):
             return False
+    grounded = meta.get("method") == GROUNDED_METHOD
+    if bool(meta.get("grounded")) != grounded or (grounded and not sources):
+        return False
+    compact = meta.get("method") in {COMPACT_METHOD, GROUNDED_METHOD}
+    if compact:
+        layouts = compact_layouts(graph.query)
+        layout = meta.get("compactLayout")
+        if not isinstance(layout, str) or layout not in layouts:
+            return False
+        # Rebuild the exact body after verifying each cited source below.
+        expected_lines = list(layouts[layout])
     seen = set()
     for item in sources:
         if not isinstance(item, dict):
@@ -466,4 +651,9 @@ def current(graph, selected, value, meta):
         if not any(loc == location and raw == text and clean == raw
                    for _, loc, raw, clean in knowledge.fragments(doc)):
             return False
+        if compact:
+            expected_lines.append("Выдержка для сверки («" + doc["name"] + "», " + location +
+                                  "): «" + text + "».")
+    if compact and not meta.get("edited") and value != "\n\n".join(expected_lines):
+        return False
     return True

@@ -11,12 +11,12 @@ from server import windows_limits
 
 
 class WindowsWorkerTransport(unittest.TestCase):
-    def assert_plain_transport(self):
+    def assert_plain_transport(self, mode="drafting"):
         with tempfile.TemporaryDirectory() as directory:
             files=[Path(directory)/n for n in ("llama-completion.exe","model.gguf","prompt.txt","schema.json")]
             for file in files:
                 file.write_bytes(b"synthetic")
-            argv=["local_model_worker.py",*(str(f) for f in files),"drafting"]
+            argv=["local_model_worker.py",*(str(f) for f in files),mode]
             with patch.object(sys,"argv",argv), \
                     patch.object(windows_limits,"limit_worker") as limit, \
                     patch.object(worker.os,"chdir"), patch.object(worker.os,"umask"), \
@@ -26,17 +26,19 @@ class WindowsWorkerTransport(unittest.TestCase):
             self.assertEqual(result.exception.code,0)
             limit.assert_called_once_with(7*1024**3,240,3)
             args=run.call_args.args[0]
-            self.assertEqual(run.call_args.kwargs,{"timeout":145})
+            self.assertEqual(run.call_args.kwargs,{"timeout":90 if mode=="drafting_compact" else 145})
             i=args.index("--simple-io")
             self.assertEqual(args[i+1:i+3],["--color","off"])
             self.assertEqual(args.count("--color"),1)
             for flag in ("--offline","--no-escape","--no-display-prompt","--single-turn"):
                 self.assertIn(flag,args)
-            self.assertEqual((Path(directory)/"system.txt").read_bytes(),worker.DRAFTING_SYSTEM.encode("utf-8"))
+            self.assertEqual((Path(directory)/"system.txt").read_bytes(),(worker.DRAFTING_COMPACT_SYSTEM if mode=="drafting_compact" else worker.DRAFTING_SYSTEM).encode("utf-8"))
+            self.assertEqual(args[args.index("-n")+1],"96" if mode=="drafting_compact" else "256")
 
     @unittest.skipUnless(sys.platform=="win32","Pinned Windows completion CLI")
     def test_native_windows_argv_is_uncolored_and_remains_bounded(self):
         self.assert_plain_transport()
+        self.assert_plain_transport("drafting_compact")
 
     @unittest.skipUnless(sys.platform=="linux","Linux completion worker")
     def test_linux_transport_keeps_real_offline_boundary_call(self):

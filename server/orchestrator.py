@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, draft_suggestions, form_profiles, letter_addressee, letter_drafting, letter_requisites, letter_signatory, mapped_fields, mapped_participants, mapped_plan, mapped_provisional, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_addressee, letter_drafting, letter_requisites, letter_signatory, mapped_fields, mapped_participants, mapped_plan, mapped_provisional, matching, table_sample, order_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
@@ -136,8 +136,8 @@ def select_form(graph, order):
     choices = FORM_KINDS[kind]
     ranked = []
     reference = matching.form_reference(order["query"])
-    pending = (correspondence.recognized_layouts(graph, order["template"]) + correspondence.derived_layouts(graph, order["template"])) if kind == "correspondence" else matching.pending_layouts(graph) + table_sample.derived_layouts(graph,order["template"]) if kind == "custom" else []
-    derived_ids={d["id"] for d in pending if d.get("derivedTable")}
+    pending = (correspondence.recognized_layouts(graph, order["template"]) + correspondence.derived_layouts(graph, order["template"])) if kind == "correspondence" else matching.pending_layouts(graph) + table_sample.derived_layouts(graph,order["template"]) + order_sample.derived_layouts(graph,order["template"]) if kind == "custom" else []
+    derived_ids={d["id"] for d in pending if d.get("derivedTable") or d.get("derivedOrder")}
     for d in [d for d in graph.docs if d["id"] not in derived_ids] + pending:
         if reference and not matching.named_form(d, order["query"]):
             continue
@@ -153,7 +153,7 @@ def select_form(graph, order):
                 continue
             if d["kind"] == "letter_form" and not correspondence.eligible(graph, d):
                 continue
-        score = (1 if d.get("derivedTable") else matching.title_score(d, order["query"])) if kind == "custom" else 0
+        score = (1 if d.get("derivedTable") or d.get("derivedOrder") else matching.title_score(d, order["query"])) if kind == "custom" else 0
         if kind == "custom" and not score and not reference:
             # Explicit selection of an approved profile is not a guessed form.
             if not (d.get("formProfile") and order["template"] == d["id"]):
@@ -168,7 +168,9 @@ def select_form(graph, order):
             len(orgs) != 1 or (graph.p.get("own") or graph.company) not in orgs
         ):
             continue
-        if kind == "offer" and d["scope"] != "organization":
+        if kind == "offer" and not correspondence.own_scope_document(graph,d):
+            # Never infer the vendor/other participant's commercial form
+            # from an organization-scope tag alone.
             continue
         priority = (
             choices.index(d["kind"]),
@@ -233,6 +235,10 @@ def select_form(graph, order):
         error = "Не найден совместимый действующий бланк письма организации. Выберите реальный бланк; встроенный образец не использован."
     if kind == "custom" and not selected and not error:
         error = "Нужен подтверждённый бланк с подходящим заголовком."
+    if (kind == "offer" and not selected and not error and not supplied
+            and not (graph.p.get("sample") in {"orbit","terminal","handyga"}
+                     and graph.p["docs"] and all(d.get("demoSource") for d in graph.p["docs"]))):
+        error = "Не найден подтверждённый чистый бланк коммерческого предложения своей организации. Загрузите DOCX с заголовком и полями текста/работ, либо сначала создайте и согласуйте чистый бланк на основе собственной фирменной шапки. Чужой, учебный бланк или письмо-запрос КП не использованы."
     # Real user uploads in a form/knowledge base must not be silently
     # substituted with a training artifact when classification is uncertain.
     # Keep explicitly created teaching examples separate from user projects.
@@ -252,7 +258,10 @@ def select_form(graph, order):
         and not ranked
         and any(d["kind"] in choices for d in graph.pending)
     ):
-        error = "Подтвердите предложенный бланк или явно выберите встроенный образец."
+        if kind == "offer":
+            error = "Подтвердите подходящий чистый бланк КП в базе своей организации. Учебный бланк не использован."
+        else:
+            error = "Подтвердите предложенный бланк или явно выберите встроенный образец."
     if selected:
         profiled = kind == "custom" and bool(selected.get("formProfile"))
         profile = form_profiles.profile_for(selected) if profiled else None
@@ -276,7 +285,7 @@ def select_form(graph, order):
             not selected["name"].lower().endswith(".docx")
             or (not TAG.findall(text) and not selected.get("derivedTable"))
             or any(
-                k not in (profile["fields"] if profile else {slot["key"] for slot in slots} if selected.get("derivedTable") or selected.get("derivedLayout") else KEYS)
+                k not in (profile["fields"] if profile else {slot["key"] for slot in slots} if selected.get("derivedTable") or selected.get("derivedLayout") or selected.get("derivedOrder") else KEYS)
                 for k in TAG.findall(text)
             )
         ):
@@ -314,7 +323,7 @@ def assemble(p, order):
     values = {}
     auto_invalid = False
     title = (
-        (template["tableDerived"]["title"] if template.get("derivedTable") else matching.heading(template)) if kind == "custom" and template else TITLES[kind]
+        ("Приказ" if template.get("derivedOrder") else template["tableDerived"]["title"] if template.get("derivedTable") else matching.heading(template)) if kind == "custom" and template else TITLES[kind]
     )
     layout_only = kind == "custom" and bool(template and template["status"] == "review")
     profiled = kind == "custom" and bool(template and template.get("formProfile"))
@@ -414,6 +423,8 @@ def assemble(p, order):
                      version=1,key=key,value=value)] if value else []
 
     def source(key):
+        if template and template.get("derivedOrder"):
+            return order_sample.values(graph,template,order,key)
         if layout_only:
             # The specimen itself is never evidence. Only independently
             # reviewed, uniquely matching sources can enter mapped slots.
@@ -616,7 +627,8 @@ def assemble(p, order):
         body_value = correspondence.assertion(
             value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited")),
             neutral=bool(automatic_meta and automatic_meta.get("neutral")),
-            literal=bool(automatic_meta and automatic_meta.get("literal"))
+            literal=bool(automatic_meta and automatic_meta.get("literal")),
+            grounded=bool(automatic_meta and automatic_meta.get("grounded"))
         ) if value else None
         fields[correspondence.BODY] = body_value
         values[correspondence.BODY] = [body_value] if body_value else []
@@ -649,6 +661,8 @@ def assemble(p, order):
             warning.append(f"Карта физических мест: {len(hints)} полей, из них {manual} требуют уточнения смысла. Подстановка разрешена только из независимых подтверждённых оснований; заполнено {sum(bool(v) for v in fields.values())}. Остальные поля оставлены для проверки.")
         if not template.get("slots"):
             warning.append("Не распознано ни одного поля для автозаполнения. Это только редактируемый пустой макет, заполните ячейки вручную.")
+    elif template and template.get("derivedOrder"):
+        warning.append("Производная разметка приказа собственной организации. Старые распоряжения, номер, даты, имена, изображения, печати и подписи не перенесены. Тема и явный текст распоряжений взяты из поручения пользователя. При отсутствии явного текста поле остаётся пустым. Приказ не подписан и не издан.")
     elif layout_only:
         warning.append("Автоматически распознан пустой бланк собственной организации. Значения полей и смысл назначения не подтверждены; создан только незаполненный черновик.")
     if template:
@@ -718,6 +732,8 @@ def assemble(p, order):
               if order["autoDraft"].get("neutral") else
               "Текст составлен из дословной просьбы пользователя, без подстановки фактов. "
               if order["autoDraft"].get("literal") else
+              "Текст составлен из точных просьб и найденных выдержек; применимость оснований требует сверки. "
+              if order["autoDraft"].get("grounded") else
               "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ")
              if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
             + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
@@ -750,7 +766,7 @@ def assemble(p, order):
     if shared_invalid:
         error = "Общее основание недоступно или отозвано. Создайте новое поручение."
         warning.insert(0, error)
-    suggestions = draft_suggestions.suggestions(graph, missing, values) if not error and not profiled and not (template and template.get('derivedTable')) else {}
+    suggestions = draft_suggestions.suggestions(graph, missing, values) if not error and not profiled and not (template and (template.get('derivedTable') or template.get('derivedOrder'))) else {}
     mapped_suggestions = (
         mapped_provisional.resolve(graph, template, job, links, fields)
         if not error and template and template.get("derivedTable") else {}
@@ -789,6 +805,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
+            *([template["orderDerived"]["fingerprint"]] if template and template.get("derivedOrder") else []),
             *([template["tableDerived"]["fingerprint"], template["tableDerived"].get("fieldMap", []), MAPPED_MISSING_POLICY] if template and template.get("derivedTable") else []),
             *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"], template["letterDerived"].get("brandRetained"), template["letterDerived"].get("companyName")] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
@@ -1003,6 +1020,8 @@ def save_order(p, order, key=None):
                     omittedTerms=[],
                 )
         saved.update(data)
+        if order.type=="custom" and order_sample.wants(order.query) and not saved.get("orderDate"):
+            saved["orderDate"]=order_sample.creation_date(saved)
         if order.type=="correspondence" and not saved.get("letterDate"):
             from datetime import date
             saved["letterDate"]=date.today().strftime("%d.%m.%Y")
@@ -1014,6 +1033,8 @@ def save_order(p, order, key=None):
             saved["letterDate"]=date.today().strftime("%d.%m.%Y")
         if order.type != "correspondence":
             decisions.apply(p, saved)
+        if order.type=="custom" and order_sample.wants(order.query):
+            saved["orderDate"]=order_sample.creation_date(saved)
         p["drafts"].insert(0, saved)
     p["activeTask"] = saved["id"]
     return saved

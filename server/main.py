@@ -3,6 +3,8 @@
 import json
 import os
 import secrets
+import shutil
+import importlib.util
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -53,6 +55,7 @@ from . import (
     semantic_lookup,
     shared_library,
     table_sample,
+    order_sample,
     technical_pages,
     voice,
     upload_progress,
@@ -72,10 +75,10 @@ from .documents import (
     attach,
     review,
 )
-from .extraction import KEYS, MAX_BYTES, MAX_FILE_MESSAGE, extract, render_scan
+from .extraction import KEYS, MAX_BYTES, MAX_FILE_MESSAGE, extract, render_scan, DATA as OCR_DATA
 from .integrations import router as integrations
 from .projects import find, require
-from .storage import LAB, Owner, database, project
+from .storage import LAB, Owner, database, project, local_ai_managed, apply_local_ai_policy
 from .terminal import terminal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -245,6 +248,7 @@ def snapshot(con, owner, p=None):
     ).fetchone()
     if p is None:
         p = project(con, owner, active)
+    p = apply_local_ai_policy(p)
     projects = [
         dict(id=k, name=n)
         for k, n in con.execute(
@@ -304,6 +308,9 @@ def snapshot(con, owner, p=None):
         localPlannerAvailable=local_intent.available(),
         localPlannerEnabled=bool(p.get("localPlanner", False)),
         localExcerptEnabled=bool(p.get("localExcerpt", False)),
+        localAIManaged=local_ai_managed(),
+        voiceAvailable=bool((voice.PATH / "am/final.mdl").is_file() and importlib.util.find_spec("vosk")),
+        ocrAvailable=bool(shutil.which("tesseract") and (OCR_DATA / "rus.traineddata").is_file()),
         canPreview=bool(preview.office),
         connected=bool(
             con.execute(
@@ -883,6 +890,7 @@ def local_excerpt_setting(
 
 
 def set_local_setting(pid, data, owner, request, key):
+    require(not local_ai_managed() or data.enabled, "Локальные компоненты управляются автоматически", 409)
     with database() as con:
         p = project(con, owner, pid)
         organizations.expect_version(p, data.version)
@@ -1004,6 +1012,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             and not data.proposal
             and not data.task
             and not data.formChoice
+            and not order_sample.wants(query)
             and local_intent.available()
         )
         excerpt_enabled = bool(
@@ -1013,6 +1022,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             and not data.task
             and not data.formChoice
             and intent == "search"
+            and not order_sample.wants(query)
             and semantic_lookup.wants_model(query)
             and local_intent.available()
         )
@@ -1164,7 +1174,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
         elif (not data.task and not data.proposal
               and intent not in {"restricted","correspondence","offer","spec"}
-              and matching.creation(query)):
+              and (matching.creation(query) or order_sample.wants(query))):
             specimen_graph=workflow.Evidence(view,query)
             direct=any(
                 (d.get("formProfile") or (d.get("slots") and not d.get("facts")))
@@ -1175,7 +1185,12 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 )
                 for d in specimen_graph.docs
             ) or matching.pending_layouts(specimen_graph)
-            if not direct:
+            if not direct and order_sample.wants(query):
+                specimen=order_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
+                if specimen:
+                    find(p["docs"],specimen["id"])["orderDerived"]=specimen["orderDerived"]
+                    table_template=specimen["id"]
+            elif not direct:
                 specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
                     find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
@@ -1194,6 +1209,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                         find(p["docs"],own_sample["id"])["letterDerived"]=own_sample["letterDerived"]
         if table_report.get("reason") and not table_template:
             answers={
+                "order_missing":"Не найден безопасный образец приказа собственной организации. Загрузите подходящий DOCX или укажите точный файл; чужой и учебный бланк не использованы.",
                 "ambiguous":"Найдены разные подходящие образцы формы. Их физические поля или назначение не совпадают; уточните один образец. Учебный бланк не использован.",
                 "unsupported":"Найден похожий образец, но его разметку нельзя безопасно отделить от прежних данных. Выберите другой реальный бланк. Учебный образец не использован.",
                 "limit":"В базе слишком много возможных образцов для безопасного автоматического сравнения. Уточните вид или файл формы. Учебный образец не использован.",

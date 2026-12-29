@@ -6,7 +6,7 @@ from .projects import ROLES, Key, Model, Name, find, now, require, uid
 
 # Some construction participants are discovered during import rather than
 # offered as the user's own role. This describes a card, not a permission.
-CARD_ROLES = frozenset(ROLES) | {"Подрядчик", "Застройщик", "Технический заказчик"}
+CARD_ROLES = frozenset(ROLES) | {"Подрядчик", "Застройщик", "Технический заказчик", "Инвестор"}
 LIMIT = 500
 
 

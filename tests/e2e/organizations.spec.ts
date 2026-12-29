@@ -4,17 +4,18 @@ import { test, expect, type Page } from '@playwright/test'
 // concurrency with a second request, and local association only.
 const registry = (page: Page) => page.getByRole('dialog', { name: 'Реестр организаций' })
 const open = async (page: Page) => {
-  await page.locator('.base-launch').click()
+  await page.locator('.switch').click()
   await page.getByRole('button', { name: /Реестр организаций ·/ }).click()
 }
 const createProject = async (page: Page, name: string) => {
-  await page.locator('.base-launch').click()
-  await page.getByText('Свой проект', { exact: true }).click()
+  await page.locator('.switch').click()
+  await page.getByRole('button',{name:'Новый проект с участниками',exact:true}).click()
   await page.getByLabel('Моя организация').fill('Макет')
   await page.getByLabel('Название проекта').fill(name)
   await page.getByLabel('Заказчик', { exact: true }).fill('Макет')
   await page.getByText('Создать и подключить базы').click()
-  await page.getByRole('button', { name: /Реестр организаций ·/ }).click()
+  await page.getByRole('region',{name:'Три базы'}).waitFor()
+  await open(page)
 }
 
 test('Реестр: явная привязка, одинаковые имена, переименование и конфликт версии', async ({ page }) => {
@@ -83,10 +84,6 @@ test('Реестр: явная привязка, одинаковые имена
   await expect(dialog.getByText('Карточка не привязана к реестру.')).toBeVisible()
   await expect(dialog.locator('.registry-row')).toHaveCount(2)
   await dialog.getByRole('button', { name: 'Закрыть' }).click()
-  await page
-    .getByRole('dialog', { name: 'Три базы помощника' })
-    .getByRole('button', { name: 'Закрыть' })
-    .click()
   await createProject(page, 'Стенд Реестр-2')
   await dialog.getByLabel('Карточка участника проекта').selectOption('own')
   await expect(dialog.getByLabel('Выберите запись реестра')).toHaveValue('')

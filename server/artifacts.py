@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from fastapi import HTTPException
 from lxml.etree import XMLSyntaxError
 
-from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_layout_class, letter_pending_executive, letter_requisites, letter_sample, mapped_participants, mapped_plan, shared_library, table_sample
+from . import correspondence, draft_privacy, draft_suggestions, form_profiles, forms, letter_addressee, letter_layout_class, letter_pending_executive, letter_requisites, letter_sample, mapped_participants, mapped_plan, shared_library, table_sample, order_sample
 from .evidence import acceptable, norm
 from .extraction import ALIASES
 from .orchestrator import LETTER_BODIES, OFFER, assemble
@@ -279,6 +279,13 @@ def render(con, p, draft):
                     and derived["brandIdentity"] == meta.get("brandIdentity"),
                     "Безопасная производная разметка письма изменилась", 409)
             raw, slots = derived["raw"], derived["slots"]
+        elif draft["type"]=="custom" and source.get("orderDerived"):
+            meta=source["orderDerived"]
+            derived=order_sample.derive(raw)
+            require(derived and derived["fingerprint"]==meta["fingerprint"]
+                    and derived["layout"]==meta["layout"] and derived["slots"]==meta["slots"],
+                    "Производная разметка приказа изменилась. Выберите образец заново.",409)
+            raw,slots=derived["raw"],derived["slots"]
         elif draft["type"]=="custom" and source.get("tableDerived"):
             meta=source["tableDerived"]
             derived=table_sample.derive(raw,meta["query"],meta["named"])
@@ -294,7 +301,7 @@ def render(con, p, draft):
         else:
             slots = source.get("slots") or forms.inspect_word(raw, ALIASES)[1]
         original_for_privacy=raw
-        derived_layout=(draft["type"]=="correspondence" and bool(source.get("letterDerived"))) or (draft["type"]=="custom" and bool(source.get("tableDerived")))
+        derived_layout=(draft["type"]=="correspondence" and bool(source.get("letterDerived"))) or (draft["type"]=="custom" and bool(source.get("tableDerived") or source.get("orderDerived")))
         if draft["type"]=="correspondence" and not derived_layout:
             draft_privacy.verify_direct_letter(raw,p)
         raw = draft_privacy.redact(raw, trusted_derived=derived_layout)[0]
@@ -354,7 +361,7 @@ def render(con, p, draft):
         data = forms.render(
             raw, values, slots,
             mapped_missing=(draft["type"] == "custom" and bool(source.get("tableDerived"))),
-            blank_missing=letter_sample.LETTER_KEYS if draft["type"]=="correspondence" and source.get("letterDerived") else (),
+            blank_missing=letter_sample.LETTER_KEYS if draft["type"]=="correspondence" and source.get("letterDerived") else order_sample.KEYS if draft["type"]=="custom" and source.get("orderDerived") else (),
         )
     data = mark_document_draft(data,own_image=bool(draft.get("letterAddressee",{}).get("ownImageProof")),
                                executive_image=draft.get("letterExecutive",{}).get("provisional",{}).get("ownIdentity",{}).get("method")=="image-native-pair")

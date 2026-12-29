@@ -248,8 +248,13 @@ class Cell:
     continuation:bool
     origin:object=None
 
+    def contains_table(self):
+        return bool(self.node.findall(W+"tbl"))
+
     def fit(self):
         """Conservative original geometry; absent/unknown means no auto placement."""
+        if self.contains_table():
+            return {}
         try:
             row=self.node.getparent()
             table=row.getparent()
@@ -310,7 +315,7 @@ def _same_span(rows,cell,index):
     if len(candidates)!=1:
         return None
     target=candidates[0].origin
-    return target if target is not None and not target.continuation else None
+    return target if target is not None and not target.continuation and not target.contains_table() else None
 
 
 @dataclass
@@ -362,7 +367,7 @@ class Planner:
         self.map.append(dict(field=key,canonical=canonical,label=label.text,
                              labelCoordinate=source.coordinate(),valueCoordinate=target.coordinate(),
                              placement=placement,participantRoles=roles,sourceRole=source_role(label.text,canonical),
-                             confidence="manual" if not canonical or len(roles)>1 or placement=="label_cell" or qualifier(label.text)=="начало и окончание" else label.method,
+                             confidence="manual" if not canonical or len(roles)>1 or placement=="label_cell" or qualifier(label.text)=="начало и окончание" or (isinstance(source,Cell) and source.contains_table()) or (isinstance(target,Cell) and target.contains_table()) else label.method,
                              choices=choices))
         return "{{"+key+"}}"
 
@@ -409,7 +414,7 @@ class Planner:
                     continue
                 end=c.col+c.span
                 right=row[j+1] if j+1<len(row) else None
-                if right and not known.get(right) and not right.continuation and right.node not in title_parts:
+                if right and not known.get(right) and not right.continuation and not right.contains_table() and right.node not in title_parts:
                     end=right.col+right.span
                 anchors.append((epoch,c.col,end,roles))
             for c in row:
@@ -444,7 +449,7 @@ class Planner:
                 label=ls[0]
                 target=_same_span(grid,c,i-1)
                 rendered[c.node]="("+label.text+")"
-                if target and target not in occupied and not known.get(target) and target.node not in title_parts:
+                if target and not c.contains_table() and target not in occupied and not known.get(target) and target.node not in title_parts:
                     slot=self.assign(label,c,target,"caption_above",contexts.get(c,[]))
                     if slot:
                         rendered[target.node]=slot;occupied.add(target)
@@ -470,11 +475,11 @@ class Planner:
                         and not (below and cell_text(below.node).strip() and not known.get(below))):
                     continue
                 target=None;placement="label_cell"
-                if right and not right.continuation and right not in occupied and not known.get(right) and right.node not in title_parts:
+                if not c.contains_table() and right and not right.continuation and not right.contains_table() and right not in occupied and not known.get(right) and right.node not in title_parts:
                     extra=row[j+2] if j+2<len(row) else None
                     if cell_text(right.node).strip() or not extra or known.get(extra) or extra.node in title_parts:
                         target=right;placement="right"
-                if target is None and (label.mode=="above" or label.roles) and below and below not in occupied and not known.get(below) and below.node not in title_parts and not right:
+                if target is None and not c.contains_table() and (label.mode=="above" or label.roles) and below and below not in occupied and not known.get(below) and below.node not in title_parts and not right:
                     target=below;placement="below"
                 target=target or c
                 slot=self.assign(label,c,target,placement,contexts.get(c,[]))

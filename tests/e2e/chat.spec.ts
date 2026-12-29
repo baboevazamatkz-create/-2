@@ -27,6 +27,7 @@ test('помощник отвечает в чате, черновик откры
   await page.locator('nav').getByText('Поручения').click()
   await expect(history).toContainText(q)
   await page.reload()
+  await page.getByLabel('Поручение',{exact:true}).click()
   await expect(history.getByTestId('chat-turn')).toHaveCount(2)
   await expect(history).toContainText('15 %')
   await openChatDraft(page)

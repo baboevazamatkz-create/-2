@@ -6,12 +6,11 @@ import {
   DraftingCompass,
   Factory,
   FileCheck2,
-  Files,
+  Database,
   HardHat,
   Layers,
   Map,
   Network,
-  SquareStack,
   Truck,
   Warehouse,
   ClipboardList,
@@ -42,6 +41,7 @@ export const orgs: Record<string, [string, LucideIcon, string]> = {
   Подрядчик: ['Подрядчик', HardHat, 'orange'],
   'Технический заказчик': ['Технический заказчик', Building2, 'teal'],
   Застройщик: ['Застройщик', Building2, 'blue'],
+  Инвестор: ['Инвестор', Building2, 'green'],
   Проектировщик: ['Проектировщик', Map, 'purple'],
   Технадзор: ['Технадзор', FileCheck2, 'green'],
 }
@@ -50,9 +50,8 @@ export function describe(b: Block) {
 }
 export const nav = {
   canvas: ['Схема проекта', Network],
-  docs: ['Документы', Files],
+  bases: ['Три базы', Database],
   orders: ['Поручения', ClipboardList],
-  spec: ['Спецификация', SquareStack],
 } satisfies Record<string, [string, LucideIcon]>
 export type Page = keyof typeof nav
 export type Doc = {
@@ -275,6 +274,9 @@ export type State = {
   localPlannerAvailable?: boolean
   localPlannerEnabled?: boolean
   localExcerptEnabled?: boolean
+  localAIManaged?: boolean
+  voiceAvailable?: boolean
+  ocrAvailable?: boolean
   role: string
   canPreview: boolean
   semantic: boolean
@@ -292,7 +294,6 @@ export const sharedOutputBlocked = (state: State) =>
   (hasSharedSources(state) && state.sharedArtifacts !== true)
 export type Layer = {
   type:
-    | 'bases'
     | 'organization-registry'
     | 'form-profile'
     | 'shared-library'
@@ -300,11 +301,9 @@ export type Layer = {
     | 'setup'
     | 'projects'
     | 'create'
-    | 'help'
     | 'roles'
     | 'add'
     | 'upload'
-    | 'uploads'
     | 'block'
     | 'edit'
     | 'document'
@@ -317,6 +316,7 @@ export type Layer = {
   id?: string
   scope?: string
   kind?: Kind
+  organizationRole?: string
   query?: string
   outcome?: Outcome
   field?: string
@@ -341,6 +341,8 @@ export type ChatTurn = { id: string; query: string; result?: Outcome; pending?: 
 export type Context = {
   chat: ChatTurn[]
   chatBusy: boolean
+  chatText: string
+  setChatText: (value: string | ((previous: string) => string)) => void
   state: State
   p: Project
   base: string
@@ -355,9 +357,8 @@ export type Context = {
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
   connected: (v: boolean) => void
   uploads: UploadJob[]
-  enqueueUploads: (files: File[], block: string, scope: string) => void
-  reviewUpload: (job: UploadJob) => Promise<void>
-  clearFinishedUploads: () => void
+  enqueueUploads: (files: File[], block: string, scope: string) => boolean
+  dismissFailedUpload: (id: number) => void
 }
 export const AppContext = createContext<Context>(null!)
 export const useApp = () => useContext(AppContext)

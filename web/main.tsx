@@ -1,16 +1,10 @@
 import { useEffect, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Database,
   ChevronsUpDown,
-  CircleHelp,
-  CloudCheck,
   Plug,
   LoaderCircle,
   PanelLeft,
-  Plus,
-  Search,
-  Upload,
   UserRound,
   X,
 } from 'lucide-react'
@@ -39,20 +33,23 @@ import {
 } from './model'
 import { Canvas, Composer } from './Graph'
 import { Panels } from './Panels'
-import { Documents, Orders, Specification } from './Pages'
+import { Orders } from './Pages'
+import { Bases } from './Bases'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './style.css'
 import './workflow.css'
 
-function Sidebar() {
-  const { p, page, state, go, open } = useApp()
+function Sidebar({onCollapse}:{onCollapse:()=>void}) {
+  const { p, page, state, go, open, uploads } = useApp()
+  const loading = uploads.some(j => j.status === 'queued' || j.status === 'processing')
   const pinned = p.blocks.filter((b) => b.pinned)
   return (
     <aside>
       <div className="brand">
         <img src="/logo.svg" />
-        {acceptance ? 'BIS · Приёмка' : labMode ? 'BIS · Стенд' : 'СтройСвод'}
+        <span className="brand-name">{acceptance ? 'BIS · Приёмка' : labMode ? 'BIS · Стенд' : 'СтройСвод'}</span>
+        <button type="button" className="icon sidebar-hide" title="Скрыть боковую панель" aria-label="Скрыть боковую панель" onClick={onCollapse}><PanelLeft size={18}/></button>
       </div>
       <button className="switch" onClick={() => open({ type: 'projects' })}>
         <img alt="" src="/building.svg" />
@@ -66,14 +63,12 @@ function Sidebar() {
         <div className="label">Рабочая область</div>
         {(Object.keys(nav) as Page[]).map((key) => {
           const [title, Icon] = nav[key]
-          const n =
-            key === 'docs'
-              ? p.docs.length
-              : key === 'orders' ? p.drafts.length : 0
+          const n = key === 'orders' ? p.drafts.length : 0
           return (
-            <button key={key} className={page === key ? 'active' : ''} onClick={() => go(key)}>
+            <button key={key} className={(page === key ? 'active ' : '') + (key === 'bases' ? 'base-launch' : '')} title={title} aria-current={page === key ? 'page' : undefined} onClick={() => go(key)}>
               <Icon />
               {title}
+              {key === 'bases' && loading && <LoaderCircle className="spin nav-upload-light" size={15} data-testid="bases-loading" aria-label="Идёт загрузка документов"/>}
               {n > 0 && <span className="counter">{n}</span>}
             </button>
           )
@@ -93,12 +88,10 @@ function Sidebar() {
           </>
         )}
       </nav>
-      {!acceptance && !accountMode && (
-        <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
-          <Plug />
-          ИИ и MCP {state.connected && <i aria-label="Есть подключения" />}
-        </button>
-      )}
+      <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
+        <Plug />
+        Подключение ИИ {state.connected && <i aria-label="Есть подключения" />}
+      </button>
       {accountMode && <button className="help" onClick={() => open({ type: 'collaboration' })}>Совместная работа</button>}
       {accountMode && <button className="help" onClick={async () => {
         let message = 'Вы вышли из аккаунта.'
@@ -107,10 +100,6 @@ function Sidebar() {
         clearAccountSession()
         showLogin(message)
       }}>Выйти из аккаунта</button>}
-      <button className="help" onClick={() => open({ type: 'help' })}>
-        <CircleHelp />
-        Помощь
-      </button>
       <div className="profile">
         <button onClick={() => open({ type: 'roles' })}>
           <div className="avatar">
@@ -142,6 +131,7 @@ function App({ initial }: { initial: State }) {
   })
   const chatRunning = useRef(false)
   const [chatBusy,setChatBusy] = useState(false)
+  const [draftTexts, setDraftTexts] = useState<Record<string,string>>({})
   const privateChatProjects = useRef(new Set<string>())
   useEffect(() => {
     if (hasSharedSources(state)) privateChatProjects.current.add(state.project.id)
@@ -297,8 +287,10 @@ function App({ initial }: { initial: State }) {
     }
   }
   const enqueueUploads: Context['enqueueUploads'] = (files, block, scope) => {
-    if (files.length > 100 || files.length + runningUploads.current + uploadQueue.current.length > 100)
-      return tell('В очереди может быть не больше 100 файлов.')
+    if (!files.length) return false
+    if (files.length > 100 || files.length + runningUploads.current + uploadQueue.current.length > 100) {
+      tell('В очереди может быть не больше 100 файлов.');return false
+    }
     const project = activeState.current.project
     const entries = files.map(file => {
       const job: UploadJob = {id:++uploadId.current,name:file.name,project:project.id,
@@ -310,18 +302,9 @@ function App({ initial }: { initial: State }) {
     })
     setUploads(old => [...old.filter(j=>j.status==='queued'||j.status==='processing'),...old.filter(j=>j.status==='done'||j.status==='failed').slice(-100), ...entries])
     pumpUploads()
+    return true
   }
-  const reviewUpload: Context['reviewUpload'] = async job => {
-    if (job.status !== 'done' || !job.doc) return
-    if (activeState.current.project.id !== job.project) {
-      if (!await save('@/p/'+encodeURIComponent(job.project)+'/activate',undefined)) return
-      go('canvas')
-      open({type:'document',id:job.doc})
-      return
-    }
-    setLayers(old => [...old.slice(0,-1), {type:'document',id:job.doc}])
-  }
-  const clearFinishedUploads = () => setUploads(old=>old.filter(j=>j.status==='queued'||j.status==='processing'))
+  const dismissFailedUpload = (id: number) => setUploads(old=>old.filter(j=>j.id!==id||j.status!=='failed'))
   const file = async (path: string, name: string) => {
     try {
       download(await request(base + path, 'GET', undefined, true), name)
@@ -379,64 +362,27 @@ function App({ initial }: { initial: State }) {
         close()
         if (innerWidth < 1060) setToggle(false)
       }
-      if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault()
-        open({ type: 'search' })
-      }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   }, [])
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
-  const value = { chat: chats[p.id] || [], chatBusy, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
+  const setChatText: Context['setChatText'] = (value) => setDraftTexts(old => ({ ...old, [p.id]: typeof value === 'function' ? value(old[p.id] || '') : value }))
+  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, dismissFailedUpload }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
         <div className="shade" onClick={() => setToggle(false)} />
-        <Sidebar />
+        <Sidebar onCollapse={()=>setToggle(v=>!v)} />
         <main>
-          <header>
-            <button className="icon menu" title="Меню" onClick={() => setToggle(!toggle)}>
-              <PanelLeft size={20} />
-            </button>
-            <i />
-            <h1>{nav[page][0]}</h1>
-            <span className="saved" title={busy ? 'Сохранение...' : 'Изменения сохранены'}>
-              {busy ? <LoaderCircle className="spin" /> : <CloudCheck />}
-            </span>
-            <div className="actions">
-              <button className="btn base-launch" title="Три базы" onClick={() => open({ type: 'bases' })}>
-                <Database size={17} />
-                <span>Три базы</span>
-              </button>
-              <button className="search" onClick={() => open({ type: 'search' })} aria-label="Поиск">
-                <Search />
-                <span>Поиск</span>
-                <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} K</kbd>
-              </button>
-              <button className="btn" title="Очередь загрузки" aria-label="Очередь загрузки" onClick={() => open({ type: 'uploads' })}>
-                <Upload size={16} />
-                <span>Очередь {uploads.filter(j=>j.status==='processing'||j.status==='queued').length || ''}</span>
-              </button>
-              <button className="btn" onClick={() => open({ type: 'upload' })} title="Загрузить">
-                <Upload />
-                <span>Загрузить</span>
-              </button>
-              <button className="btn primary" onClick={() => open({ type: 'add' })} title="Добавить блок">
-                <Plus />
-                <span>Добавить блок</span>
-              </button>
-            </div>
-          </header>
+          <button type="button" className="icon sidebar-reopen" title="Меню" aria-label="Показать боковую панель" onClick={()=>setToggle(v=>!v)}><PanelLeft size={20}/></button>
           {page === 'canvas' ? (
             <Canvas key={p.id} />
           ) : page === 'orders' ? (
             <Orders />
-          ) : page === 'spec' ? (
-            <Specification />
           ) : (
-            <Documents key={page} />
+            <Bases key={p.id} />
           )}
           {page !== 'canvas' && page !== 'orders' && <div className="workspace-chat"><Composer key={p.id}/></div>}
         </main>

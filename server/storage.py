@@ -238,12 +238,23 @@ def identity(authorization: Annotated[str, Header()] = ""):
 Owner = Annotated[str, Depends(identity)]
 
 
+def local_ai_managed():
+    return os.environ.get('BIS_AUTO_LOCAL_AI') == '1' and auth.MODE != 'account'
+
+
+def apply_local_ai_policy(p):
+    if local_ai_managed():
+        p['localPlanner'] = True
+        p['localExcerpt'] = True
+    return p
+
+
 def project(con, owner, pid):
     row = con.execute(
         "SELECT state FROM projects WHERE id=? AND owner=?", (pid, owner)
     ).fetchone()
     require(row, "Проект не найден", 404)
-    p = json.loads(row[0])
+    p = apply_local_ai_policy(json.loads(row[0]))
     for doc in p["docs"]:
         describe_source(p, doc)
     return p
