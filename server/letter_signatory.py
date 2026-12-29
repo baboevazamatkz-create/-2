@@ -8,7 +8,7 @@ import re
 from . import correspondence, draft_visible_word, letter_addressee, letter_pending_executive, party_names
 from .evidence import current_document, norm, ref
 
-CARD_TITLE = re.compile(r"\bкарточка\s+(?:организации|предприятия|компании|юридического лица|заказчика|генподрядчика|подрядчика|субподрядчика|поставщика|застройщика|проектировщика|технического заказчика)\b", re.I)
+CARD_TITLE = re.compile(r"\bкарточка\s+(?:(?:своей|собственной)\s+)?(?:организации|предприятия|компании|юридического лица|заказчика|генподрядчика|подрядчика|субподрядчика|поставщика|застройщика|проектировщика|технического заказчика)\b", re.I)
 
 
 def _original(f):

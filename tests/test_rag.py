@@ -23,7 +23,7 @@ class LocalTest(unittest.TestCase):
         write(folder)
         c = TestClient(app, client=("127.0.0.1", 50000))
         c.headers["Authorization"] = "Bearer " + c.post("/api/session").json()["token"]
-        p = c.post("/api/projects", json={"project": {"name": "Терминал"}}).json()[
+        p = c.post("/api/projects?own=company", json={"project": {"name": "Терминал"}, "blocks": [{"id":"site", "type":"object", "name":"Терминал"}, {"id":"company", "type":"organization", "kind":"Генподрядчик", "name":"ООО СтройПроверка"}]}).json()[
             "project"
         ]
         url = "/api/p/" + p["id"]
@@ -145,7 +145,7 @@ class LocalTest(unittest.TestCase):
         c.headers["Authorization"] = "Bearer " + c.post("/api/session").json()["token"]
         url = (
             "/api/p/"
-            + c.post("/api/projects", json={"project": {"name": "Корпус"}}).json()[
+            + c.post("/api/projects?own=company", json={"project": {"name": "Корпус"}, "blocks":[{"id":"site","type":"object","name":"Корпус"},{"id":"company","type":"organization","kind":"Генподрядчик","name":"ТОО Кран"}]}).json()[
                 "project"
             ]["id"]
         )
