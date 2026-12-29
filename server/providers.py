@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from .model_json import loads as load_model_json
 from .projects import require
 
 PRESETS = [
@@ -90,17 +91,57 @@ def safe_error(code):
 
 
 def unpack(protocol, data):
+    """Accept completed assistant text, never truncated/refused/tool output.
+
+    Some compatible providers omit finish metadata. Missing metadata remains
+    supported, but an explicit non-text or non-terminal state is not success.
+    """
+    def complete(value, allowed):
+        if value is not None and value not in allowed:
+            raise ValueError("incomplete or non-text response")
+
+    def assistant(role):
+        complete(role, {"assistant"})
+
+    def text_blocks(blocks, kind, *, ignored=()):
+        if not isinstance(blocks, list):
+            raise ValueError("invalid content blocks")
+        parts = []
+        for block in blocks:
+            if block["type"] in ignored:
+                continue
+            if block["type"] != kind or not isinstance(block["text"], str):
+                raise ValueError("non-text content")
+            parts.append(block["text"])
+        return "\n".join(parts)
+
     if protocol == "anthropic":
-        return "\n".join(o["text"] for o in data["content"] if o["type"] == "text")
+        complete(data.get("stop_reason"), {"end_turn", "stop_sequence"})
+        assistant(data.get("role"))
+        return text_blocks(data["content"], "text", ignored=("thinking", "redacted_thinking"))
     if protocol == "responses":
-        return "\n".join(
-            v["text"]
-            for o in data["output"]
-            if o["type"] == "message"
-            for v in o["content"]
-            if v["type"] == "output_text"
-        )
-    return data["choices"][0]["message"]["content"]
+        complete(data.get("status"), {"completed"})
+        if data.get("error") or data.get("incomplete_details"):
+            raise ValueError("incomplete response")
+        messages = []
+        for output in data["output"]:
+            if output["type"] == "reasoning":
+                continue
+            if output["type"] != "message":
+                raise ValueError("non-message output")
+            complete(output.get("status"), {"completed"})
+            assistant(output.get("role"))
+            messages.append(text_blocks(output["content"], "output_text"))
+        return "\n".join(messages)
+    choice = data["choices"][0]
+    complete(choice.get("finish_reason"), {"stop", "stop_sequence", "eos_token"})
+    message = choice["message"]
+    assistant(message.get("role"))
+    if any(message.get(key) for key in ("refusal", "tool_calls", "function_call")):
+        raise ValueError("refusal or tool output")
+    content = message["content"]
+    # A compatible Chat endpoint may express text as content parts.
+    return text_blocks(content, "text") if isinstance(content, list) else content
 
 
 @dataclass(frozen=True)
@@ -174,13 +215,16 @@ async def ask(config, key, question, fragments):
                     require(
                         len(content) < 2_000_000, "Слишком большой ответ сервиса", 502
                     )
-                parsed = json.loads(content)
+                parsed = load_model_json(content)
                 answer = unpack(protocol, parsed)
                 require(
                     isinstance(answer, str) and answer.strip(),
                     "Модель вернула пустой ответ.",
                     502,
                 )
+                # JSON permits escaped lone UTF-16 surrogates. Such text cannot
+                # be serialized safely to UTF-8 by the validators or the browser.
+                answer.encode("utf-8")
                 return ModelAnswer(without_secret(answer, key), *counts(parsed))
     except HTTPException:
         raise
@@ -189,6 +233,7 @@ async def ask(config, key, question, fragments):
     except (
         KeyError,
         ValueError,
+        RecursionError,
         TypeError,
         AttributeError,
         IndexError,

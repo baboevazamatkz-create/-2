@@ -1,7 +1,6 @@
 """The command boundary is shared by the canvas and task view. Only allowlisted
 read-only queries and local drafts are routable. Model output is never executable."""
 
-import json
 import re
 from dataclasses import dataclass
 from time import monotonic
@@ -23,6 +22,7 @@ from . import (
     semantic_lookup,
     source_lookup,
 )
+from .model_json import loads as load_model_json
 from .evidence import Evidence, current_document, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order, select_form
 from .projects import Key, Model, now, require
@@ -335,8 +335,8 @@ def interpret(query, proposal=None):
 
 def parse_proposal(raw):
     try:
-        data = json.loads(raw)
-    except (ValueError, TypeError):
+        data = load_model_json(raw)
+    except (ValueError, TypeError, RecursionError):
         return None
     if (
         not isinstance(data, dict)
