@@ -609,6 +609,11 @@ def search_result(con, graph, principal, model_proposal=()):
     if certificate is not None:
         kind,answer,sources=certificate
         return Result(kind=kind,intent="search",answer=answer,sources=sources,method="Локально · номер сертификата")
+    from .drawing_cover import lookup as cover_code
+    drawing = cover_code(graph)
+    if drawing is not None:
+        kind,answer,sources=drawing
+        return Result(kind=kind,intent="search",answer=answer,sources=sources,method="Локально · шифр титульного листа")
     lookup = source_lookup.parse(graph.query)
     # A direct certificate-ID or explicit dimensional document request is a
     # literal source lookup, not an inferred work/material/party relationship.
