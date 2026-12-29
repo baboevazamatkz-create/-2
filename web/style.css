@@ -1889,3 +1889,29 @@ td .source {
 .extracted-row {display:flex;gap:1px;background:var(--line,#dbe3ed);border:1px solid var(--line,#dbe3ed);margin-top:6px;}
 .extracted-row > span {min-width:0;overflow-wrap:anywhere;padding:6px;background:var(--paper,#fff);white-space:pre-wrap;}
 .extracted-context {display:block;margin-top:4px;font-size:11px;opacity:.8;}
+
+/* Compact workspace assistant; the complete conversation lives in Orders. */
+.composer { gap: 8px; }
+.canvas .composer { width: min(630px, calc(100% - 260px)); }
+.chat-panel { width:100%; background:#fff; border:1px solid #c6d8fc; border-radius:16px; box-shadow:0 5px 18px #253f741a; overflow:hidden; }
+.chat-panel-header { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; color:#33455e; border-bottom:1px solid #e8eef7; }
+.chat-panel-header b { font-size:13px; font-weight:650; }
+.chat-panel-actions { display:flex; gap:5px; align-items:center; }
+.chat-panel .chat-history { border:0; border-radius:0; box-shadow:none; max-height:min(35dvh,320px); }
+.chat-empty { padding:24px 14px; color:#6c7a90; text-align:center; font-size:13px; }
+.chat-reveal { flex:none; position:relative; color:var(--blue); }
+.chat-busy-dot { position:absolute; width:7px; height:7px; border-radius:50%; background:#2868ed; right:2px; top:3px; }
+.composer .shortcuts { max-width:100%; overflow-x:auto; flex:none; }
+.composer-full { width:100%; }
+.composer-full .chat-panel { min-height:min(60dvh,530px); display:flex; flex-direction:column; }
+.composer-full .chat-history { flex:1; max-height:min(65dvh,650px); }
+.composer-full .chat-empty { flex:1; display:grid; place-items:center; }
+.orders-page .content { max-width:min(1100px,100%); }
+.orders-page .composer { margin:0 auto 12px; }
+.local-ai-settings { padding:4px 0; }
+.voice-wrap { display:flex; align-items:center; flex:none; gap:5px; }
+.voice-meter { display:flex; align-items:center; gap:4px; color:#b31f38; font-size:11px; white-space:nowrap; }
+.voice-bars { display:flex; align-items:center; justify-content:center; width:30px; height:24px; gap:3px; }
+.voice-bars i { width:3px; border-radius:3px; background:#c51e37; transition:height 90ms linear; }
+@media(max-width:1100px) { .canvas .composer { width:min(630px,calc(100% - 60px)); } }
+@media(max-width:700px) { .canvas .composer { width:calc(100% - 24px); } .chat-panel .chat-history { max-height:35dvh; } .composer-full .chat-history { max-height:60dvh; } .voice-meter > span:last-child { display:none; } }

@@ -128,10 +128,9 @@ export function Orders() {
   const { p, open, state } = useApp()
   const blocked = sharedOutputBlocked(state)
   return (
-    <section className="page">
+    <section className="page orders-page">
       <div className="content">
-        <h2>Новое поручение</h2>
-        <Composer />
+        <Composer full />
         {p.journey?.length ? (
           <details className="task-log">
             <summary>История поручений · {p.journey.length}</summary>

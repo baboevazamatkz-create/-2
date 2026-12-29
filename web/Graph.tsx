@@ -20,7 +20,8 @@ import {
   Ellipsis,
   FileText,
   Hand,
-  LayoutGrid,
+  ChevronUp,
+  Minimize2,
   Network,
   List,
   Mail,
@@ -31,12 +32,11 @@ import {
   Paperclip,
   Plus,
   ScrollText,
-  Sparkles,
   Table2,
   ClipboardCheck,
   Banknote,
 } from 'lucide-react'
-import { type Block, count, describe, layout, useApp, hasSharedSources, sharedOutputBlocked } from './model'
+import { type Block, count, describe, useApp, hasSharedSources, sharedOutputBlocked } from './model'
 
 type Card = Node<{ b: Block }, 'card'>
 const anchors = ['l', 'r']
@@ -148,22 +148,42 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
 import { Voice } from './Voice'
 import { ChatHistory } from './Chat'
 const nodeTypes = { card: CardNode }
-export function Composer() {
-  const { open, command, busy: saving, chatBusy, p, state } = useApp()
+export function Composer({ full = false }: { full?: boolean }) {
+  const { open, go, chat, command, busy: saving, chatBusy, p, state, chatText: text, setChatText: setText } = useApp()
   const busy = saving || chatBusy
   const blocked = sharedOutputBlocked(state)
   const hasShared = hasSharedSources(state)
   const hasActs = p.docs.some((d) => d.kind === 'aosr_form' && d.status === 'confirmed')
-  const [text, setText] = useState('')
+  const [expanded, setExpanded] = useState(full)
+  const root = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const visible = full || expanded
+  useEffect(() => {
+    if (full) return
+    const outside = (event: PointerEvent) => {
+      if (root.current && event.target instanceof Element && event.target.closest('.canvas, .page') && !root.current.contains(event.target)) setExpanded(false)
+    }
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setExpanded(false) }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape) }
+  }, [full])
+  const submit = (query: string) => { setExpanded(true); void command(query) }
   const prefill = (value: string) => {
+    setExpanded(true)
     setText(old => old.trim() ? old : value)
     input.current?.focus()
   }
   return (
-    <div className="composer">
-      <ChatHistory />
-      {hasShared && (
+    <div className={'composer ' + (full ? 'composer-full' : visible ? 'composer-expanded' : 'composer-collapsed')} ref={root}>
+      {visible && <div className="chat-panel" id="assistant-panel">
+        <div className="chat-panel-header"><b>Чат помощника</b><div className="chat-panel-actions">
+          {!full && <><button type="button" className="icon" title="Открыть чат полностью" aria-label="Открыть чат полностью" onClick={() => go('orders')}><Maximize size={18}/></button><button type="button" className="icon" title="Свернуть чат" aria-label="Свернуть чат" onClick={() => setExpanded(false)}><Minimize2 size={18}/></button></>}
+          {full && <button type="button" className="btn" onClick={() => go('canvas')}>К схеме</button>}
+        </div></div>
+        {chat.length ? <ChatHistory /> : <div className="chat-empty">Задайте вопрос или дайте поручение по проекту.</div>}
+      </div>}
+      {visible && hasShared && (
         <div className="shared-composer-note">
           {blocked
             ? 'Общие источники · создание и выдача черновиков заблокированы'
@@ -172,91 +192,91 @@ export function Composer() {
           <button onClick={() => open({ type: 'shared-library' })}>Библиотека</button>
         </div>
       )}
-      <div className="shortcuts">
+      {visible && <div className="shortcuts">
         {p.sample === 'terminal' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? (
           <>
             <button
               disabled={busy}
-              onClick={() => command('Какая сумма отведена на разработку котлована под фундамент Ф-2?')}
+              onClick={() => submit('Какая сумма отведена на разработку котлована под фундамент Ф-2?')}
             >
               <Banknote />
               Котлован Ф-2
             </button>
-            <button disabled={busy} onClick={() => command('Стоимость котлована под фундамент Ф-20')}>
+            <button disabled={busy} onClick={() => submit('Стоимость котлована под фундамент Ф-20')}>
               <ClipboardCheck />
               Сверить Ф-20
             </button>
             <button
               disabled={blocked || busy}
-              onClick={() => command('Подготовь коммерческое предложение на устройство временной дороги')}
+              onClick={() => submit('Подготовь коммерческое предложение на устройство временной дороги')}
             >
               <Mail />
               Составить КП
             </button>
-            <button disabled={blocked || busy} onClick={() => command('Подготовь АОСР на устройство фундамента Ф-2')}>
+            <button disabled={blocked || busy} onClick={() => submit('Подготовь АОСР на устройство фундамента Ф-2')}>
               <FileText />
               АОСР на Ф-2
             </button>
           </>
         ) : hasActs ? (
           <>
-            <button disabled={blocked || busy} onClick={() => p.sample && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовь АОСР') : prefill('Подготовь АОСР на ')}>
+            <button disabled={blocked || busy} onClick={() => p.sample && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? submit('Подготовь АОСР') : prefill('Подготовь АОСР на ')}>
               <FileText />
               АОСР
             </button>
             <button
               disabled={blocked || busy}
-              onClick={() => p.sample === "orbit" && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовь письмо заказчику о переносе сроков') : prefill("Составь письмо ")}
+              onClick={() => p.sample === "orbit" && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? submit('Подготовь письмо заказчику о переносе сроков') : prefill("Составь письмо ")}
             >
               <Mail />
               Составить письмо
             </button>
-            <button disabled={busy} onClick={() => command('Проверь комплектность исполнительной документации')}>
+            <button disabled={busy} onClick={() => submit('Проверь комплектность исполнительной документации')}>
               <ClipboardCheck />
               Комплектность
             </button>
-            <button disabled={busy} onClick={() => command('Какой у нас аванс по этому объекту?')}>
+            <button disabled={busy} onClick={() => submit('Какой у нас аванс по этому объекту?')}>
               <Banknote />
               Аванс
             </button>
           </>
         ) : (
           <>
-            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Составить письмо о приостановлении работ') : prefill('Составь письмо ')}>
+            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? submit('Составить письмо о приостановлении работ') : prefill('Составь письмо ')}>
               <Mail />
               Составить письмо
             </button>
-            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовить акт монтажа опоры') : prefill('Подготовь акт ')}>
+            <button disabled={blocked || busy} onClick={() => p.sample === 'orbit' && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? submit('Подготовить акт монтажа опоры') : prefill('Подготовь акт ')}>
               <ScrollText />
               Подготовить акт
             </button>
-            <button disabled={blocked || busy} onClick={() => p.sample && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? command('Подготовь АОСР') : prefill('Подготовь АОСР на ')}>
+            <button disabled={blocked || busy} onClick={() => p.sample && p.docs.length > 0 && !hasShared && p.docs.every(d => d.demoSource) ? submit('Подготовь АОСР') : prefill('Подготовь АОСР на ')}>
               <FileText />
               АОСР
             </button>
-            <button disabled={hasShared || busy} onClick={() => command('Собрать спецификацию')}>
+            <button disabled={hasShared || busy} onClick={() => submit('Собрать спецификацию')}>
               <Table2 />
               Собрать спецификацию
             </button>
           </>
         )}
-      </div>
+      </div>}
       <form
         onSubmit={(e) => {
           e.preventDefault()
           if (text.trim() && !busy) {
-            command(text.trim())
+            submit(text.trim())
             setText('')
           }
         }}
       >
-        <button type="button" title="Три базы помощника" onClick={() => open({ type: 'bases' })}>
-          <Sparkles className="magic" />
-        </button>
+        {!visible && <button type="button" className="icon chat-reveal" title="Развернуть чат" aria-label="Развернуть чат" aria-expanded={visible} onClick={() => {setExpanded(true); input.current?.focus()}}><ChevronUp size={19}/>{chatBusy && <i className="chat-busy-dot"/>}</button>}
         <input
           ref={input}
           value={text}
           maxLength={600}
+          onFocus={() => setExpanded(true)}
+          onClick={() => setExpanded(true)}
           onChange={(e) => setText(e.target.value)}
           aria-label="Поручение"
           placeholder="Дайте поручение или задайте вопрос по проекту"
@@ -269,7 +289,7 @@ export function Composer() {
         >
           <Paperclip size={19} />
         </button>
-        <Voice write={setText} />
+        <Voice write={(value) => { setExpanded(true); setText(value) }} onStart={() => setExpanded(true)} />
         <button className="icon send" disabled={busy || !text.trim()} title="Выполнить">
           <ArrowUp size={21} />
         </button>
@@ -278,7 +298,7 @@ export function Composer() {
   )
 }
 function Board() {
-  const { p, open, save, tell } = useApp()
+  const { p, open, save } = useApp()
   const [hand, setHand] = useState(false)
   const [nodes, setNodes, onChange] = useNodesState<Card>([])
   const { zoomIn, zoomOut, setViewport, zoomTo } = useReactFlow()
@@ -295,7 +315,7 @@ function Board() {
       height: Math.max(...blocks.map((b) => b.y + (b.type === 'project' ? 234 : 126))) - y,
     }
     const top = 64
-    const bottom = width < 900 ? 169 : height < 740 ? 118 : 140
+    const bottom = width < 900 ? 106 : height < 740 ? 88 : 100
     const viewport = getViewportForBounds(
       bounds,
       width,
@@ -392,20 +412,6 @@ function Board() {
           <Hand />
         </button>
       </div>
-      <button
-        className="tools arrange"
-        title="Расположить блоки на схеме"
-        onClick={async () => {
-          const result = await save('/positions', layout(p.blocks))
-          if (result) {
-            fit(280, result.project.blocks)
-            tell('Блоки упорядочены')
-          }
-        }}
-      >
-        <LayoutGrid />
-        <span>Упорядочить</span>
-      </button>
       <div className="tools zoom">
         <button onClick={() => zoomOut({ duration: 180 })} title="Отдалить">
           <Minus />

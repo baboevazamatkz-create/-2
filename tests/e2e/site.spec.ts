@@ -34,6 +34,7 @@ test('Карточки, связи, масштаб, позиция после п
   await expect(page.getByRole('dialog')).toContainText('Карточка организации')
 })
 test('Письмо, проверка, обновление черновика и выгрузка', async ({ page }) => {
+  await page.getByLabel('Поручение',{exact:true}).click()
   await btn(page, 'Составить письмо').click()
   await openChatDraft(page)
   await expect(page.locator('.paper')).toContainText('⟦Основание⟧')
@@ -63,12 +64,13 @@ test('Импорт, загрузка ведомости, сведение стр
   await page.locator('.switch').click()
   await page.locator('input[type=file]').setInputFiles('tests/fixtures/project.json')
   await expect(page.locator('.project-card')).toContainText('Учебная подстанция')
-  await page.getByTitle('Загрузить', { exact: true }).click()
+  await page.getByTitle('Прикрепить документ', { exact: true }).click()
   await page.locator('input[accept^=".pdf"]').setInputFiles('tests/fixtures/materials.csv')
   await openUploadedReview(page, 'materials.csv')
   await expect(page.getByText('Позиций для спецификации · 3')).toBeVisible()
   await btn(page, 'Подтвердить данные').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByLabel('Поручение',{exact:true}).click()
   await btn(page, 'Собрать спецификацию').click()
   await page.getByTestId('chat-turn').last().getByRole('button',{name:'Открыть спецификацию'}).click()
   await expect(page.getByText('29,75')).toBeVisible()
@@ -76,9 +78,10 @@ test('Импорт, загрузка ведомости, сведение стр
   const download = page.waitForEvent('download')
   await btn(page, 'В Excel').click()
   expect((await download).suggestedFilename()).toBe('Спецификация.xlsx')
-  await page.keyboard.press('Control+k')
-  await page.getByPlaceholder('Блок, документ или вопрос по проекту').fill('Кабель')
-  await expect(page.locator('.result').first()).toContainText('Кабель для тестов')
+  const input=page.getByLabel('Поручение',{exact:true})
+  await input.fill('Найди Кабель')
+  await input.press('Enter')
+  await expect(page.getByRole('log',{name:'Чат помощника'})).toContainText('Кабель для тестов')
 })
 test('Роль, новый проект, добавление блока, исправление названия', async ({ page }) => {
   await page.locator('.profile button').click()
@@ -105,7 +108,7 @@ test('После проверки реквизитов схема заполня
   await page.getByLabel('Название проекта').fill('Дорожные работы')
   await btn(page, 'Создать проект').click()
   await expect(page.locator('.card')).toHaveCount(1)
-  await page.getByTitle('Загрузить', { exact: true }).click()
+  await page.getByTitle('Прикрепить документ', { exact: true }).click()
   await page.locator('input[accept^=".pdf"]').setInputFiles({
     name: 'договор.txt',
     mimeType: 'text/plain',
@@ -130,6 +133,7 @@ test('Телефон — список и переход к схеме', async ({
   await expect(page.locator('.react-flow__edge')).toHaveCount(6)
 })
 test('Из поручения можно подтвердить предложенный источник без ручного поиска', async ({ page }) => {
+  await page.getByLabel('Поручение',{exact:true}).click()
   await btn(page, 'Составить письмо').click()
   await openChatDraft(page)
   await page.getByRole('button', { name: /Проверить «Уведомление/ }).click()

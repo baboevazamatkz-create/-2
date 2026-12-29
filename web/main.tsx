@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, Fragment } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Database,
@@ -9,7 +9,6 @@ import {
   LoaderCircle,
   PanelLeft,
   Plus,
-  Search,
   Upload,
   UserRound,
   X,
@@ -71,11 +70,14 @@ function Sidebar() {
               ? p.docs.length
               : key === 'orders' ? p.drafts.length : 0
           return (
-            <button key={key} className={page === key ? 'active' : ''} onClick={() => go(key)}>
+            <Fragment key={key}>
+            <button className={page === key ? 'active' : ''} onClick={() => go(key)}>
               <Icon />
               {title}
               {n > 0 && <span className="counter">{n}</span>}
             </button>
+            {key === 'canvas' && <button className="base-launch" title="Три базы" onClick={() => open({ type: 'bases' })}><Database />Три базы</button>}
+            </Fragment>
           )
         })}
         {pinned.length > 0 && (
@@ -93,12 +95,10 @@ function Sidebar() {
           </>
         )}
       </nav>
-      {!acceptance && !accountMode && (
-        <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
-          <Plug />
-          ИИ и MCP {state.connected && <i aria-label="Есть подключения" />}
-        </button>
-      )}
+      <button className="help connect-entry" onClick={() => open({ type: 'integrations' })}>
+        <Plug />
+        Подключение ИИ {state.connected && <i aria-label="Есть подключения" />}
+      </button>
       {accountMode && <button className="help" onClick={() => open({ type: 'collaboration' })}>Совместная работа</button>}
       {accountMode && <button className="help" onClick={async () => {
         let message = 'Вы вышли из аккаунта.'
@@ -142,6 +142,7 @@ function App({ initial }: { initial: State }) {
   })
   const chatRunning = useRef(false)
   const [chatBusy,setChatBusy] = useState(false)
+  const [draftTexts, setDraftTexts] = useState<Record<string,string>>({})
   const privateChatProjects = useRef(new Set<string>())
   useEffect(() => {
     if (hasSharedSources(state)) privateChatProjects.current.add(state.project.id)
@@ -379,17 +380,14 @@ function App({ initial }: { initial: State }) {
         close()
         if (innerWidth < 1060) setToggle(false)
       }
-      if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault()
-        open({ type: 'search' })
-      }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   }, [])
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
-  const value = { chat: chats[p.id] || [], chatBusy, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
+  const setChatText: Context['setChatText'] = (value) => setDraftTexts(old => ({ ...old, [p.id]: typeof value === 'function' ? value(old[p.id] || '') : value }))
+  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
@@ -406,22 +404,9 @@ function App({ initial }: { initial: State }) {
               {busy ? <LoaderCircle className="spin" /> : <CloudCheck />}
             </span>
             <div className="actions">
-              <button className="btn base-launch" title="Три базы" onClick={() => open({ type: 'bases' })}>
-                <Database size={17} />
-                <span>Три базы</span>
-              </button>
-              <button className="search" onClick={() => open({ type: 'search' })} aria-label="Поиск">
-                <Search />
-                <span>Поиск</span>
-                <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} K</kbd>
-              </button>
               <button className="btn" title="Очередь загрузки" aria-label="Очередь загрузки" onClick={() => open({ type: 'uploads' })}>
                 <Upload size={16} />
                 <span>Очередь {uploads.filter(j=>j.status==='processing'||j.status==='queued').length || ''}</span>
-              </button>
-              <button className="btn" onClick={() => open({ type: 'upload' })} title="Загрузить">
-                <Upload />
-                <span>Загрузить</span>
               </button>
               <button className="btn primary" onClick={() => open({ type: 'add' })} title="Добавить блок">
                 <Plus />

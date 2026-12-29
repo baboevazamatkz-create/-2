@@ -18,7 +18,8 @@ import {
 } from 'lucide-react'
 import { tasks } from './Workflow'
 import { Modal } from './Panels'
-import { request, useApp, fmt, type Result } from './model'
+import { request, useApp, fmt, acceptance, accountMode, type Result } from './model'
+import { LocalAISettings } from './LocalAISettings'
 import './integrations.css'
 
 type Protocol = 'chat' | 'responses' | 'anthropic' | 'mcp'
@@ -58,7 +59,7 @@ type Message = {
   created: string
   sources: Result[]
 }
-type Panel = 'chat' | 'links' | 'access'
+type Panel = 'local' | 'chat' | 'links' | 'access'
 type Excerpts = { version: number; sources: (Result & { choice: string })[] }
 const permissions: Record<Permission, string> = {
   submit: 'Передавать задания в проект и читать ответы на них',
@@ -66,6 +67,7 @@ const permissions: Record<Permission, string> = {
   search: 'Искать выдержки в проверенных документах проекта',
 }
 const tabs = {
+  local: ['Локальный ИИ', Bot],
   chat: ['Поручения', MessagesSquare],
   links: ['Подключения', Plug],
   access: ['Доступ MCP', KeyRound],
@@ -100,7 +102,8 @@ export function Integrations({ initial }: { initial: string }) {
   const { p, base, open, connected, command, tell } = useApp()
   const url = base + '/integrations'
   const [config, setConfig] = useState<Config>()
-  const [tab, setTab] = useState<Panel>('chat')
+  const externalAllowed = !acceptance && !accountMode
+  const [tab, setTab] = useState<Panel>(initial && externalAllowed ? 'chat' : 'local')
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
   const [channel, setChannel] = useState('')
@@ -167,6 +170,7 @@ export function Integrations({ initial }: { initial: string }) {
     setSecret('')
   }
   useEffect(() => {
+    if (!externalAllowed) return
     work(async () => {
       const data = await load()
       const first =
@@ -180,7 +184,7 @@ export function Integrations({ initial }: { initial: string }) {
     setMessages(await request(url + '/messages?offset=' + skip))
   }
   useEffect(() => {
-    if (tab !== 'chat') return
+    if (!externalAllowed || tab !== 'chat') return
     let active = true
     const update = async () => {
       try {
@@ -256,7 +260,7 @@ export function Integrations({ initial }: { initial: string }) {
       setConfirm('')
     })
   return (
-    <Modal title="ИИ и MCP">
+    <Modal title="Подключение ИИ">
       <div className="integrations">
         <div className="project-line">
           <ShieldCheck />
@@ -268,7 +272,7 @@ export function Integrations({ initial }: { initial: string }) {
             return (
               <button
                 key={key}
-                disabled={busy}
+                disabled={busy && key !== 'local'}
                 className={tab === key ? 'current' : ''}
                 onClick={() => switchTab(key)}
               >
@@ -289,7 +293,9 @@ export function Integrations({ initial }: { initial: string }) {
             Обработка запроса…
           </div>
         )}
-        {config && (
+        {tab === 'local' && <div className="stack modal-scroll"><LocalAISettings /></div>}
+        {!externalAllowed && tab !== 'local' && <div className="stack modal-scroll"><h3>Внешние подключения через API и MCP</h3><p className="notice">В тестовом режиме без входа и режиме совместных аккаунтов внешние подключения отключены. Локальная модель остаётся доступной. Настройка внешних ключей доступна в отдельном разрешённом режиме приложения.</p></div>}
+        {config && externalAllowed && tab !== 'local' && (
           <div className="stack modal-scroll">
             {tab === 'chat' && (
               <>

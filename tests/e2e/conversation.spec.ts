@@ -40,6 +40,7 @@ test('chat follow-up uses the previously returned exact contract even after relo
   await input.press('Enter')
   await expect(page.getByTestId('chat-turn').last()).toContainText('12 %')
   await page.reload()
+  await page.getByLabel('Поручение',{exact:true}).click()
   await expect(page.getByTestId('chat-turn')).toHaveCount(1)
   const request=page.waitForRequest(r=>r.url().endsWith('/command')&&r.method()==='POST')
   await input.fill('А по этому договору какой срок?')

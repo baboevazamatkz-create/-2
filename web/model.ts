@@ -341,6 +341,8 @@ export type ChatTurn = { id: string; query: string; result?: Outcome; pending?: 
 export type Context = {
   chat: ChatTurn[]
   chatBusy: boolean
+  chatText: string
+  setChatText: (value: string | ((previous: string) => string)) => void
   state: State
   p: Project
   base: string

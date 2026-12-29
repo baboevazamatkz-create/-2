@@ -6,6 +6,7 @@ test.beforeEach(async ({ page }) => {
   })
   await page.goto('/')
   await page.locator('.connect-entry').click()
+  await page.locator('.tabbar').getByText('Поручения').click()
   await expect(page.getByText('Подключите помощника')).toBeVisible()
 })
 test('Привязка модели, выбор выдержек и удаление', async ({ page }) => {

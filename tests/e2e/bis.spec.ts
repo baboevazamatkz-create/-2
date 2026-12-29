@@ -56,7 +56,7 @@ test('Подсказка E5 для незнакомой метки требуе�
   test.skip(!existsSync('.data/e5/model_quantized.onnx'), 'Требуется локальная E5')
   await lab(page)
   const buffer = wordFixture('import sys,docx; d=docx.Document(); d.add_heading("Акт освидетельствования скрытых работ"); d.add_paragraph("{{Название строительного объекта}}"); d.add_paragraph("{{Работы}}"); d.save(sys.argv[-1])')
-  await page.getByTitle('Загрузить', { exact: true }).click()
+  await page.getByTitle('Прикрепить документ', { exact: true }).click()
   await uploadFixture(page, {
     name: 'Другая форма.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -94,12 +94,14 @@ test('Выбор бланка, координаты поля, мобильный
 test('Комплектность, скачиваемая версия просмотра схем и кнопки ПТО на телефоне', async ({ page }) => {
   await lab(page)
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByLabel('Поручение',{exact:true}).click()
   const rail = page.locator('.phone .shortcuts')
   await expect(rail).toBeVisible()
   expect(await rail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
   await rail.getByText('Комплектность').click()
   await expect(page.locator('.reply-body').last()).toContainText('схем')
   await page.keyboard.press('Escape')
+  await page.getByLabel('Поручение',{exact:true}).click()
   await rail.getByText('Аванс').click()
   await expect(page.locator('.reply-body').last()).toContainText('15 %')
   await page.keyboard.press('Escape')
@@ -113,6 +115,7 @@ test('Комплектность, скачиваемая версия просм
 
 test('Хандыга · просмотр и внутренний комплект с проверенными оригиналами', async ({ page }) => {
   await lab(page)
+  await page.getByLabel('Поручение',{exact:true}).click()
   await page.getByText('АОСР', { exact: true }).click()
   await openChatDraft(page)
   const proof = page.locator('.file-proof')

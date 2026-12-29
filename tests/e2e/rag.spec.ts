@@ -86,8 +86,10 @@ test('Терминал · телефон, загрузка примера и ч�
   test.setTimeout(150000)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
+  await page.getByTitle('Меню').click()
   await page.locator('.base-launch').click()
   await page.getByText('Открыть учебный проект «Терминал»').click()
+  await page.getByLabel('Поручение',{exact:true}).click()
   const rail = page.locator('.phone .shortcuts')
   await expect(rail).toBeVisible()
   for (const [name, needle] of [
@@ -96,6 +98,7 @@ test('Терминал · телефон, загрузка примера и ч�
     ['Составить КП', 'временной дороги'],
     ['АОСР на Ф-2', 'КЖ-22'],
   ]) {
+    await page.getByLabel('Поручение',{exact:true}).click()
     await rail.getByText(name, { exact: true }).click()
     if (name === 'Составить КП' || name === 'АОСР на Ф-2') { await openChatDraft(page); await expect(page.getByRole('dialog')).toContainText(needle, { timeout: 40000 }) }
     else await expect(page.getByTestId('chat-turn').last()).toContainText(needle, {timeout:40000})
