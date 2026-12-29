@@ -65,6 +65,13 @@ class CertificateNumber(unittest.TestCase):
         self.assertTrue(all(r["sourceStatus"]=="review" for r in result["sources"]))
         self.assertEqual(c.get(p+"/docs/"+doc["id"]).json()["status"],"review")
 
+    def test_normal_inflection_for_material_without_dimensions(self):
+        d=cert("a","C-2361","Наименование продукции: сталь горячекатаная")
+        kind,answer,refs=lookup(graph([d],"Какой номер сертификата качества для стали горячекатаной?"))
+        self.assertEqual(kind,"answer")
+        self.assertIn("C-2361",answer)
+        self.assertTrue(refs)
+
     def test_other_query_not_intercepted(self):
         self.assertIsNone(lookup(graph([cert("a","C-2361")],"Какой сертификат качества требуется на материал?")))
         self.assertIsNone(lookup(graph([cert("a","C-2361")],"Сколько арматуры смонтировано?")))

@@ -22,7 +22,7 @@ def dims(value):
 # fuzzy similarity to serial numbers or generic unrelated steel products.
 def material_terms(text):
     roots={"арматурный":"арматур","арматурная":"арматур","арматурное":"арматур",
-           "бетонный":"бетон","бетонная":"бетон","стальной":"сталь","стальная":"сталь"}
+           "бетонный":"бетон","бетонная":"бетон","стальной":"сталь","стальная":"сталь","стал":"сталь"}
     result=set()
     for t in matching.terms(text):
         t=roots.get(t,t)
