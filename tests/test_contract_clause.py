@@ -1,0 +1,96 @@
+"""Contract clause readouts stay literal, scoped and visibly preliminary."""
+import unittest
+from copy import deepcopy
+from unittest.mock import patch
+
+from server.contract_clause import information_readout, total_readout
+from server.evidence import Evidence
+from server.quantities import cost
+from test_shared_library import project, session, upload
+
+
+def source(doc_id="contract", status="review", kind="subcontract"):
+    text=[
+        "Договор субподряда № С-418",
+        "ООО «Омега» (далее — «Подрядчик»), и",
+        "ООО «Меридиан» (далее — «Субподрядчик») заключили договор.",
+        "3. Цена договора и порядок расчётов",
+        "3.1. Цена договора согласно приложению № 2 является",
+        "предельной и составляет 12 345 600 (двенадцать миллионов) рублей 00",
+        "копеек, без учёта НДС, который начисляется дополнительно.",
+        "3.2. Аванс составляет 1 234 560 рублей.",
+        "8. Адреса и платежные реквизиты сторон",
+    ]
+    rows=[dict(ref=f"Стр. 1 · {i}",text=t) for i,t in enumerate(text,1)]
+    rows += [dict(ref="Стр. 2 · 1",text="ООО «Омега» ООО «Меридиан»"),
+             dict(ref="Стр. 2 · 2",text="ИНН: 12345 ИНН: 98765")]
+    return dict(id=doc_id,name=doc_id+".pdf",scope="project",kind=kind,
+                status=status,version=1,revision="rev-"+doc_id,digest="fake",
+                blocks=["site"],lines=rows,facts=[],warnings=[],uncertain=[],ocr=True,
+                pdf_coverage=dict(total=2,completed=2,incomplete=[]))
+
+
+def graph(docs, q="Какая общая цена по договору?"):
+    p=dict(id="synthetic",blocks=[dict(id="root",type="project",name="Город"),
+                                 dict(id="site",type="object",name="Площадка")],
+           links=[],docs=docs)
+    return Evidence(p,q)
+
+
+class ContractClause(unittest.TestCase):
+    def test_pending_scanned_total_across_adjacent_rows(self):
+        g=graph([source()])
+        answer, refs=cost(g,[])
+        self.assertIn("12 345 600 рублей",answer)
+        self.assertIn("без учёта НДС",answer)
+        self.assertIn("сверьте оригинал",answer)
+        self.assertNotIn("1 234 560",answer)
+        self.assertTrue(all(r["provisional"] for r in refs))
+        self.assertEqual([r["ref"] for r in refs],
+                         ["Стр. 1 · 5","Стр. 1 · 6","Стр. 1 · 7"])
+        self.assertFalse(g.docs)  # no graph fact promotion
+
+    def test_never_use_unrelated_amount_or_work_query(self):
+        doc=source()
+        doc["lines"][4]["text"]="3.1. Аванс согласно приложению № 2 является"
+        self.assertIsNone(total_readout(graph([doc])))
+        self.assertIsNone(total_readout(graph([source()], "Сколько стоит монтаж кабелей по договору?")))
+        doc=source()
+        doc["lines"][6]["ref"]="Стр. 2 · 1"
+        doc["lines"][5]["ref"]="Стр. 1 · 15" # physically discontinuous rows
+        self.assertIsNone(total_readout(graph([doc])))
+
+    def test_unreviewed_amendments_and_competing_scans_fail_closed(self):
+        self.assertIsNone(total_readout(graph([source(),source("other")])))
+        self.assertIsNone(total_readout(graph([source(),source("change",kind="amendment")])))
+        doc=source();doc["pdf_coverage"]["incomplete"]=[2]
+        self.assertIsNone(total_readout(graph([doc])))
+        doc=source();doc["scope"]="knowledge"
+        self.assertIsNone(total_readout(graph([doc])))
+
+    def test_direct_party_query_has_formal_roles_and_original_rows(self):
+        q="Кто стороны договора?"
+        answer,refs=information_readout(graph([source()],q))
+        self.assertIn("Подрядчик: ООО «Омега»",answer)
+        self.assertIn("Субподрядчик: ООО «Меридиан»",answer)
+        self.assertNotIn("Заказчик:",answer)
+        self.assertTrue(all(r["provisional"] for r in refs))
+
+    def test_requisites_dont_assign_flattened_ocr_digits(self):
+        answer,refs=information_readout(graph([source()],"Какие реквизиты сторон договора?"))
+        self.assertIn("странице 2",answer)
+        self.assertNotIn("12345",answer)
+        self.assertNotIn("98765",answer)
+        self.assertTrue(any(r["ref"]=="Стр. 2" for r in refs))
+
+    def test_api_new_unreviewed_native_contract_clauses(self):
+        c=session(); p=project(c,"Новый объект")
+        raw="""Договор субподряда № С-22
+Цена договора в соответствии с приложением составляет 18 765 432 рубля без НДС."""
+        d=upload(c,p,"Договор субподряда.txt",raw.encode(),"project","site","subcontract",confirm=False)
+        with patch("server.providers.ask",side_effect=AssertionError), patch("server.providers.remote",side_effect=AssertionError):
+            result=c.post(p+"/command",json={"query":"Какая общая цена по договору?"}).raise_for_status().json()["result"]
+        self.assertIn("18 765 432 рубля",result["answer"],result)
+        self.assertTrue(result["sources"])
+        self.assertTrue(result["sources"][0]["provisional"])
+        self.assertEqual(c.get(p+"/docs/"+d["id"]).json()["status"],"review")

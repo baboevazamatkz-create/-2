@@ -571,6 +571,12 @@ def contractual_timing(con, graph):
 
 
 def search_result(con, graph, principal, model_proposal=()):
+    from .contract_clause import total_readout, information_readout
+    literal = total_readout(graph) or information_readout(graph, con)
+    if literal is not None:
+        answer, sources = literal
+        return Result(kind="answer", intent="search", answer=answer, sources=sources,
+                      method="Локально · положения договора")
     contract_result = contractual_timing(con, graph)
     if contract_result is not None:
         return contract_result
