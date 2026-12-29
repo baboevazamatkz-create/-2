@@ -25,6 +25,39 @@ class ArbitraryNativeAct(unittest.TestCase):
         self.assertNotIn('монтаже опоры',text)
         self.assertEqual(c.get(p+'/docs/'+card['id']+'/file').content,raw)
 
+    def test_package_followup_cannot_be_redirected_to_same_named_custom_form(self):
+        c=session();p=project(c,'Объект Комплект')
+        act=word('Акт испытаний материалов','Объект: {{Объект}}','Материал: {{Материал}}')
+        uploaded=c.post(p+'/upload',params={'scope':'organization','block':'company'},
+                        files={'file':('Акт испытаний материалов.docx',act)}).raise_for_status().json()
+        r=c.post(p+'/command',json={'query':'Составь акт испытаний материалов на кабель','automatic':True}).raise_for_status().json()
+        active=r['project']['drafts'][0]
+        self.assertTrue(active.get('artifact'),(active.get('warnings'),active.get('failure')))
+        self.assertEqual(active['activeTemplate'],uploaded['uploaded'])
+        packet=upload(c,p,'Комплект ПТО.docx',word('Комплект ПТО','Объект: {{Объект}}'),
+                      'organization','company','custom_form',confirm=True)
+        # This is an actual available custom form with the requested name.
+        self.assertEqual(packet['kind'],'custom_form')
+        for q in ('Собери комплект ПТО','Пришли комплект ПТО'):
+            r=c.post(p+'/command',json={'query':q,'automatic':True}).raise_for_status().json()
+            self.assertEqual(r['result']['intent'],'package',r['result'])
+            self.assertEqual(r['result']['kind'],'package',r['result'])
+            self.assertEqual(r['result']['draft'],active['id'])
+            self.assertEqual(len(r['project']['drafts']),1)
+            self.assertEqual(c.get(p+'/orders/'+active['id']+'/package').status_code,200)
+        r=c.post(p+'/command',json={'query':'Отправь комплект ПТО заказчику','automatic':True}).raise_for_status().json()
+        self.assertEqual(r['result']['intent'],'restricted')
+        self.assertEqual(len(r['project']['drafts']),1)
+        # An explicit creation request for that same native form is different
+        # and retains genuine custom-form functionality.
+        r=c.post(p+'/command',json={'query':'Собери форму Комплект ПТО','automatic':True}).raise_for_status().json()
+        self.assertEqual(r['result']['intent'],'custom',r['result'])
+        self.assertEqual(r['result']['kind'],'draft')
+        self.assertEqual(len(r['project']['drafts']),2)
+        created=next(d for d in r['project']['drafts'] if d['id']==r['result']['draft'])
+        self.assertEqual(created['activeTemplate'],packet['id'])
+        self.assertNotEqual(created['id'],active['id'])
+
     def test_confirmed_generic_act_must_not_reuse_old_value(self):
         c=session();p=project(c,'Объект Кедр')
         title='Акт входного контроля материалов'

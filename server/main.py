@@ -1212,7 +1212,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         table_report = {}
         if data.formChoice:
             require(
-                not data.task and not data.proposal and intent != "restricted",
+                not data.task and not data.proposal and intent not in {"restricted", "package", "download"},
                 "Подтверждение формы применяется только к новому черновику",
                 409,
             )
@@ -1235,7 +1235,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                     method = "Автоматическая производная разметка из письма собственной организации"
                 correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
         elif (not data.task and not data.proposal
-              and intent not in {"restricted","correspondence","offer","spec"}
+              and intent not in {"restricted","correspondence","offer","spec","package","download"}
               and (matching.creation(query) or order_sample.wants(query))):
             specimen_graph=workflow.Evidence(view,query)
             direct=any(

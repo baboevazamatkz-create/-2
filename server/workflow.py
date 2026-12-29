@@ -196,6 +196,12 @@ def classify(query):
         if re.match(r"спецификац\w*\b", tail):
             return "spec"
         if re.match(r"(?:комплект|архив|пакет|zip)\b", tail) and re.search("собер", text):
+            # "Собери форму Комплект ПТО" or an explicitly named sample
+            # creates a document, unlike an unqualified "Собери комплект ПТО".
+            if matching.form_reference(query) or re.match(
+                r"(?:пожалуйста[, ]+)?собер(?:и|ите)\s+(?:форму|бланк|шаблон)\b", text
+            ):
+                return "search"
             return "package"
         if re.match(r"(?:из того|по имеющимся|с пропусками|как есть|пустым)\b", tail) or re.search(
             r"с пропусками|неполны|остальное.*допиш|без дат",tail
@@ -693,7 +699,13 @@ def execute(
     require(not cmd.task or active, "Неизвестное поручение", 404)
     if cmd.task:
         p["activeTask"] = cmd.task
-    if table_template:
+    if intent in {"package", "download"}:
+        # Local delivery is a follow-up to the active, scoped artifact.
+        # A similarly named native form must never redirect it into a new
+        # document, even when the user says "собери комплект".
+        require(not (table_template or confirmed_form),
+                "Для выгрузки выберите существующее поручение, а не новый бланк.", 409)
+    elif table_template:
         intent, method = "custom", "Производная разметка заполненной формы · только черновик"
     elif confirmed_form:
         intent, method = "custom", "Явно подтверждённая форма и карта полей"
