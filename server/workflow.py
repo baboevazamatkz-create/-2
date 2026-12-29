@@ -172,6 +172,9 @@ def classify(query):
         r"\b(удали\w*|разошли|подпиши\w*|утверд\w*|оплати\w*|отправ\w*|опубликуй\w*)\b",
         text,
     ):
+        from .contract_terms import read_only_obligation_question
+        if read_only_obligation_question(query):
+            return "search"
         return "restricted"
     # Classify an explicit *deliverable*, not an incidental word in its subject.
     # A report about letters is not an outgoing letter; a register of acts
@@ -203,6 +206,9 @@ def classify(query):
             return "checklist"
         # Keep the model available for selecting an approved custom form.
         # No generic fixed-document choice from words in the work description.
+        return "search"
+    from .contract_terms import read_only_contract_question
+    if read_only_contract_question(query):
         return "search"
     if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
         return "advance"
@@ -536,6 +542,10 @@ CONTRACT_KINDS = {"contract", "subcontract", "amendment"}
 
 
 def contractual_timing(con, graph):
+    from .contract_terms import readout
+    literal = readout(graph)
+    if literal is not None:
+        return Result(intent="search", method="Локально · положения договора", **literal)
     query = norm(graph.query)
     if not (CONTRACT_WORD.search(query) and TIMING_WORD.search(query) and OBLIGATION_WORD.search(query)):
         return None
