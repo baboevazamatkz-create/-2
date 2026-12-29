@@ -655,7 +655,7 @@ def search_result(con, graph, principal, model_proposal=()):
                           answer=provisional.render(pending), sources=pending,
                           method=provisional.METHOD)
     return Result(
-        kind="answer",
+        kind="clarify" if answer == rag.IDENTITY_UNKNOWN else "answer",
         intent="search",
         answer=answer,
         sources=sources,
