@@ -76,6 +76,20 @@ class NovelLocalModel(unittest.TestCase):
             ):
                 self.assert_safe(self.ask())
 
+    def test_common_supplier_paraphrases_are_deterministic_and_isolated(self):
+        for prefix in ("Кто снабжал деталями для", "Какая организация поставляла материалы для",
+                       "Кем доставлены комплектующие для"):
+            with self.subTest(prefix=prefix), patch.object(local_intent,"complete",side_effect=AssertionError):
+                self.question=prefix+" установки воздушного затвора З-"+self.nonce+"?"
+                result=self.ask()
+                self.assertIn(self.supplier,result["answer"])
+                self.assertNotEqual(result["method"],local_intent.METHOD)
+                self.assertEqual({s["doc"] for s in result["sources"]},{self.link})
+        # A related but distinct oversight question must not infer supplier.
+        from server import semantic_lookup
+        self.assertFalse(semantic_lookup.natural_mentions("Кто обеспечивал контроль для установки?",[]))
+        self.assertFalse(semantic_lookup.natural_mentions("Кто обеспечивал для установки?",[]))
+
     def test_native_fallback_retains_answer_in_unstructured_prose(self):
         who = "Фиктивный инженер Романов"
         work = "настройка клапана К-" + self.nonce
@@ -92,11 +106,12 @@ class NovelLocalModel(unittest.TestCase):
         self.assertEqual(reply["sources"][0]["doc"], doc["id"])
 
     def test_valid_local_proposal_is_grounded(self):
+        self.question="Чьими поставками снабжалась установка воздушного затвора З-"+self.nonce+"?"
         with patch.object(local_intent, "verify_installation", return_value=True):
             self.enable()
         with patch.object(local_intent, "available", return_value=True), patch.object(
             local_intent, "complete",
-            return_value='{"mentions":[{"key":"Поставщик","phrase":"Кто снабжал деталями"}]}',
+            return_value='{"mentions":[{"key":"Поставщик","phrase":"Чьими поставками снабжалась"}]}',
         ):
             self.assert_grounded(self.ask())
 
@@ -106,6 +121,7 @@ class NovelLocalModel(unittest.TestCase):
     )
     @synthetic_model_diagnostics
     def test_native_supplier_paraphrase(self):
+        self.question="Чьими поставками снабжалась установка воздушного затвора З-"+self.nonce+"?"
         self.enable()
         self.assert_grounded(self.ask())
 
