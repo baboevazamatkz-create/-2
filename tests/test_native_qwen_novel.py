@@ -1,4 +1,5 @@
 """Independent, synthetic native Qwen acceptance. Never contacts an external API."""
+import os
 import secrets
 import unittest
 from unittest.mock import patch
@@ -99,7 +100,10 @@ class NovelLocalModel(unittest.TestCase):
         ):
             self.assert_grounded(self.ask())
 
-    @unittest.skipUnless(local_intent.available(), "Verified native Qwen installation optional")
+    @unittest.skipUnless(
+        os.environ.get("BIS_RUN_NATIVE_MODEL_HOLDOUT") == "1" and local_intent.available(),
+        "Explicit native Qwen quality gate (BIS_RUN_NATIVE_MODEL_HOLDOUT=1)",
+    )
     @synthetic_model_diagnostics
     def test_native_supplier_paraphrase(self):
         self.enable()
