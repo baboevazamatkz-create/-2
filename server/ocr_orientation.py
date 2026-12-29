@@ -67,3 +67,18 @@ def better_recognition(candidate, previous):
         return True
     # Never replace a mostly legible page with a tiny recognizable fragment.
     return count >= old_count * .25 and (mean + 25 * high) > (old_mean + 25 * old_high) + 8
+
+
+def needs_layout_retry(quality):
+    """A standalone scan may not be a single text block (logos, side columns)."""
+    mean, high, count = quality
+    return bool(count and (mean < 82 or high < .78))
+
+
+def better_layout_recognition(candidate, previous):
+    """Require materially better confidence while retaining nearly all text.
+
+    A sharp crop or sparse text fragment must not displace a complete scan.
+    Layout selection remains an OCR heuristic, not confirmation of facts.
+    """
+    return candidate[2] >= previous[2] * .85 and better_recognition(candidate, previous)

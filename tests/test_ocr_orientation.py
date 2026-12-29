@@ -43,6 +43,35 @@ def image_pdf(image):
 
 @unittest.skipUnless(shutil.which("tesseract") and (DATA / "rus.traineddata").exists(), "local Russian OCR required")
 class OCRRotationHoldout(unittest.TestCase):
+    def test_standalone_layout_retry_requires_coverage_and_preserves_uncertainty(self):
+        from types import SimpleNamespace
+        from server.ocr_orientation import better_layout_recognition
+        self.assertFalse(better_layout_recognition((99., 1., 42), (68., .56, 500)))
+        self.assertTrue(better_layout_recognition((86., .9, 490), (68., .56, 500)))
+        # A mixed logo/heading is misread in block mode. Auto layout yields
+        # a materially better full image, not a fabricated per-word fusion.
+        def output(rows):
+            lines=["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"]
+            for n,(text,confidence) in enumerate(rows,1):
+                for i,w in enumerate(text.split(),1):
+                    lines.append(f"5\t1\t1\t1\t{n}\t{i}\t20\t20\t50\t20\t{confidence}\t{w}")
+            return SimpleNamespace(stdout=("\n".join(lines)+"\n").encode())
+        body="Прокат круглый. Проверка технических условий выполнена в лаборатории."
+        bad=[("Непрочитанный заголовок 9471",60),(body,72)]
+        good=[("Сертификат качества № M-9471",93),(body,91)]
+        modes=[]
+        def run(cmd,**kwargs):
+            mode=cmd[cmd.index("--psm")+1];modes.append(mode)
+            return output(bad if mode=="6" else good)
+        image=sample_scan();raw=io.BytesIO();image.save(raw,format="JPEG")
+        with patch("server.ocr_orientation.orientation_candidates",return_value=(0,)),patch("server.extraction.subprocess.run",side_effect=run):
+            result=Reader().read("jpg",raw.getvalue())
+        self.assertEqual(modes,["6","3"])
+        self.assertTrue(result["ocr"])
+        self.assertTrue(any("M-9471" in l["text"] for l in result["lines"]))
+        self.assertFalse(any("Непрочитанный" in l["text"] for l in result["lines"]))
+        self.assertTrue(all(f["state"]=="pending" for f in result["facts"]))
+
     def assert_scan(self, pdf, max_calls):
         reader = Reader()
         result = reader.read("pdf", pdf)

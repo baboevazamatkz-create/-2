@@ -72,6 +72,66 @@ class CertificateNumber(unittest.TestCase):
         self.assertIn("C-2361",answer)
         self.assertTrue(refs)
 
+    def test_product_size_pair_and_contiguous_standalone_scan(self):
+        doc=cert("a","M-6420")
+        doc["lines"]=[dict(ref="Скан · 1",text="Сертификат качества № M-6420"),
+                      dict(ref="Скан · 2",text="Труба сварная"),
+                      dict(ref="Скан · 3",text="Ø168х6,00 ГОСТ 1111")]
+        wrong=cert("b","M-9981","Труба сварная 168х60 мм")
+        split=cert("c","M-9992","Труба диаметром 168 мм; толщина 6 мм")
+        kind,answer,refs=lookup(graph([doc,wrong,split],"Какой номер сертификата качества на трубу 168х6?"))
+        self.assertEqual(kind,"answer");self.assertIn("M-6420",answer)
+        self.assertEqual({r["ref"] for r in refs},{"Скан · 1","Скан · 2","Скан · 3"})
+        self.assertTrue(all(r["provisional"] for r in refs))
+        self.assertNotIn("M-9981",answer);self.assertNotIn("M-9992",answer)
+        # Disjoint source lines must not be silently joined.
+        doc["lines"][2]["ref"]="Скан · 5"
+        kind,answer,_=lookup(graph([doc],"Какой номер сертификата качества на трубу 168х6?"))
+        self.assertEqual(kind,"clarify");self.assertNotIn("M-6420",answer)
+
+    def test_size_in_filename_only_is_not_a_material_fact(self):
+        doc=cert("a","P-2744","Труба 89х4,5 мм");doc["name"]="Труба 89х4.jpg"
+        kind,answer,refs=lookup(graph([doc],"Какой номер сертификата качества на трубу 89х4?"))
+        self.assertEqual(kind,"clarify");self.assertIn("P-2744",answer)
+        self.assertIn("не подтверждено",answer)
+        self.assertTrue(all(r["provisional"] for r in refs))
+
+    def test_scan_header_split_and_common_product_inflection(self):
+        doc=cert("a","X-6671")
+        doc["lines"]=[dict(ref="Скан · 1",text="СЕРТИФИКАТ СООТВЕТСТВИЯ"),
+                      dict(ref="Скан · 2",text="№ X-6671"),
+                      dict(ref="Скан · 8",text="Элементы колодцев канализационных")]
+        kind,answer,refs=lookup(graph([doc],"Какой номер сертификата на колодцы?"))
+        self.assertEqual(kind,"answer");self.assertIn("X-6671",answer)
+        self.assertEqual({r["ref"] for r in refs},{"Скан · 1","Скан · 2","Скан · 8"})
+
+    def test_three_scan_rows_only_if_product_description_continues(self):
+        doc=cert("a","F-8841")
+        doc["lines"]=[dict(ref="Скан · 1",text="Сертификат качества № F-8841"),
+                      dict(ref="Скан · 7",text="Труба сварная"),
+                      dict(ref="Скан · 8",text="стальная прямошовная ст10"),
+                      dict(ref="Скан · 9",text="Ø114х5,0 ГОСТ 1111")]
+        kind,answer,refs=lookup(graph([doc],"Какой номер сертификата качества на трубу 114х5?"))
+        self.assertEqual(kind,"answer");self.assertIn("F-8841",answer)
+        self.assertEqual(len(refs),4)
+        doc["lines"][2]["text"]="Другой материал"
+        self.assertEqual(lookup(graph([doc],"Какой номер сертификата качества на трубу 114х5?"))[0],"clarify")
+
+    def test_registration_number_below_exact_conformity_title(self):
+        doc=cert("a","not used")
+        doc["lines"]=[dict(ref="Скан · 3",text="СЕРТИФИКАТ СООТВЕТСТВИЯ"),
+                      dict(ref="Скан · 4",text="Регистрационный номер РОСС ZZ.001.P1234.002"),
+                      dict(ref="Скан · 6",text="ОРГАН ПО СЕРТИФИКАЦИИ № ZZ.5555"),
+                      dict(ref="Скан · 8",text="Элементы колодцев канализационных")]
+        kind,answer,refs=lookup(graph([doc],"Какой номер сертификата на колодцы?"))
+        self.assertEqual(kind,"answer");self.assertIn("РОСС ZZ.001.P1234.002",answer);self.assertNotIn("ZZ.5555",answer)
+        self.assertTrue(all(r["provisional"] for r in refs))
+        doc["uncertain"]=["Скан · 4"]
+        kind,answer,_=lookup(graph([doc],"Какой номер сертификата на колодцы?"))
+        self.assertEqual(kind,"clarify");self.assertIn("ненадёжно",answer)
+        doc["lines"][1]["ref"]="Скан · 5"
+        self.assertEqual(lookup(graph([doc],"Какой номер сертификата на колодцы?"))[0],"clarify")
+
     def test_other_query_not_intercepted(self):
         self.assertIsNone(lookup(graph([cert("a","C-2361")],"Какой сертификат качества требуется на материал?")))
         self.assertIsNone(lookup(graph([cert("a","C-2361")],"Сколько арматуры смонтировано?")))

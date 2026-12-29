@@ -509,7 +509,7 @@ class Reader:
         if len(self.items) > 1000:
             raise ValueError("Разделите ведомость на части до 1000 позиций.")
 
-    def image(self, image, ref, first=1):
+    def image(self, image, ref, first=1, *, layout_retry=False):
         self.ocr = True
         remaining = self.ocr_deadline - time.monotonic()
         if self.ocr_calls >= 12 or remaining < 2:
@@ -521,7 +521,8 @@ class Reader:
         image.thumbnail((2700, 2700))
         from .ocr_orientation import (
             orientation_candidates, recognition_quality, weak_recognition,
-            needs_orientation_retry, better_recognition,
+            needs_orientation_retry, better_recognition, needs_layout_retry,
+            better_layout_recognition,
         )
         cmd = [
             "tesseract", "stdin", "stdout", "--tessdata-dir", str(DATA),
@@ -533,7 +534,7 @@ class Reader:
         # Multiple candidate orientations share the old per-image time cap and
         # each attempt is charged to the existing worker OCR call budget.
         image_deadline = min(self.ocr_deadline, time.monotonic() + 18)
-        groups, quality = {}, (0., 0., 0)
+        groups, quality, chosen_angle = {}, (0., 0., 0), 0
         for attempt, angle in enumerate(orientation_candidates(image)):
             remaining = image_deadline - time.monotonic()
             if self.ocr_calls >= 12 or remaining < 2:
@@ -569,7 +570,36 @@ class Reader:
                 candidate.setdefault(tuple(parts[1:5]), []).append((parts[11], float(parts[10])))
             candidate_quality = recognition_quality(candidate)
             if not attempt or better_recognition(candidate_quality, quality):
-                groups, quality = candidate, candidate_quality
+                groups, quality, chosen_angle = candidate, candidate_quality, angle
+        # The default single-block mode can merge logos and headings in
+        # standalone document scans. Try automatic page segmentation once,
+        # on the chosen orientation, within the same deadline and call budget.
+        # Never mix two competing OCR layouts or create more confident facts
+        # from a cropped fragment. PDF/table-region paths remain unchanged.
+        remaining = image_deadline - time.monotonic()
+        if layout_retry and needs_layout_retry(quality) and self.ocr_calls < 12 and remaining >= 3:
+            oriented = image.rotate(chosen_angle, expand=True) if chosen_angle else image
+            out = io.BytesIO()
+            oriented.convert("RGB").save(out, format="PNG")
+            remaining = image_deadline - time.monotonic()
+            if remaining >= 2:
+                self.ocr_calls += 1
+                try:
+                    alternative = cmd.copy()
+                    alternative[alternative.index("--psm") + 1] = "3"
+                    proc = subprocess.run(alternative, input=out.getvalue(), capture_output=True,
+                                          timeout=remaining, check=True,
+                                          env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+                    candidate = {}
+                    for row in proc.stdout.decode().splitlines()[1:]:
+                        parts = row.split("\t", 11)
+                        if len(parts) == 12 and parts[0] == "5" and parts[11].strip():
+                            candidate.setdefault(tuple(parts[1:5]), []).append((parts[11], float(parts[10])))
+                    candidate_quality = recognition_quality(candidate)
+                    if better_layout_recognition(candidate_quality, quality):
+                        groups, quality = candidate, candidate_quality
+                except (subprocess.SubprocessError, OSError, ValueError):
+                    pass  # The first complete recognition remains usable.
         weak = weak_recognition(quality)
         if weak:
             self.warnings.add(ref + " · низкая уверенность OCR: текст прочитан ненадёжно, сверьте оригинал")
@@ -1042,7 +1072,7 @@ class Reader:
             image = Image.open(stream)
             if image.width * image.height > 22_000_000:
                 raise ValueError("Слишком большое изображение")
-            self.image(ImageOps.exif_transpose(image), "Скан")
+            self.image(ImageOps.exif_transpose(image), "Скан", layout_retry=True)
         else:
             try:
                 value = data.decode("utf-8-sig")
