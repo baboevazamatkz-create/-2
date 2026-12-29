@@ -17,8 +17,9 @@ UNIT = re.compile(r"(?:единица измерения|ед\.? изм\.?|ед�
 ACTUAL = re.compile(r"выполнен(?:о|ные|ных|ных работ)|фактическ\w*")
 QUANTITY = re.compile(r"количество|кол-во|объем")
 EXCLUDED = re.compile(r"стоимост|цен[аыу]|сумм|руб|остаток|план|по смете|нарастающ|оплачен|норматив")
+COLUMN = re.compile(r"\b(?:колонк[ауеи]|столбец|столбц[ае])\s+([a-z]{1,3})\b",re.I)
 MONTH = re.compile(r"\b(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йяе]|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)(?:\s+(\d{4}))?")
-STOP = terms("какой какая какое каков какова сколько фактический фактических фактически фактического общий итоговый объем объём количество выполнено выполненных выполненные работ работы работу по в на из за с и journal журнал кс 6 покажи укажи составляет составляет ли было сделано есть года год период месяц учета учёта отчетный отчётный")
+STOP = terms("какой какая какое каков какова сколько фактический фактических фактически фактического общий итоговый объем объём количество выполнено выполненных выполненные работ работы работу по в на из за с и journal журнал кс 6 покажи укажи составляет составляет ли было сделано есть года год период месяц учета учёта отчетный отчётный файле файл журнале")
 GENERIC = terms("монтаж монтажных монтажные работы строительные строительных общестроительные исполнительные выполненных работы все всего")
 SUMMARY = re.compile(r"^(?:итого|всего|в т\.ч\.|раздел|подраздел)\b")
 
@@ -76,6 +77,7 @@ def scan(data):
     from .extraction import xlsx_visibility
     records = []
     incomplete = False
+    recognized = False
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         infos = z.infolist()
         if (len(infos)>1500 or sum(i.file_size for i in infos)>60_000_000
@@ -143,6 +145,7 @@ def scan(data):
                                 continue
                             cols.append((c, " / ".join(chain)))
                         if cols:
+                            recognized=True
                             active=(nc,uc,depth,cols,r)
                         continue
                     if not active or r<=active[2]:
@@ -163,10 +166,10 @@ def scan(data):
                     records.append({"name":name,"unit":unit,"ref":f"{sheet.title} · строка {r}","cols":vals,
                                     "headers":[f"{sheet.title} · строка {h}" for h in range(headrow,depth+1) if any(cells.get((h,c)) is not None for c in range(1,(sheet.max_column or MAX_COLS)+1))]})
                     if len(records)>=MAX_RECORDS:
-                        return {"records":records,"incomplete":True}
+                        return {"records":records,"incomplete":True,"recognized":recognized}
         finally:
             book.close()
-    return {"records":records,"incomplete":incomplete}
+    return {"records":records,"incomplete":incomplete,"recognized":recognized}
 
 
 def _run(data, timeout=35):
@@ -182,7 +185,9 @@ def select(query, records, incomplete=False):
     if re.search(r"остаток|остал|по смете|планов", label(query)):
         return "clarify","Уточните, нужен фактический объём, остаток или плановый объём.",[]
     p=period(query)
+    requested_cols={m[1].upper() for m in COLUMN.finditer(query)}
     q=MONTH.sub(" ",label(query))
+    q=COLUMN.sub(" ",q)
     q=re.sub(r"\b(?:по|в|из)\s+кс[- ]?6а?\b"," ",q)
     subject=terms(q)-STOP-GENERIC
     if len(subject)<2:
@@ -197,6 +202,8 @@ def select(query, records, incomplete=False):
         return "clarify","Не удалось однозначно определить строку выполненных работ. Уточните вид работ, журнал или период.",matches[:4]
     row=matches[0]
     candidates=row["cols"]
+    if requested_cols:
+        candidates=[c for c in candidates if c["column"] in requested_cols]
     if p:
         candidates=[c for c in candidates if all(any(m==n and (not y or y==z) for n,z in period(c["header"])) for m,y in p)]
     if len(candidates)!=1 or not candidates[0]["amount"]:
@@ -208,6 +215,13 @@ def select(query, records, incomplete=False):
     return "answer",f'В журнале выполненных работ указано: {amount} {unit} ({col["header"]}, колонка {col["column"]}).',matches
 
 
+def _hint(doc):
+    # Extracted visible lines only route candidates. Original bytes still prove rows.
+    lines=[label(line.get("text")) for line in doc.get("lines",[])[:500]]
+    return any(ACTUAL.search(line) and any(QUANTITY.search(v) for v in lines[max(0,i-4):i+5])
+               for i,line in enumerate(lines))
+
+
 def readout(con,graph):
     if not gate(graph.query):
         return None
@@ -216,11 +230,20 @@ def readout(con,graph):
     from fastapi import HTTPException
     if graph.blocked or graph.conflicts:
         return None
-    records=[]; incomplete=False
+    records=[]; incomplete=False; recognized=False
     replaced={d.get("replaces") for d in graph.p["docs"] if d.get("replaces")}
     candidates=[d for d in [*graph.docs,*graph.pending] if d.get("scope")=="project"
                 and d["id"] not in replaced and current_document(graph.p["id"],d)
                 and d.get("kind") in {"record","journal","other"} and str(d.get("name","")).lower().endswith(".xlsx")]
+    query=graph.query
+    # An explicitly named workbook is a scope restriction, not evidence.
+    named=[d for d in candidates if re.search(r"(?<!\w)"+re.escape(d["name"])+r"(?!\w)",query,re.I)]
+    if named:
+        candidates=named
+        for d in named:
+            query=re.sub(re.escape(d["name"])," ",query,flags=re.I)
+    else:
+        candidates=[d for d in candidates if d["kind"] in {"record","journal"} or _hint(d)]
     if not candidates:
         return None
     if len(candidates)>8:
@@ -236,6 +259,7 @@ def readout(con,graph):
                 incomplete=True; break
             parsed=_run(data,timeout=min(remaining,15))
             incomplete |= parsed["incomplete"]
+            recognized |= parsed["recognized"]
             lines={v["ref"]:v["text"] for v in doc.get("lines",[]) if "ref" in v and "text" in v}
             for rec in parsed["records"]:
                 if rec["ref"] not in lines or any(h not in lines for h in rec["headers"]):
@@ -245,9 +269,9 @@ def readout(con,graph):
                 records.append(rec)
         except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError, HTTPException):
             incomplete=True
-    if not records and not incomplete:
+    if not recognized and not records and not incomplete:
         return None  # Not a native execution-grid question; leave ordinary evidence lookup intact.
-    kind,answer,matches=select(graph.query,records,incomplete)
+    kind,answer,matches=select(query,records,incomplete)
     return {"kind":kind,"answer":answer,"sources":list({(s["doc"],s["ref"]):s for m in matches for s in m["sources"]}.values())[:8]}
 
 

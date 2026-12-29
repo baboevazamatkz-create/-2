@@ -44,6 +44,8 @@ def test_duplicate_period_or_work_and_unknown_total_never_sum():
     q="Какой фактический объём укладки каменного бордюра за май 2025?"
     kind,text,_=select(q,scan(workbook(second=True))["records"])
     assert kind=="clarify" and "25 м" in text and "30 м" in text
+    chosen=select(q+" колонка F",scan(workbook(second=True))["records"])
+    assert chosen[0]=="answer" and "25 м" in chosen[1]
     assert select(q,scan(workbook(duplicate=True))["records"])[0]=="clarify"
     assert select("Какой фактический объём монтажных работ?",scan(workbook())["records"])[0]=="clarify"
 
