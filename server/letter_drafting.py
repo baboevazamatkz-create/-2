@@ -13,6 +13,7 @@ from .documents import FORMS
 from .evidence import current_document
 
 METHOD = "Локальная Qwen3-4B · автоматически составленный черновик"
+EXTERNAL_METHOD = "Внешняя модель · проверенная формулировка запроса"
 GROUNDED_METHOD = "Локальный черновик · точные просьбы и найденные выдержки"
 COMPACT_METHOD = "Локальная Qwen3-4B · структура просьб и точные выдержки"
 NEUTRAL_METHOD = "Локальный нейтральный черновик · точная тема поручения"
@@ -596,14 +597,15 @@ def current(graph, selected, value, meta):
     """Recheck live authorized context on assembly and every artifact reissue."""
     if not isinstance(meta, dict) or graph.blocked or graph.conflicts or not selected:
         return False
-    if (meta.get("method") not in {METHOD, COMPACT_METHOD, GROUNDED_METHOD, NEUTRAL_METHOD, LITERAL_METHOD} or meta.get("queryDigest") != digest(graph.query)
+    if (meta.get("method") not in {METHOD, EXTERNAL_METHOD, COMPACT_METHOD, GROUNDED_METHOD, NEUTRAL_METHOD, LITERAL_METHOD} or meta.get("queryDigest") != digest(graph.query)
             or meta.get("textDigest") != digest(value)
             or meta.get("template") != selected["id"]
             or meta.get("templateRevision") != selected["revision"]
             or meta.get("templateDigest") != selected["digest"]):
         return False
     sources = meta.get("sources")
-    if not isinstance(sources, list) or len(sources) > MAX_SOURCES:
+    if (not isinstance(sources, list) or len(sources) > MAX_SOURCES
+            or (meta.get("method") == EXTERNAL_METHOD and sources)):
         return False
     literal = meta.get("method") == LITERAL_METHOD
     if bool(meta.get("literal")) != literal or (literal and sources):

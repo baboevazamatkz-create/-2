@@ -314,7 +314,7 @@ function App({ initial }: { initial: State }) {
       return false
     }
   }
-  const command: Context['command'] = async (query, task, proposal, formChoice, stayInDraft = false) => {
+  const command: Context['command'] = async (query, task, proposal, formChoice, stayInDraft = false, externalChannel) => {
     if (busy || chatRunning.current || !query.trim()) return
     chatRunning.current = true
     setChatBusy(true)
@@ -336,13 +336,14 @@ function App({ initial }: { initial: State }) {
     try {
     let failure = 'Не удалось выполнить поручение. Повторите попытку.'
     const previous = chats[project]?.at(-1)?.result?.context
-    const next = await save('/command', { query, task, proposal, formChoice, context: previous || undefined, automatic: true, version: p.version }, 'POST', (message) => {failure=message}, true)
+    const next = await save(externalChannel?'/integrations/command':'/command', { query, task, proposal, formChoice, context: previous || undefined, automatic: true, version: p.version, ...(externalChannel?{channel:externalChannel,authorizeQueryTransfer:true}:{}) }, 'POST', (message) => {failure=message}, true)
     const result = next?.result
     if (!next || !result) {
       append({pending:false,error:failure})
       return
     }
-    append({pending:false,result})
+    const externalNotice=next.external ? ({validated:"Предложение внешней модели проверено ядром.",not_needed:"Задача решена ядром без внешнего запроса.",fallback:"Модель не дала допустимое предложение; использован локальный путь."} as Record<string,string>)[next.external.status] : undefined
+    append({pending:false,result,notice:externalNotice})
     const draft = next.project.drafts.find(d => d.id === result.draft)
     if ((result.kind === 'download' || result.kind === 'package') && draft?.artifact.sha256) {
       if (!live.current || activeState.current.project.id !== project || sessionKey() !== issuedSession) {

@@ -342,3 +342,48 @@ async def send(pid: str, data: Ask, owner: Owner, request: Request):
             fragments,
         )
     return {"id": key}
+
+
+class ExternalCommand(workflow.Command):
+    channel: Key
+    # A separate request, never a stored default or a silent model switch.
+    authorizeQueryTransfer: Literal[True]
+
+
+@router.post("/command")
+async def run_command(pid: str, data: ExternalCommand, owner: Owner, request: Request):
+    """Execute the same local pipeline with one optional, bounded provider plan."""
+    from . import external_command
+    from .main import _command
+
+    cmd = workflow.Command.model_validate(
+        data.model_dump(exclude={"channel", "authorizeQueryTransfer"})
+    )
+    with database() as con:
+        p = project(con, owner, pid)
+        require(cmd.version is None or p["version"] == cmd.version,
+                "Проект изменился. Обновите страницу.", 409)
+        config, secret = load(con, pid, data.channel, request)
+        require(config["protocol"] != "mcp", "Выберите языковую модель")
+        version = p["version"]
+    mode = external_command.operation(cmd, p)
+    mentions, letter, status = [], None, "not_needed"
+    if mode:
+        mentions, letter, status = await external_command.propose(
+            config, secret, cmd.query.strip(), mode
+        )
+        with database() as con:
+            project(con, owner, pid)
+            require(con.execute(
+                "SELECT 1 FROM connectors WHERE project=? AND id=?", (pid, data.channel)
+            ).fetchone(), "Подключение удалено", 409)
+    # Use the current authorized project transaction, not the earlier snapshot.
+    # Version guards the entire interval including external model wait.
+    cmd = cmd.model_copy(update={"version": version})
+    result = await asyncio.to_thread(
+        _command, pid, cmd, owner, request,
+        external_mentions=mentions, external_letter=letter,
+    )
+    result["external"] = {"operation": mode, "status": status,
+                          "queryOnly": True}
+    return result

@@ -974,6 +974,10 @@ def visual_technical_command(pid, data, owner, request, intent):
 
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
+    return _command(pid, data, owner, request)
+
+
+def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None):
     query = data.query.strip()
     if conversation.requested(query):
         # Explicit contextual references cannot fall through to a broad search,
@@ -1070,11 +1074,13 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     form_suggestion = (
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
-    proposal = local_intent.propose(query) if use_model and not form_candidates else []
+    proposal = (external_mentions or
+                (local_intent.propose(query) if use_model and not form_candidates else []))
     letter_fallback = (letter_drafting.neutral_plan(query) or letter_drafting.literal_plan(query)
                        if not letter_enabled and intent == "correspondence" and data.automatic
                        and not data.task and not data.proposal and not data.formChoice else None)
-    letter_plan = (letter_drafting.propose(query, letter_items) if letter_enabled else letter_fallback)
+    letter_plan = (external_letter if external_letter and not letter_items else
+                   (letter_drafting.propose(query, letter_items) if letter_enabled else letter_fallback))
     excerpt_candidates = []
     if excerpt_enabled and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
@@ -1252,7 +1258,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 correspondence_template=correspondence_template,
                 table_template=table_template,
                 letter_plan=letter_plan,
-                letter_attempted=letter_enabled or bool(letter_fallback),
+                letter_attempted=letter_enabled or bool(letter_plan),
             )
         if result.intent == "correspondence" and result.kind == "draft" and not result.answer and not letter_enabled:
             active_letter = next((d for d in view["drafts"] if d["id"] == result.draft), None)

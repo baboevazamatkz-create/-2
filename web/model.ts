@@ -283,6 +283,7 @@ export type State = {
   connected: boolean
   roles: string[]
   keys: string[]
+  external?: {operation:string;status:string;queryOnly:boolean}
   uploaded?: string
   duplicate?: boolean
 }
@@ -354,7 +355,7 @@ export type Context = {
   busy: boolean
   save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void, background?: boolean) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<boolean>
-  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
+  command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean, externalChannel?: string) => Promise<void>
   connected: (v: boolean) => void
   uploads: UploadJob[]
   enqueueUploads: (files: File[], block: string, scope: string) => boolean
