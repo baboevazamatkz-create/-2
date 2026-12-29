@@ -161,6 +161,69 @@ def own_specimen_document(graph, doc):
                 and not (set(doc["blocks"]) - {owner, graph.p["blocks"][0]["id"]}))
 
 
+def typed_blank_layouts(graph, kind):
+    """Independently recognize a clean native placeholder AOSR or offer.
+
+    A pending file is layout only. No source facts are promoted and the
+    dossier rechecks the same predicate when reissuing the document.
+    """
+    import re
+    from . import party_names
+    from .evidence import current_document
+    if kind not in {"aosr", "offer"} or graph.blocked or graph.conflicts:
+        return []
+    owner_name = own_scope_name(graph)
+    if not owner_name and _demo_layout_owner(graph):
+        owner_name = graph.blocks[_demo_layout_owner(graph)]["name"]
+    title = (r"(?:АОСР|Акт освидетельствования скрытых работ)" if kind == "aosr"
+             else r"Коммерческое предложение")
+    label = re.compile(r"(?:Объект|Проект|Кому|Адресат|Заказчик|Застройщик|Генподрядчик|Подрядчик|"
+                       r"Субподрядчик|Реквизиты заказчика|Реквизиты|Договор|Работы|Дополнительная работа|"
+                       r"Дополнительные работы|Дата работ|Дата|Черт[её]ж|Материал|Объ[её]м|Стоимость|"
+                       r"Сумма|Подписант|Подпись|Основание|Номер|№|Исх\.?|Текст предложения|Сроки)"
+                       r"\s*[:№._—– -]*", re.I)
+    replaced = {d.get("replaces") for d in graph.p["docs"]}
+    out = []
+    for doc in graph.pending:
+        slots=doc.get("slots") or []
+        if (doc["kind"] != kind+"_form" or doc["id"] in replaced or doc.get("shared")
+                or not doc.get("scopeExplicit") or not own_layout_document(graph,doc)
+                or not doc["name"].lower().endswith(".docx") or not current_document(graph.p["id"],doc)
+                or doc.get("facts") or doc.get("warnings") or doc.get("ocr") or not slots
+                or any(not sl.get("key") or sl.get("plainBody") or sl["part"] != "word/document.xml"
+                       or not sl["raw"].startswith(("{{","[[")) for sl in slots)):
+            continue
+        keys={sl["key"] for sl in slots}
+        if (kind=="aosr" and not {"Объект","Работы"} <= keys
+                or kind=="offer" and not keys.intersection({"Текст предложения","Работы","Дополнительные работы"})):
+            continue
+        found_title=False
+        safe=True
+        for row in doc.get("layout",[]):
+            text=row["text"].strip()
+            if not text:
+                continue
+            if re.fullmatch(title,text,re.I):
+                found_title=True; continue
+            # A company heading is only usable if it independently agrees
+            # with the explicit own card (or the server-seeded demo identity).
+            legal=party_names.legal_name(text)
+            if legal:
+                if not owner_name or not party_names.equal_identity(text,owner_name): safe=False
+                continue
+            if owner_name and party_names.folded(text)==party_names.folded(owner_name):
+                continue
+            rest=text
+            for slot in slots:
+                rest=rest.replace(slot["raw"],"")
+            rest=rest.strip()
+            if text==rest or (rest and not label.fullmatch(rest)):
+                safe=False; break
+        if safe and found_title:
+            out.append(doc)
+    return out
+
+
 def eligible(graph, doc):
     bodies = [s for s in doc.get("slots", []) if s["key"] == BODY]
     return (
@@ -199,6 +262,31 @@ def prefer_native_stationery(graph, intent):
         and d.get("scopeExplicit") and d["status"] in {"review","confirmed"}
         for d in graph.p["docs"]
     ))
+
+
+def issue_date(query, created):
+    """The outgoing letter date is not a work, delivery or fact date.
+
+    A literal issue date is accepted only when the user explicitly names
+    it as such. Otherwise retain the draft's pinned local creation date.
+    """
+    import re
+    from datetime import datetime
+    cue = re.compile(r"\b(?:датируй(?:те)?(?:\s+письмо)?|дата\s+(?:самого\s+)?письма|"
+                     r"дата\s+(?:создания|составления)\s+письма)\s*[:=—–-]?\s*",re.I)
+    matches=list(cue.finditer(query))
+    if not matches:
+        return created, "Дата создания черновика · местное время"
+    if len(matches)==1:
+        raw = re.match(r"(?:от\s+)?(\d{2}\.\d{2}\.\d{4})\b",query[matches[0].end():],re.I)
+        if raw:
+            try:
+                parsed=datetime.strptime(raw[1],"%d.%m.%Y").strftime("%d.%m.%Y")
+            except ValueError:
+                pass
+            else:
+                return parsed, "Дата письма · прямо указана пользователем"
+    return "", "Уточните явно заданную дату письма"
 
 
 def assertion(value, automatic=False, edited=False, neutral=False, literal=False, grounded=False):

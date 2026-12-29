@@ -1193,7 +1193,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                         and (not matching.form_reference(query) or matching.named_form(d,query)))
                 )
                 for d in specimen_graph.docs
-            ) or matching.pending_layouts(specimen_graph)
+            ) or matching.pending_layouts(specimen_graph) or correspondence.typed_blank_layouts(specimen_graph,intent)
             if not direct and order_sample.wants(query):
                 specimen=order_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
