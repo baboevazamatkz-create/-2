@@ -14,7 +14,7 @@ test('Непроверенные сведения показаны отдель�
   await page.locator('input[accept^=".pdf"]').setInputFiles({name:'Договор.txt',mimeType:'text/plain',buffer:Buffer.from('Договор: УЧ-827\nОбъект: Узел Бирюза')})
   await posted
   await page.getByRole('button',{name:'Продолжить работу'}).click()
-  await page.getByText('К помощнику',{exact:true}).click()
+  await page.locator('nav').getByText('Схема проекта').click()
   const input = page.getByLabel('Поручение',{exact:true}).last()
   await input.fill('Подготовь коммерческое предложение на замену теплоизоляции')
   await input.press('Enter')

@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { BookOpen, Building2, Layers, Plus, ArrowRight, CheckCircle2, Clock3 } from 'lucide-react'
-import { hasSharedSources, sharedOutputBlocked, useApp, readingIncomplete } from './model'
+import { BookOpen, Building2, Layers, Plus, ArrowRight, LoaderCircle, AlertCircle, Upload, X } from 'lucide-react'
+import { hasSharedSources, sharedOutputBlocked, useApp, fmt, count, readingIncomplete } from './model'
+import { FileIcon, Status, Empty } from './Pages'
 import { Modal } from './Panels'
 
 const bases = [
@@ -8,23 +9,20 @@ const bases = [
     key: 'knowledge',
     icon: BookOpen,
     name: 'База знаний',
-    help: 'ГОСТы, СНиПы, регламенты и формы документов',
   },
   {
     key: 'organization',
     icon: Building2,
     name: 'База организации',
-    help: 'Приказы, реквизиты и бланки организации',
   },
   {
     key: 'project',
     icon: Layers,
     name: 'База проекта',
-    help: 'Договоры, рабочая документация, сметы и журналы',
   },
 ]
 export function Setup() {
-  const { state, save, busy, open, go } = useApp()
+  const { state, save, busy, go } = useApp()
   const [role, setRole] = useState(state.role)
   const field = (name: string, label: string, required = true) => (
     <label>
@@ -62,8 +60,7 @@ export function Setup() {
             links: parties.map((p) => ({ from: 'site', to: p.id, relation: p.kind })),
           }
           if (await save('@/projects?own=own', model)) {
-            go('canvas')
-            open({ type: 'bases' })
+            go('bases')
           }
         }}
       >
@@ -81,10 +78,6 @@ export function Setup() {
         {role !== 'Заказчик' && field('customer', 'Заказчик')}
         {role !== 'Генподрядчик' && field('gc', 'Генподрядчик', false)}
         {field('subs', 'Субподрядчики через точку с запятой', false)}
-        <small>
-          Для точного сопоставления укажите названия из договора. Создаётся отдельный проект с тремя пустыми
-          базами.
-        </small>
         <button className="btn primary" disabled={busy}>
           Создать и подключить базы <ArrowRight />
         </button>
@@ -93,142 +86,69 @@ export function Setup() {
   )
 }
 export function Bases() {
-  const { p, state, open, close, busy, save, go } = useApp()
+  const { p, state, open, busy, save, go, uploads, dismissFailedUpload } = useApp()
   const [selected, select] = useState('project')
-  const files = p.docs.filter((d) => d.scope === selected)
-  const shared = (state.sharedSources || []).filter((d) => d.available)
-  return (
-    <Modal title="Три базы помощника">
-      <div className="pad stack bases">
-        <div className="base-head">
-          <div>
-            <small>{state.role}</small>
-            <h3>{p.blocks[0].name}</h3>
-          </div>
-          <button className="btn" onClick={() => open({ type: 'setup' })}>
-            <Plus />
-            Свой проект
-          </button>
-        </div>
-        <p>
-          Помощник использует подтверждённые локальные документы и явно подключённые общие редакции.{' '}
-          {state.semantic
-            ? 'Векторы E5 сохраняются на сервере проекта.'
-            : 'Сейчас доступен только текстовый поиск.'}
-        </p>
-        {p.sample !== 'terminal' && (
-          <button
-            className="btn"
-            disabled={busy}
-            onClick={async () => {
-              if (await save('@/terminal', {})) go('canvas')
-            }}
-          >
-            Открыть учебный проект «Терминал»
-          </button>
-        )}
-        <button className="btn" onClick={() => open({ type: 'organization-registry' })}>
-          <Building2 size={17} /> Реестр организаций · {state.organizationBindings?.length || 0} привязок
-        </button>
-        <button className="btn" onClick={() => open({ type: 'shared-library' })}>
-          <BookOpen size={17} /> Общая библиотека · {state.sharedSources?.length || 0} связей
-        </button>
-        {hasSharedSources(state) && (
-          <p className="notice">
-            {sharedOutputBlocked(state)
-              ? 'С общими источниками создание и выдача черновиков пока заблокированы; чтение и поиск доступны только по действующим связям.'
-              : 'Сервер разрешает подготовку черновиков с общими источниками. При каждом обращении основания перепроверяются.'}{' '}
-            {state.sharedIndex === true
-              ? 'Общий индекс хранится один раз для редакции. При отсутствии модели работает текстовый поиск.'
-              : 'Общие редакции пока не входят в постоянный векторный индекс.'}
-          </p>
-        )}
-        {bases.map(({ key, icon: Icon, name, help }) => {
-          const docs = p.docs.filter((d) => d.scope === key)
-          const review = docs.filter((d) => d.status === 'review').length
-          const block =
-            p.blocks.find((b) =>
-              key === 'knowledge'
-                ? b.type === 'knowledge'
-                : key === 'organization'
-                  ? b.id === (p.own || 'company')
-                  : b.type === 'object',
-            )?.id || p.blocks[0].id
-          return (
-            <section className={'base-card ' + (selected === key ? 'active' : '')} key={key}>
-              <button className="base-info" aria-pressed={selected === key} onClick={() => select(key)}>
-                <Icon size={19} />
-                <div>
-                  <b>{name}</b>
-                  <small>{help}</small>
-                  <small>
-                    {docs.length} локальных файлов · {shared.filter((d) => d.scope === key).length} общих ·{' '}
-                    {docs.reduce((n, d) => n + (p.vectors?.[d.id] || 0), 0) + shared.filter((d) => d.scope === key).reduce((n, d) => n + (d.vectors || 0), 0)} векторов
-                    {review ? ' · проверить ' + review : ''}
-                  </small>
-                </div>
-              </button>
-              <button
-                title={'Добавить · ' + name}
-                className="icon"
-                onClick={() => {
-                  select(key)
-                  open({ type: 'upload', id: block, scope: key })
-                }}
-              >
-                <Plus />
-              </button>
-            </section>
-          )
-        })}
-        <h3>{bases.find((b) => b.key === selected)?.name}</h3>
-        {!files.length && !shared.some((d) => d.scope === selected) && (
-          <p>Нажмите плюс у нужной базы, чтобы добавить файлы или папку.</p>
-        )}
-        {files.map((d) => (
-          <button key={d.id} className="base-file" onClick={() => open({ type: 'document', id: d.id })}>
-            {d.status === 'confirmed' ? <CheckCircle2 size={16} /> : <Clock3 size={16} />}
-            <div>
-              {d.name}
-              <small>
-                {state.kinds[d.kind]} ·{' '}
-                {d.status === 'review'
-                  ? 'Открыть и проверить'
-                  : d.status === 'rejected'
-                    ? 'Исключён'
-                    : p.vectors?.[d.id] !== undefined
-                      ? 'Векторов · ' + p.vectors[d.id]
-                      : 'Вне индекса'}
-                {readingIncomplete(d) && ' · Не полностью прочитан'}
-              </small>
-            </div>
-          </button>
-        ))}
-        {shared
-          .filter((d) => d.scope === selected)
-          .map((d) => (
-            <button key={d.id} className="base-file" onClick={() => open({ type: 'document', id: d.id })}>
-              <BookOpen size={16} />
-              <div>
-                {d.name}
-                <small>Общий источник · только чтение · {d.indexMode === 'hybrid' ? 'E5 · ' + (d.vectors || 0) + ' векторов' : 'текстовый поиск'} · редакция {d.libraryRevision}</small>
-              </div>
-            </button>
-          ))}
-        {state.sharedSources?.some((d) => !d.available) && (
-          <p className="notice issue">
-            Поиск и выдача заблокированы из-за недоступных связей. Откройте общую библиотеку, чтобы проверить
-            или отключить их.
-          </p>
-        )}
-        <small>
-          Голос распознаётся на этом же сервере. Аудиозаписи не сохраняются. Для проверки используйте
-          обезличенные документы.
-        </small>
-        <button className="btn primary" onClick={close}>
-          К помощнику
-        </button>
+  const [kind, setKind] = useState('')
+  const [status, setStatus] = useState('')
+  const [blockFilter, setBlockFilter] = useState('')
+  const shared = (state.sharedSources || []).filter(d => d.available)
+  const items = p.docs.filter(d => d.scope === selected)
+  const sharedItems = shared.filter(d => d.scope === selected)
+  const kinds = [...new Set([...items,...sharedItems].map(d=>d.kind))].sort((a,b)=>(state.kinds[a]||a).localeCompare(state.kinds[b]||b,'ru'))
+  const files = items.filter(d=>(!kind||d.kind===kind)&&(!status||d.status===status)&&(!blockFilter||d.blocks.includes(blockFilter)))
+  const sharedFiles = sharedItems.filter(d=>(!kind||d.kind===kind)&&(!status||status==='confirmed')&&(!blockFilter||d.blocks.includes(blockFilter)))
+  const activeJobs = uploads.filter(j=>j.project===p.id && (j.status==='queued'||j.status==='processing'))
+  const loading = (scope:string) => activeJobs.some(j=>j.scope === scope)
+  const errors = uploads.filter(j=>j.project===p.id && j.status==='failed' && (j.scope||'project')===selected)
+  const blockFor = (scope:string) => p.blocks.find(b=>scope==='knowledge'?b.type==='knowledge':scope==='organization'?b.id===(p.own||'company'):b.type==='object')?.id||p.blocks[0].id
+  const choose = (key:string) => { if(key!==selected){select(key);setKind('');setStatus('');setBlockFilter('')} }
+  const upload = (key:string) => {choose(key);open({type:'upload',id:blockFor(key),scope:key})}
+  const current=bases.find(b=>b.key===selected)!
+  return <section className="page bases-page" aria-label="Три базы">
+    <div className="content bases-workspace">
+      <div className="bases-toolbar">
+        <button className="btn" onClick={()=>open({type:'setup'})}><Plus/>Свой проект</button>
+        <button className="btn" onClick={()=>open({type:'organization-registry'})}><Building2 size={17}/>Реестр организаций · {state.organizationBindings?.length||0}</button>
+        <button className="btn" onClick={()=>open({type:'shared-library'})}><BookOpen size={17}/>Общая библиотека · {state.sharedSources?.length||0}</button>
+        {p.sample && p.sample!=='terminal' && <button className="btn" disabled={busy} onClick={async()=>{if(await save('@/terminal',{}))go('canvas')}}>Открыть учебный проект «Терминал»</button>}
       </div>
-    </Modal>
-  )
+      <div className="base-tabs">
+        {bases.map(({key,icon:Icon,name})=>{
+          const local=p.docs.filter(d=>d.scope===key), common=shared.filter(d=>d.scope===key)
+          return <section className={'base-card '+(selected===key?'active':'')} key={key}>
+            <button className="base-info" aria-pressed={selected===key} onClick={()=>choose(key)}>
+              <Icon size={20}/><div><b>{name}</b><small>{count(local.length+common.length)}</small></div>
+              {loading(key)&&<LoaderCircle className="spin base-upload-light" data-testid={'base-loading-'+key} size={16} aria-label="Идёт загрузка"/>}
+            </button>
+            <button className="icon" title={'Добавить · '+name} aria-label={'Добавить · '+name} onClick={()=>upload(key)}><Plus/></button>
+          </section>
+        })}
+      </div>
+      {state.sharedSources?.some(d=>!d.available) ? <p className="notice issue" role="alert">Недоступны общие источники. Поиск и выдача заблокированы.</p>
+       : hasSharedSources(state)&&sharedOutputBlocked(state) ? <p className="notice" role="status">Выдача черновиков с общими источниками заблокирована.</p> : null}
+      <div className="register-head">
+        <div><h2>{current.name}</h2><small>{files.length+sharedFiles.length} из {items.length+sharedItems.length}</small></div>
+        {activeJobs.some(j=>!j.scope)&&<LoaderCircle className="spin base-upload-light" size={18} aria-label="Распознавание базы документов"/>}
+        <button className="btn primary" onClick={()=>upload(selected)}><Upload size={17}/>Загрузить документы</button>
+      </div>
+      <div className="register-filters">
+        <select aria-label="Вид документа" value={kind} onChange={e=>setKind(e.target.value)}><option value="">Все виды</option>{kinds.map(k=><option value={k} key={k}>{state.kinds[k]||k}</option>)}</select>
+        <select aria-label="Статус документа" value={status} onChange={e=>setStatus(e.target.value)}><option value="">Все статусы</option><option value="confirmed">Проверен</option><option value="review">На проверке</option><option value="rejected">Отклонён</option></select>
+        {selected==='project'&&<select aria-label="Блок проекта" value={blockFilter} onChange={e=>setBlockFilter(e.target.value)}><option value="">Все блоки</option>{p.blocks.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select>}
+      </div>
+      {errors.map(job=><div className="base-load-error" key={job.id} role="alert"><AlertCircle size={16}/><span>{job.name} · {job.error||'Ошибка загрузки'}</span><button className="icon" aria-label="Скрыть ошибку загрузки" onClick={()=>dismissFailedUpload(job.id)}><X size={16}/></button></div>)}
+      <div className="surface base-register">
+        <div className="register-table-head" aria-hidden="true"><span>Документ</span><span>Вид</span><span>Добавлен</span><span>Статус</span></div>
+        {!files.length&&!sharedFiles.length&&<Empty text={items.length+sharedItems.length?'Документы не найдены':'Нет документов'}/>}
+        {files.map(d=><button key={d.id} className="base-file register-row" onClick={()=>open({type:'document',id:d.id})}>
+          <span className="register-name"><FileIcon name={d.name}/><span><b>{d.name}</b><small>{Math.max(1,Math.round(d.size/1024))} КБ · v{d.version}{readingIncomplete(d)&&' · Не полностью прочитан'}</small></span></span>
+          <span className="register-kind">{state.kinds[d.kind]||d.kind}</span><span className="register-date">{fmt(d.added)}</span><Status status={d.status}/>
+        </button>)}
+        {sharedFiles.map(d=><button className="base-file register-row" key={d.id} onClick={()=>open({type:'document',id:d.id})}>
+          <span className="register-name"><FileIcon name={d.name}/><span><b>{d.name}</b><small>Общий источник · только чтение</small></span></span>
+          <span className="register-kind">{state.kinds[d.kind]||d.kind}</span><span className="register-date">—</span><Status status="confirmed"/>
+        </button>)}
+      </div>
+    </div>
+  </section>
 }

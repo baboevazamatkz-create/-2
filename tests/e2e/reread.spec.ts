@@ -12,7 +12,8 @@ const start = async (page: Page) => {
   await expect(page.getByRole('dialog')).toContainText(/Повторное чтение/)
 }
 const openDoc = async (page: Page, name: string) => {
-  await page.locator('nav').getByText('Документы').click()
+  await page.locator('nav').getByText('Три базы').click()
+  await page.locator('.base-info').filter({hasText:'База проекта'}).click()
   await page.getByText(name,{exact:true}).click()
   await expect(page.getByRole('dialog')).toContainText(name)
 }

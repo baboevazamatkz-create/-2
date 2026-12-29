@@ -1,19 +1,15 @@
-import { useState } from 'react'
 import {
   CheckCircle2,
   ChevronRight,
   Clock3,
-  Download,
   FileSpreadsheet,
   FileText,
   FileX2,
   FolderOpen,
   Mail,
   ScrollText,
-  Search,
-  Upload,
 } from 'lucide-react'
-import { fmt, useApp, type Doc, hasSharedSources, sharedOutputBlocked, readingIncomplete } from './model'
+import { fmt, useApp, type Doc, sharedOutputBlocked, readingIncomplete } from './model'
 import { Composer } from './Graph'
 
 export function Status({ status }: { status: Doc['status'] }) {
@@ -75,55 +71,6 @@ export function Empty({ text }: { text: string }) {
     </div>
   )
 }
-export function Documents() {
-  const { p, open } = useApp()
-  const [term, set] = useState('')
-  const [block, setBlock] = useState('')
-  const [status, setStatus] = useState('')
-  const docs = p.docs.filter(
-    (d) =>
-      (!status || d.status === status) &&
-      (!block || d.blocks.includes(block)) &&
-      d.name.toLowerCase().includes(term.toLowerCase()),
-  )
-  return (
-    <section className="page">
-      <div className="content">
-        <div className="filters">
-          <label className="filter">
-            <Search />
-            <input placeholder="Название документа" value={term} onChange={(e) => set(e.target.value)} />
-          </label>
-          <select value={block} onChange={(e) => setBlock(e.target.value)}>
-            <option value="">Все блоки</option>
-            {p.blocks.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">Все статусы</option>
-              <option value="confirmed">Проверен</option>
-              <option value="review">На проверке</option>
-              <option value="rejected">Отклонён</option>
-            </select>
-        </div>
-        <div className="surface">
-          {docs.length ? (
-            docs.map((d) => <DocRow key={d.id} d={d} wide />)
-          ) : (
-            <Empty text="Документы не найдены" />
-          )}
-        </div>
-        <button className="btn import-btn" onClick={() => open({ type: 'upload' })}>
-          <Upload />
-          Загрузить документы
-        </button>
-      </div>
-    </section>
-  )
-}
 export function Orders() {
   const { p, open, state } = useApp()
   const blocked = sharedOutputBlocked(state)
@@ -183,75 +130,6 @@ export function Orders() {
             <Empty text="Здесь будут храниться подготовленные письма и акты" />
           )}
         </div>
-      </div>
-    </section>
-  )
-}
-export function Specification() {
-  const { p, open, file, state } = useApp()
-  const hasShared = hasSharedSources(state)
-  return (
-    <section className="page">
-      <div className="content">
-        <div className="row wrap">
-          <h2>Сводная ведомость</h2>
-          <button
-            className="btn primary"
-            disabled={!p.spec.length || hasShared}
-            onClick={() => file('/specification', 'Спецификация.xlsx')}
-          >
-            <Download />В Excel
-          </button>
-        </div>
-        <p>
-          Строки с одинаковым наименованием и единицей измерения суммируются по проверенным таблицам.
-          Проверьте источники перед закупкой.
-        </p>
-        {hasShared && (
-          <p className="notice">
-            Ведомость показывает локальные документы. Выгрузка Excel с общими источниками пока отключена.
-          </p>
-        )}
-        <div className="surface spec">
-          {p.spec.length ? (
-            <table>
-              <thead>
-                <tr>
-                  <th>Наименование</th>
-                  <th>Количество</th>
-                  <th>Источники</th>
-                </tr>
-              </thead>
-              <tbody>
-                {p.spec.map((item, i) => (
-                  <tr key={i}>
-                    <td>{item.name}</td>
-                    <td>
-                      <b>{item.qty.replace('.', ',')}</b> {item.unit}
-                    </td>
-                    <td>
-                      {item.sources.map((s, j) => (
-                        <button
-                          key={j}
-                          className="source"
-                          onClick={() => open({ type: 'document', id: s.doc, ref: s.ref })}
-                        >
-                          {s.name} · {s.ref} ({s.qty})
-                        </button>
-                      ))}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <Empty text="Загрузите и подтвердите ведомость с колонками «Наименование», «Ед. изм.», «Количество»" />
-          )}
-        </div>
-        <button className="btn import-btn" onClick={() => open({ type: 'upload' })}>
-          <Upload />
-          Добавить ведомость
-        </button>
       </div>
     </section>
   )

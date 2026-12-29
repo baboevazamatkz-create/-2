@@ -1915,3 +1915,43 @@ td .source {
 .voice-bars i { width:3px; border-radius:3px; background:#c51e37; transition:height 90ms linear; }
 @media(max-width:1100px) { .canvas .composer { width:min(630px,calc(100% - 60px)); } }
 @media(max-width:700px) { .canvas .composer { width:calc(100% - 24px); } .chat-panel .chat-history { max-height:35dvh; } .composer-full .chat-history { max-height:60dvh; } .voice-meter > span:last-child { display:none; } }
+
+/* Full document registers: grouped by the three bases rather than a global list. */
+.nav-upload-light { margin-left:auto; flex:none; color:var(--blue)!important; }
+.bases-page { padding:24px 30px; }
+.bases-workspace { max-width:none; gap:16px; }
+.bases-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.base-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.base-tabs .base-card { background:white; padding:9px 12px; min-height:82px; }
+.base-tabs .base-card.active { background:#f0f5ff; border-color:#6496f5; }
+.base-tabs .base-info { align-items:center; gap:10px; }
+.base-tabs .base-info small { color:#64748b; }
+.base-upload-light { color:var(--blue); flex:none; margin-left:auto; }
+.register-head { display:flex; gap:12px; justify-content:space-between; align-items:center; }
+.register-head h2 { margin:0; }
+.register-head small { color:#718198; }
+.register-filters { display:flex; gap:8px; flex-wrap:wrap; }
+.register-filters select { width:auto; max-width:100%; border:1px solid #dce4ef; border-radius:9px; padding:9px 12px; background:white; }
+.base-register { min-width:0; overflow:hidden; }
+.register-table-head,.base-register .register-row { display:grid; grid-template-columns:minmax(220px,1fr) minmax(112px,0.5fr) 105px 127px; gap:14px; align-items:center; padding:12px 16px; }
+.register-table-head { font-size:12px; color:#67768c; background:#f7f9fc; border-bottom:1px solid #e1e7f0; font-weight:600; }
+.base-register .register-row { width:100%; text-align:left; border-bottom:1px solid #e8edf4; }
+.base-register .register-row:hover { background:#f6f9ff; }
+.base-register .register-row:last-child { border-bottom:0; }
+.register-name { display:flex; align-items:center; gap:9px; min-width:0; }
+.register-name>span:last-child { min-width:0; overflow-wrap:anywhere; }
+.register-name b { font-size:14px; font-weight:600; }
+.register-kind,.register-date { color:#607089; font-size:12px; overflow-wrap:anywhere; }
+.base-load-error { display:flex; gap:8px; align-items:center; justify-content:flex-start; color:#b42338; font-size:12px; }
+.base-load-error span { flex:1; overflow-wrap:anywhere; }
+.chat-spec { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+@media(max-width:950px){.bases-page{padding:16px}.base-register .register-row,.register-table-head{grid-template-columns:minmax(160px,1fr) minmax(90px,.5fr) 112px;gap:8px}.register-date,.register-table-head>span:nth-child(3){display:none}}
+@media(max-width:700px){.bases-page{padding:12px}.bases-workspace{gap:12px}.base-tabs{grid-template-columns:1fr;gap:7px}.base-tabs .base-card{min-height:54px;padding:4px 10px}.register-head h2{font-size:17px}.register-head .btn{font-size:12px;padding:8px}.base-register .register-row,.register-table-head{grid-template-columns:minmax(140px,1fr) 98px;padding:10px 9px;gap:5px}.register-kind,.register-table-head>span:nth-child(2){display:none}.register-filters select{font-size:12px}.register-row .status{font-size:10px;white-space:normal}.bases-toolbar .btn{font-size:11px}.base-tabs .base-info small{display:inline;margin-left:8px}}
+
+/* Keep measured anchors invisible unless an actual edge uses that endpoint. */
+.card .react-flow__handle:not(.linked),.card:hover .react-flow__handle:not(.linked),.project-card .react-flow__handle:not(.linked){visibility:hidden;opacity:0;pointer-events:none}
+.card .react-flow__handle.linked {visibility:visible;opacity:1;pointer-events:none}
+.board.linking .card {cursor:crosshair}
+.board.linking .link-source .card {outline:3px solid #397bf4;outline-offset:3px}
+.link-mode-caption {position:absolute;left:25px;top:68px;background:white;padding:7px 10px;border:1px solid #dbe5f2;border-radius:8px;font-size:12px;color:#2c61bd;z-index:3}
+@media(max-width:700px){.link-mode-caption{left:12px;top:59px}}

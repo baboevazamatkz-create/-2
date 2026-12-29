@@ -6,12 +6,11 @@ import {
   DraftingCompass,
   Factory,
   FileCheck2,
-  Files,
+  Database,
   HardHat,
   Layers,
   Map,
   Network,
-  SquareStack,
   Truck,
   Warehouse,
   ClipboardList,
@@ -50,9 +49,8 @@ export function describe(b: Block) {
 }
 export const nav = {
   canvas: ['Схема проекта', Network],
-  docs: ['Документы', Files],
+  bases: ['Три базы', Database],
   orders: ['Поручения', ClipboardList],
-  spec: ['Спецификация', SquareStack],
 } satisfies Record<string, [string, LucideIcon]>
 export type Page = keyof typeof nav
 export type Doc = {
@@ -292,7 +290,6 @@ export const sharedOutputBlocked = (state: State) =>
   (hasSharedSources(state) && state.sharedArtifacts !== true)
 export type Layer = {
   type:
-    | 'bases'
     | 'organization-registry'
     | 'form-profile'
     | 'shared-library'
@@ -304,7 +301,6 @@ export type Layer = {
     | 'roles'
     | 'add'
     | 'upload'
-    | 'uploads'
     | 'block'
     | 'edit'
     | 'document'
@@ -359,7 +355,7 @@ export type Context = {
   uploads: UploadJob[]
   enqueueUploads: (files: File[], block: string, scope: string) => void
   reviewUpload: (job: UploadJob) => Promise<void>
-  clearFinishedUploads: () => void
+  dismissFailedUpload: (id: number) => void
 }
 export const AppContext = createContext<Context>(null!)
 export const useApp = () => useContext(AppContext)

@@ -83,10 +83,6 @@ test('Реестр: явная привязка, одинаковые имена
   await expect(dialog.getByText('Карточка не привязана к реестру.')).toBeVisible()
   await expect(dialog.locator('.registry-row')).toHaveCount(2)
   await dialog.getByRole('button', { name: 'Закрыть' }).click()
-  await page
-    .getByRole('dialog', { name: 'Три базы помощника' })
-    .getByRole('button', { name: 'Закрыть' })
-    .click()
   await createProject(page, 'Стенд Реестр-2')
   await dialog.getByLabel('Карточка участника проекта').selectOption('own')
   await expect(dialog.getByLabel('Выберите запись реестра')).toHaveValue('')

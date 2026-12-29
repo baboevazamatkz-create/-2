@@ -1,7 +1,6 @@
-import { useEffect, useState, useRef, Fragment } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Database,
   ChevronsUpDown,
   CircleHelp,
   CloudCheck,
@@ -9,7 +8,6 @@ import {
   LoaderCircle,
   PanelLeft,
   Plus,
-  Upload,
   UserRound,
   X,
 } from 'lucide-react'
@@ -38,14 +36,16 @@ import {
 } from './model'
 import { Canvas, Composer } from './Graph'
 import { Panels } from './Panels'
-import { Documents, Orders, Specification } from './Pages'
+import { Orders } from './Pages'
+import { Bases } from './Bases'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './style.css'
 import './workflow.css'
 
 function Sidebar() {
-  const { p, page, state, go, open } = useApp()
+  const { p, page, state, go, open, uploads } = useApp()
+  const loading = uploads.some(j => j.status === 'queued' || j.status === 'processing')
   const pinned = p.blocks.filter((b) => b.pinned)
   return (
     <aside>
@@ -65,19 +65,14 @@ function Sidebar() {
         <div className="label">Рабочая область</div>
         {(Object.keys(nav) as Page[]).map((key) => {
           const [title, Icon] = nav[key]
-          const n =
-            key === 'docs'
-              ? p.docs.length
-              : key === 'orders' ? p.drafts.length : 0
+          const n = key === 'orders' ? p.drafts.length : 0
           return (
-            <Fragment key={key}>
-            <button className={page === key ? 'active' : ''} onClick={() => go(key)}>
+            <button key={key} className={(page === key ? 'active ' : '') + (key === 'bases' ? 'base-launch' : '')} title={title} aria-current={page === key ? 'page' : undefined} onClick={() => go(key)}>
               <Icon />
               {title}
+              {key === 'bases' && loading && <LoaderCircle className="spin nav-upload-light" size={15} data-testid="bases-loading" aria-label="Идёт загрузка документов"/>}
               {n > 0 && <span className="counter">{n}</span>}
             </button>
-            {key === 'canvas' && <button className="base-launch" title="Три базы" onClick={() => open({ type: 'bases' })}><Database />Три базы</button>}
-            </Fragment>
           )
         })}
         {pinned.length > 0 && (
@@ -322,7 +317,7 @@ function App({ initial }: { initial: State }) {
     }
     setLayers(old => [...old.slice(0,-1), {type:'document',id:job.doc}])
   }
-  const clearFinishedUploads = () => setUploads(old=>old.filter(j=>j.status==='queued'||j.status==='processing'))
+  const dismissFailedUpload = (id: number) => setUploads(old=>old.filter(j=>j.id!==id||j.status!=='failed'))
   const file = async (path: string, name: string) => {
     try {
       download(await request(base + path, 'GET', undefined, true), name)
@@ -387,7 +382,7 @@ function App({ initial }: { initial: State }) {
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
   const setChatText: Context['setChatText'] = (value) => setDraftTexts(old => ({ ...old, [p.id]: typeof value === 'function' ? value(old[p.id] || '') : value }))
-  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, clearFinishedUploads }
+  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, dismissFailedUpload }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
@@ -404,10 +399,6 @@ function App({ initial }: { initial: State }) {
               {busy ? <LoaderCircle className="spin" /> : <CloudCheck />}
             </span>
             <div className="actions">
-              <button className="btn" title="Очередь загрузки" aria-label="Очередь загрузки" onClick={() => open({ type: 'uploads' })}>
-                <Upload size={16} />
-                <span>Очередь {uploads.filter(j=>j.status==='processing'||j.status==='queued').length || ''}</span>
-              </button>
               <button className="btn primary" onClick={() => open({ type: 'add' })} title="Добавить блок">
                 <Plus />
                 <span>Добавить блок</span>
@@ -418,10 +409,8 @@ function App({ initial }: { initial: State }) {
             <Canvas key={p.id} />
           ) : page === 'orders' ? (
             <Orders />
-          ) : page === 'spec' ? (
-            <Specification />
           ) : (
-            <Documents key={page} />
+            <Bases key={p.id} />
           )}
           {page !== 'canvas' && page !== 'orders' && <div className="workspace-chat"><Composer key={p.id}/></div>}
         </main>

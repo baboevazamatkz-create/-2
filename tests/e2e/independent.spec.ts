@@ -44,7 +44,7 @@ d.save(sys.argv[-1])
   )
   await upload('База знаний', 'Регламент.txt', 'Работы: Балансировка ротора\nТребуется: контроль вибрации')
   await upload('База организации', '37.docx', form)
-  await page.getByText('К помощнику').click()
+  await page.locator('nav').getByText('Схема проекта').click()
   const ask = async (q: string) => {
     const input = page.getByLabel('Поручение', { exact: true }).last()
     await input.fill(q)

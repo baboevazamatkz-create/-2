@@ -44,7 +44,7 @@ test('Три базы · новый проект, девять Word и Excel, о
         })
       }
     }
-    await page.getByText('К помощнику').click()
+    await page.locator('nav').getByText('Схема проекта').click()
     await page.reload()
     const ask = async (q: string) => {
       const input = page.getByLabel('Поручение', { exact: true }).last()

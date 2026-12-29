@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useApp, sharedOutputBlocked, type Outcome, type FormChoice, type Source, type State } from './model'
+import { useApp, sharedOutputBlocked, hasSharedSources, type Outcome, type FormChoice, type Source, type State } from './model'
 
 type LetterheadSuggestion = FormChoice & { title: string; query: string; slot: string; ref: string; layoutOnly: true }
 
@@ -15,7 +15,7 @@ function sourceCurrent(source: Source, state: State) {
     (!source.revision || shared.revision === source.revision))
 }
 export function ChatHistory() {
-  const { chat, p, open, go, command, busy, state } = useApp()
+  const { chat, p, open, file, command, busy, state } = useApp()
   const last = useRef<HTMLDivElement>(null)
   useEffect(() => { if (last.current) last.current.scrollTop = last.current.scrollHeight }, [chat])
   if (!chat.length) return null
@@ -44,7 +44,7 @@ export function ChatHistory() {
             {form && <div><p>Поручение после уточнения: {form.query}</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(form.query,undefined,undefined,{id:form.id,revision:form.revision,digest:form.digest})}>Подтвердить форму и подготовить черновик</button></div>}
             {letterhead && <div><p>{letterhead.title} · {letterhead.ref}. Только разметка, данные не подтверждаются.</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(letterhead.query,undefined,undefined,{id:letterhead.id,revision:letterhead.revision,digest:letterhead.digest,slot:letterhead.slot,layoutOnly:true} as FormChoice)}>Использовать этот бланк (только разметка)</button></div>}
             {!!sources?.length && <div className="chat-sources"><b>Источники · {sources.length}</b>{sources.map((s,index)=><button className="source" key={s.doc+s.ref} onClick={()=>open({type:'document',id:s.doc,ref:s.ref})}>{index+1}. {s.name} · версия {s.version} · {s.ref}{s.provisional && ' · Автоматически прочитано, не проверено'}</button>)}</div>}
-            {result.kind==='spec' && <button className="btn" onClick={()=>go('spec')}>Открыть спецификацию</button>}
+            {result.kind==='spec' && <div className="chat-spec"><b>Позиций: {p.spec.length}</b><button className="btn" disabled={!p.spec.length||hasSharedSources(state)} onClick={()=>file('/specification','Спецификация.xlsx')}>В Excel</button></div>}
             {result.kind==='search' && <button className="btn" onClick={()=>open({type:'search',query:turn.query})}>Искать в документах</button>}
           </>}
         </div>

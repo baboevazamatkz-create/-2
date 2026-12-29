@@ -30,7 +30,7 @@ import {
 } from './model'
 import { DocRow, Empty } from './Pages'
 import { Integrations } from './Integrations'
-import { Bases, Setup } from './Bases'
+import { Setup } from './Bases'
 import { OrganizationRegistry } from './OrganizationRegistry'
 import { FormProfileEditor } from './FormProfileEditor'
 import { SharedLibrary, SharedSourceView } from './SharedLibrary'
@@ -443,16 +443,11 @@ function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string 
             <FileJson size={16} /> Импорт схемы проекта из JSON
           </button>
         )}
-        <p>
-          Используйте тестовые данные. Распознавание выполняется на сервере приложения. В черновики попадут
-          только подтверждённые значения.
-        </p>
         <UploadRows jobs={uploads.filter(j=>j.project===p.id && j.scope===scope && j.block===block)} />
         <div className="row">
-          <button className="btn" onClick={() => open({type:'uploads'})}>Очередь загрузки</button>
           <button className="btn primary" onClick={close}>Продолжить работу</button>
         </div>
-        <small>Файлы добавляются в фоновую очередь. Можно закрыть окно и загрузить документы в другую базу. Не закрывайте и не обновляйте вкладку до окончания обработки.</small>
+        {uploads.some(j=>j.status==='queued'||j.status==='processing')&&<small>Не закрывайте вкладку до завершения загрузки.</small>}
       </div>
     </Modal>
   )
@@ -468,18 +463,6 @@ function UploadRows({jobs}: {jobs: ReturnType<typeof useApp>['uploads']}) {
         {job.doc && <button className="btn" disabled={busy} onClick={()=>void reviewUpload(job)}>{job.project===p.id ? 'Открыть и проверить' : 'Перейти к проекту и проверить'}</button>}
       </div>)}</>
 }
-function UploadQueue() {
-  const {uploads, clearFinishedUploads} = useApp()
-  return <Modal title="Очередь загрузки">
-    <div className="pad stack">
-      <p>Обработка продолжается при переходе между разделами. Одновременно обрабатываются не более двух файлов. При закрытии или обновлении вкладки очередь может прерваться.</p>
-      {uploads.length===0 && <p>Пока нет файлов в очереди.</p>}
-      <UploadRows jobs={uploads} />
-      {uploads.some(j=>j.status==='done'||j.status==='failed') && <button className="btn" onClick={clearFinishedUploads}>Очистить завершённые</button>}
-    </div>
-  </Modal>
-}
-
 function SearchPanel({ query }: { query: string }) {
   const { p, base, open, tell, state } = useApp()
   const [q, setQ] = useState(query)
@@ -602,8 +585,6 @@ export function Panels({ layer: l }: { layer: Layer }) {
   const { state, p, open, close, save } = useApp()
   const b = p.blocks.find((b) => b.id === l.id)
   switch (l.type) {
-    case 'bases':
-      return <Bases />
     case 'organization-registry':
       return <OrganizationRegistry key={p.id} initialBlock={l.id} />
     case 'form-profile':
@@ -702,8 +683,6 @@ export function Panels({ layer: l }: { layer: Layer }) {
       return <DraftView id={l.id!} />
     case 'link':
       return <LinkEdit index={Number(l.id)} />
-    case 'uploads':
-      return <UploadQueue />
     case 'upload':
       return <UploadFiles id={l.id} initialScope={l.scope} />
     case 'search':
