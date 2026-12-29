@@ -30,7 +30,7 @@ INCOMING = re.compile(r"\b(?:входящ(?:ее|ий|ая)|архивн(?:ое|
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-LAYOUT_VERSION = 5
+LAYOUT_VERSION = 6
 LETTER_KEYS = {"Адресат", "Дата", "Исходящий номер", "Тема", "Обращение",
                "Подписант", "Реквизиты организации", "Текст письма"}
 LETTER_ALIASES = {**ALIASES, **{key.casefold(): key for key in LETTER_KEYS}}
@@ -58,7 +58,7 @@ def raw_letter_state(raw):
     """
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            forms.verify_passive(z)
+            forms.verify_letter_reconstruction_source(z)
         doc=Document(io.BytesIO(raw))
         rows=[p.text.strip() for p in doc.paragraphs]
     except (ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile, HTTPException, XMLSyntaxError):
@@ -239,7 +239,7 @@ def _pt(value):
 
 def inspect(raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        forms.verify_passive(z)
+        forms.verify_letter_reconstruction_source(z)
     doc = Document(io.BytesIO(raw))
     if len(doc.sections) != 1 or len(doc.paragraphs) > 300 or len(doc.tables) > 4:
         return None
@@ -295,10 +295,24 @@ def inspect(raw):
                 stationeryFingerprint=digest(stationery), metrics=metrics)
 
 
+def _has_external_hyperlink(xml_node, part):
+    for node in xml_node.iter(qn("w:hyperlink")):
+        rid = node.get(R + "id")
+        if rid and rid in part.rels and part.rels[rid].is_external:
+            return True
+    return False
+
+
+def _cell_brand(cell, company_name):
+    # A discarded source hyperlink must not transfer its visible label,
+    # even when that label happens to equal the selected company name.
+    return "" if _has_external_hyperlink(cell._tc, cell.part) else _brand_line(cell.text, company_name)
+
+
 def equivalence(found, company_name):
     # A matching top image or exact own organization title justifies grouping
     # a common stationery despite incidental body/salutation/signature formats.
-    brand = any(_brand_line(cell.text,company_name)
+    brand = any(_cell_brand(cell,company_name)
                 for t in found["tables"] for row in t.rows for cell in row.cells)
     return found["stationeryFingerprint"] if found["logo"] or brand else found["fingerprint"]
 
@@ -324,7 +338,7 @@ def _visible_brand_paragraph(p):
     # only ordinary direct paragraphs beneath it, not drawing/OCR content,
     # old recipient labels, hidden properties or an arbitrary table cell.
     w = forms.W
-    if p._p.getparent().tag != w+"body":
+    if p._p.getparent().tag != w+"body" or _has_external_hyperlink(p._p, p.part):
         return False
     if any(n.tag in {w+t for t in ("drawing","pict","object","fldChar","instrText","ins","del","vanish","webHidden","specVanish")}
            for n in p._p.iter()):
@@ -444,7 +458,7 @@ def derive(raw, preserve_logo=False, company_name=""):
                 "tcW","tcBorders","shd","tcMar","vAlign","textDirection","noWrap"
             })
             # Keep geometry and formatting, not any previous table text.
-            brand = "" if brand_retained else _brand_line(cell.text, company_name)
+            brand = "" if brand_retained else _cell_brand(cell, company_name)
             brand_retained = brand_retained or bool(brand)
             dest.text=brand or ("{{Реквизиты организации}}" if not brand_retained and i==0 and j==0 else "")
             if cell.paragraphs:
@@ -466,6 +480,8 @@ def derive(raw, preserve_logo=False, company_name=""):
     buf=io.BytesIO()
     out.save(buf)
     clean=buf.getvalue()
+    with zipfile.ZipFile(io.BytesIO(clean)) as z:
+        forms.verify_passive(z)
     layout,slots=forms.inspect_word(clean,LETTER_ALIASES)
     return dict(raw=clean,layout=layout,slots=slots,fingerprint=found["fingerprint"],
                 logoRetained=bool(clean_logo),brandRetained=brand_retained,brandIdentity=identity)

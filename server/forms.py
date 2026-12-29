@@ -4,6 +4,7 @@ import io
 import re
 import zipfile
 from collections import Counter
+from urllib.parse import unquote, urlsplit
 
 from lxml import etree as ET
 
@@ -271,17 +272,89 @@ def visible_text_styles(z, roots):
 
 
 def verify_passive(z):
+    # Original/reused packages must never carry external relationships.
+    _verify_form_package(z, discard_letter_links=False)
+
+
+def verify_letter_reconstruction_source(z):
+    """Inspect a source for geometry-only reconstruction, never render it.
+
+    Ordinary visible text links in a completed letter may be discarded.
+    The original package is not reused, opened in Office, or dereferenced.
+    All other passive-package restrictions still apply.
+    """
+    _verify_form_package(z, discard_letter_links=True)
+
+
+def _verify_form_package(z, *, discard_letter_links):
     # A readable document body does not prove the whole package is a
     # reusable form. Keep XML parsing strict, but report damaged parts as
     # a controlled form-verification failure rather than an API 500.
     try:
-        _verify_passive(z)
+        _verify_passive(z, discard_letter_links=discard_letter_links)
     except ET.XMLSyntaxError:
         require(False, "Бланк содержит повреждённую XML-разметку Word.", 409)
 
 
-def _verify_passive(z):
+_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_HYPERLINK = _R[1:-1] + "/hyperlink"
+_LETTER_REL_PART = re.compile(r"word/_rels/((?:document|header\d*|footer\d*)\.xml)\.rels$")
+
+
+def _safe_discarded_link_uri(target):
+    # No access or URL resolution. Reject local paths, arbitrary schemes,
+    # credentials, malformed authorities, controls, and backslashes even
+    # though these links will never appear in the reconstructed document.
+    if not target or len(target) > 2048 or any(c.isspace() for c in target):
+        return False
+    decoded = unquote(target)
+    if "\\" in decoded or any(not c.isprintable() for c in decoded):
+        return False
+    try:
+        parsed = urlsplit(target)
+        if parsed.scheme.lower() in {"http", "https"}:
+            if parsed.username is not None or parsed.password is not None:
+                return False
+            # Accessing port also validates the authority's port syntax.
+            parsed.port
+            return bool(parsed.netloc and parsed.hostname)
+        if parsed.scheme.lower() == "mailto":
+            return bool(not parsed.netloc and not parsed.query and not parsed.fragment
+                        and re.fullmatch(r"[^@\s/?#]+@[^@\s/?#]+", unquote(parsed.path)))
+    except ValueError:
+        return False
+    return False
+
+
+def _discardable_letter_link(z, path, relationships, rel):
+    # Only explicit ordinary w:hyperlink references in the actual owning
+    # part qualify. An image/embedding/template falsely typed as a link,
+    # duplicate relationship ID, or an orphan relationship does not.
+    part = _LETTER_REL_PART.fullmatch(path)
+    rid = rel.get("Id")
+    if (not part or not rid or rel.tag != _REL + "Relationship"
+            or rel.get("Type") != _HYPERLINK
+            or sum(r.get("Id") == rid for r in relationships) != 1
+            or not _safe_discarded_link_uri(rel.get("Target", ""))):
+        return False
+    owner_part = "word/" + part[1]
+    if owner_part not in z.namelist():
+        return False
+    refs = [(node, attr) for node in xml(z.read(owner_part)).iter()
+            for attr, value in node.attrib.items()
+            if attr.startswith(_R) and value == rid]
+    return bool(refs) and all(
+        node.tag == W + "hyperlink" and attr == _R + "id"
+        and all(desc.tag not in {W + x for x in ("drawing", "pict", "object", "altChunk")}
+                for desc in node.iter())
+        for node, attr in refs
+    )
+
+
+def _verify_passive(z, *, discard_letter_links=False):
     require(len(z.namelist()) == len(set(z.namelist())), "В пакете Word есть дубликаты")
+    discarded = 0
     for path in z.namelist():
         require(
             not re.search(
@@ -290,9 +363,14 @@ def _verify_passive(z):
             "Активные вложения или цифровые подписи в бланке не поддерживаются",
         )
         if path.endswith(".rels"):
-            for rel in xml(z.read(path)):
+            relationships = xml(z.read(path))
+            for rel in relationships:
+                if discard_letter_links and rel.get("TargetMode", "").lower() == "external":
+                    discarded += 1
+                    require(discarded <= 32, "В образце письма слишком много внешних ссылок.")
                 require(
-                    rel.get("TargetMode", "").lower() != "external",
+                    rel.get("TargetMode", "").lower() != "external"
+                    or (discard_letter_links and _discardable_letter_link(z, path, relationships, rel)),
                     "В бланке есть внешние ссылки. Удалите их в копии.",
                 )
         if path.startswith("word/") and path.endswith(".xml"):

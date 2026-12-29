@@ -11,7 +11,7 @@ from threading import Lock
 
 from fastapi import HTTPException
 
-from . import knowledge, matching
+from . import knowledge, matching, source_lookup
 from .documents import FORMS
 from .evidence import mentioned, ref
 
@@ -209,7 +209,8 @@ def _hit(row, ranking, *, contextual=False, loc=None, text=None):
 
 def retrieve(graph, limit=5):
     query = graph.query.strip()
-    wanted = matching.terms(query) - STOP
+    lookup = source_lookup.parse(query)
+    wanted = (matching.terms(lookup.query) | lookup.dimensions) - STOP
     if graph.site:
         wanted -= matching.terms(graph.blocks[graph.site]["name"])
     if graph.company:
@@ -228,6 +229,8 @@ def retrieve(graph, limit=5):
     rows = []
     frequency = Counter()
     for doc in candidates(graph):
+        if not lookup.accepts(doc):
+            continue
         adjacent = _adjacent(doc)
         for line in doc["lines"]:
             raw = line["text"]
@@ -238,7 +241,7 @@ def retrieve(graph, limit=5):
                 clean = knowledge.contextual_text(line, excerpt)
                 literal_words = matching.terms(knowledge.mask(excerpt))
                 if identifiers:
-                    literal_words.update(identifiers & matching.terms(excerpt))
+                    literal_words.update(identifiers & (matching.terms(excerpt) | lookup.aliases(excerpt)))
                 anchors = _anchors(topics, groups, literal_words)
                 # Preserve visible native table labels/headers as a secondary
                 # ranking cue. A heading from context cannot steal the rank
@@ -334,6 +337,25 @@ def retrieve(graph, limit=5):
             if (first.doc["id"], loc) not in covered:
                 hits.insert(1, _hit(first, "lexical", contextual=True, loc=loc, text=text))
                 break
+    # The requester may want the certificate number as well as the exact
+    # material dimensions. For one matching single-image certificate only,
+    # show the first OCR row as a separate, unverified source excerpt. The
+    # digits in that row are never interpreted as an actual certificate number.
+    if (hits and limit >= 2 and lookup.kinds == {"certificate"} and lookup.dimensions
+            and re.search(r"\bномер\w*\b", query, re.I)
+            and len({row.doc["id"] for _, _, row in ranked}) == 1):
+        first = selected[0]
+        doc = first.doc
+        if doc["ocr"] and doc["name"].casefold().endswith((".jpg", ".jpeg", ".png")):
+            header = next((line for line in doc["lines"] if line["ref"] == "Скан · 1"), None)
+            if (header and _visible(header["text"]) and len(header["text"]) <= 560
+                    and any(c.isdigit() for c in header["text"])
+                    and not any(h["ref"] == header["ref"] and h["doc"] == doc["id"] for h in hits)):
+                context = _hit(first, "lexical", loc=header["ref"], text=header["text"])
+                context["warning"] += (". Первая распознанная строка того же изображения; "
+                                       "номер сертификата не установлен автоматически, сверьте оригинал")
+                context["imageHeaderContext"] = True
+                hits.insert(1, context)
     return hits[:limit]
 
 

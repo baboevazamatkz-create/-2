@@ -315,6 +315,8 @@ def recognize_sample(graph, load_original, *, identity_only=False):
         return None
     company_name=own_scope_name(graph)
     class_selection=None
+    single_image_proof=None
+    single_image_status="not-applicable"
     inspected_ids={d["id"] for d,_,_ in inspected}
     upload_order=[d["id"] for d in graph.p["docs"] if d["id"] in inspected_ids]
     upload_rank={doc:-i for i,doc in enumerate(upload_order)}
@@ -341,11 +343,25 @@ def recognize_sample(graph, load_original, *, identity_only=False):
         # Identical stationery class: choose newest server upload; the old
         # outgoing date or body matter neither to class nor representative.
         doc,raw,sample=max(inspected,key=lambda x:(x[0].get("added",""),upload_rank[x[0]["id"]],x[0]["id"]))
-        derived=letter_sample.derive(raw,preserve_logo=(len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))),company_name=company_name)
+        preserve_logo=len(inspected)>1 or (not graph.p.get("own") and own_scope_document(graph,doc))
+        # With an explicit company card, a single unlabelled graphic is not
+        # automatically stationery. Retain only the vetted leading banner
+        # when independently read full/short identities match that company
+        # exactly; no proof => keep clean geometry but omit the graphic.
+        if not preserve_logo and company_name and sample["logo"] and not sample["logo"]["named"]:
+            from . import letter_image_brand, letter_layout_class
+            if letter_image_brand.banner(sample):
+                single_image_proof,single_image_status=letter_image_brand.derive_gate(doc,sample)
+                if single_image_proof:
+                    pair=letter_layout_class.own_pair(single_image_proof["proof"])
+                    if not pair or not letter_layout_class.known_company(pair,company_name):
+                        return None
+                    preserve_logo=True
+        derived=letter_sample.derive(raw,preserve_logo=preserve_logo,company_name=company_name)
     if not derived:
         return None
-    brand_image=None
-    brand_image_status="not-applicable"
+    brand_image=single_image_proof
+    brand_image_status=single_image_status
     if not company_name and not derived["brandIdentity"] and derived["logoRetained"]:
         if class_selection:
             member=next(m for m in class_selection["members"] if m["doc"]==doc["id"])
@@ -359,7 +375,7 @@ def recognize_sample(graph, load_original, *, identity_only=False):
         blocks=sorted(doc["blocks"]), members=[list(x) for x in _member_list(docs)],
         fingerprint=derived["fingerprint"], logoRetained=derived["logoRetained"],
         brandRetained=derived["brandRetained"], companyName=company_name,
-        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, brandImageStatus=brand_image_status, classSelection=class_selection, layoutVersion=letter_sample.LAYOUT_VERSION,
+        brandIdentity=derived["brandIdentity"], brandImageProof=brand_image, brandImageStatus=brand_image_status, singleImageRetained=bool(single_image_proof), classSelection=class_selection, layoutVersion=letter_sample.LAYOUT_VERSION,
         explicit=bool(named),
         layout=derived["layout"], slots=derived["slots"],
     )

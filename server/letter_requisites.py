@@ -16,9 +16,9 @@ from . import extraction, party_names
 from .evidence import ref
 from .projects import require
 
-_WORKER_POLICY="separate-party-columns-v1"
-_POLICY="separate-party-columns-party-block-v2"
-_HEADING=re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?(?:адреса и банковские реквизиты(?: сторон)?|юридические адреса и реквизиты(?: сторон)?|адреса и реквизиты сторон|реквизиты и адреса сторон)\s*[:.]?\s*$",re.I)
+_WORKER_POLICY="separate-party-columns-v2"
+_POLICY="separate-party-columns-party-block-v3"
+_HEADING=re.compile(r"^\s*(?:\d+(?:\.\d+)*[.,)]?\s+)?(?:адреса и (?:банковские|плат[её]жные) реквизиты(?: сторон)?|юридические адреса и реквизиты(?: сторон)?|адреса и реквизиты сторон|реквизиты и адреса сторон)\s*[:.]?\s*$",re.I)
 _PAGE=re.compile(r"^Стр\. ([1-9]\d*)(?: · [1-9]\d*)?$")
 _ADDRESS=re.compile(r"^(место нахождения|местонахождение|юридический адрес|почтовый адрес|адрес организации|адрес)(?=\s|[:–—-]|$)\s*[:–—-]?\s*(.*)$",re.I)
 _ADDRESS_KEYS={"место нахождения":"Место нахождения","местонахождение":"Место нахождения",
@@ -29,7 +29,7 @@ _FORBID=re.compile(r"(?i)(?:@|https?://|\b(?:телефон|факс|e-mail|emai
 # The legal-party block ends at an explicit financial or representative
 # subsection. Ordinary phone/contact rows are not a boundary: actual
 # stationery may place them between postal addresses and tax IDs.
-_SUBSECTION=re.compile(r"^\s*(?:банковские реквизиты(?: стороны| организации)?|реквизиты банка|банк(?: получателя)?|наименование банка|бик|р\s*/\s*с|к\s*/\s*с|р\.\s*/\s*с|к\.\s*/\s*с|расч[её]тный сч[её]т|корреспондентский сч[её]т|подписант|подпись|представитель(?: стороны| организации)?|в лице|генеральный директор|директор|с уважением)(?=\s|[№:–—-]|$)",re.I)
+_SUBSECTION=re.compile(r"^\s*(?:(?:банковские|плат[её]жные) реквизиты(?: стороны| организации)?|реквизиты банка|банк(?: получателя)?|наименование банка|бик|р\s*/\s*с|к\s*/\s*с|р\.\s*/\s*с|к\.\s*/\s*с|расч[её]тный сч[её]т|корреспондентский сч[её]т|подписант|подпись|представитель(?: стороны| организации)?|в лице|генеральный директор|директор|с уважением)(?=\s|[№:–—-]|$)",re.I)
 _OCR_OOO=re.compile(r"(?<!\w)[ОO0]{3}\s*(?P<quoted>"+party_names.QUOTED+r")",re.I)
 _LEGAL_PREFIX=re.compile(r"^(?:"+party_names.SHORT+r"|[ОO0]{3}|"+party_names.LONG+r")(?=\s|[«\"„]|$)",re.I)
 _ID_ONLY=re.compile(r"^(ИНН|КПП|ОГРН)\s*[:№]?\s*(\d{9,15})\s*$",re.I)
@@ -142,9 +142,16 @@ def heading(rows,parties):
             continue
         text=compact(" ".join(r["text"] for r in group)).rstrip(":")
         identity=party_names.exact_identity(text)
+        normalization={}
+        # Only a three-character ООО confusable prefix can be repaired;
+        # the quoted name and the declared alias must still match exactly.
+        # prove_gate requires the other independent OCR pass to be exact.
+        if not identity and (short:=_OCR_OOO.fullmatch(text)):
+            identity=party_names.exact_identity("ООО "+short["quoted"])
+            normalization={"normalizedPrefix":True}
         for party in parties:
             if identity and tuple(identity) in aliases(party) or compact(text)==compact(party.get("displayCompany","")):
-                matches.append((party["role"],count,{**evidence(group),"matchedName":text}))
+                matches.append((party["role"],count,{**evidence(group),"matchedName":text,**normalization}))
     if not matches or len({m[0] for m in matches})!=1:
         return None
     role,n,proof=min(matches,key=lambda m:m[1])
@@ -272,6 +279,18 @@ def prove_gate(parsed,parties,role):
         return None,"worker-unavailable"
     if len(parties)!=2 or len({p["role"] for p in parties})!=2 or role not in {p["role"] for p in parties}:
         return None,"two-party-role-proof-missing"
+    # The worker provides physically disjoint rectangles; reject malformed
+    # geometry before considering any role/name or field values.
+    try:
+        w,h=parsed["pageSize"]
+        left,right=(parsed["columns"][s]["region"] for s in ("left","right"))
+        if (not all(len(rect)==4 and all(type(v) is int for v in rect)
+                    and 0<=rect[0]<rect[2]<=w and 0<=rect[1]<rect[3]<=h
+                    for rect in (left,right))
+                or left[2]>=right[0] or left[1]!=right[1] or left[3]!=right[3]):
+            return None,"overlapping-or-invalid-column-regions"
+    except (KeyError,TypeError,ValueError):
+        return None,"overlapping-or-invalid-column-regions"
     output={};columns={}
     for side in ("left","right"):
         col=parsed["columns"][side]
@@ -281,7 +300,8 @@ def prove_gate(parsed,parties,role):
             return None,side+"-heading-psm6-unproved"
         if not b:
             return None,side+"-heading-psm4-unproved"
-        if a[0]!=b[0] or not same_area(a[1]["bbox"],b[1]["bbox"]):
+        if (a[0]!=b[0] or not same_area(a[1]["bbox"],b[1]["bbox"])
+                or a[1].get("normalizedPrefix") and b[1].get("normalizedPrefix")):
             return None,side+"-heading-passes-disagree"
         found_role=a[0]
         if found_role in columns:

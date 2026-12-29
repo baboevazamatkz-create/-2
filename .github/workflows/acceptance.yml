@@ -81,7 +81,7 @@ jobs:
   windows-pilot:
     # Native Windows kernel, not WSL or Wine. Public standard runner.
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
       BIS_WINDOWS_PILOT: '1'
