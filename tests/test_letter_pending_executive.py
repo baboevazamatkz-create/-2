@@ -146,13 +146,18 @@ class PendingExecutive(unittest.TestCase):
         self.assertNotIn(PERSON,text_of(word))
         self.assertNotIn(OTHER,text_of(word))
 
-    def test_reviewed_director_precedes_pending_competing_name(self):
+    def test_reviewed_director_and_pending_competing_name_require_resolution(self):
         c,p=self.own_project()
         approved=upload(c,p,"Карточка организации подтвержденная.txt",(
             "Генподрядчик: ООО «Фиктивный Маяк»\nГенеральный директор: "+OTHER).encode(),"organization","company","card")
-        self.pending(c,p,"Карточка предприятия новая.txt",native_card())
+        competing=self.pending(c,p,"Карточка предприятия новая.txt",native_card())
         d=self.ask(c,p,"Составь письмо о доступе")
         self.assertNotIn("provisional",d["letterExecutive"])
+        self.assertIsNone(d["fields"]["Подписант"])
+        self.assertIn("другое ФИО",d["letterExecutive"]["warning"])
+        self.assert_slot(c,p,d,"Подписант","")
+        c.post(p+"/docs/"+competing["id"]+"/review",json={"status":"rejected","version":competing["revision"],"facts":[]}).raise_for_status()
+        d=self.ask(c,p,"Составь письмо о порядке доступа")
         self.assertEqual(d["fields"]["Подписант"]["doc"],approved["id"])
         self.assert_slot(c,p,d,"Подписант","Генеральный директор · "+OTHER)
 
