@@ -977,7 +977,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     return _command(pid, data, owner, request)
 
 
-def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None):
+def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
+             allow_local_llm=True):
     query = data.query.strip()
     if conversation.requested(query):
         # Explicit contextual references cannot fall through to a broad search,
@@ -1011,7 +1012,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                 and correspondence.prefer_native_stationery(workflow.Evidence(p, query), intent)):
             intent, method = "correspondence", "Подбор собственного бланка письма независимо от темы"
         enabled = (
-            p.get("localPlanner", False)
+            allow_local_llm
+            and p.get("localPlanner", False)
             and data.automatic
             and not data.proposal
             and not data.task
@@ -1020,7 +1022,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             and local_intent.available()
         )
         excerpt_enabled = bool(
-            p.get("localExcerpt", False)
+            allow_local_llm
+            and p.get("localExcerpt", False)
             and data.automatic
             and not data.proposal
             and not data.task
@@ -1263,7 +1266,9 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         if result.intent == "correspondence" and result.kind == "draft" and not result.answer and not letter_enabled:
             active_letter = next((d for d in view["drafts"] if d["id"] == result.draft), None)
             if active_letter and not active_letter.get("correspondenceText"):
-                if not local_intent.available():
+                if not allow_local_llm:
+                    result.answer = "Не удалось безопасно составить текст без дополнительных оснований. Уточните просьбу или добавьте текст вручную."
+                elif not local_intent.available():
                     result.answer = "Локальная модель недоступна. На Windows запустите START-BIS-AI.cmd для установки проверенной бесплатной модели; текст можно ввести вручную."
                 elif not p.get("localPlanner"):
                     result.answer = "Для автоматического составления письма включите локальную модель в разделе «Три базы», затем повторите поручение."
@@ -1294,6 +1299,11 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                 )
                 if view.get("journey"):
                     view["journey"][-1]["method"] = excerpt_intent.METHOD
+        if (not allow_local_llm and result.intent == "search" and
+                result.answer == rag.UNKNOWN and not result.sources):
+            result.kind = "clarify"
+            result.answer += (" Уточните номер или раздел документа, работу либо конкретное условие. "
+                              "Дополнительная локальная модель не запускалась.")
         # Only warn about partial coverage for sources actually used by this result.
         used = {source.get("doc") for source in result.sources}
         coverage_notes = []

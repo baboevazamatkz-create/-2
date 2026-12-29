@@ -11,7 +11,7 @@ dispatch. Do not retry automatically. The response adds external (operation,
 status, queryOnly). Validated means a bounded model output passed its
 schema/anchor checks, not that the resulting draft was approved or that the
 provider is factual. not_needed indicates local processing only; fallback
-indicates no usable provider plan and ordinary local processing.
+indicates no usable provider plan and deterministic local processing without a second LLM call. An explicit provider request never automatically chains to the local LLM; use the local command separately.
 
 Only a query and static output schema leave BIS. Existing explicitly reviewed
 excerpt selection uses the existing separate external chat and is not used for
@@ -45,3 +45,11 @@ account/acceptance restrictions remain unchanged.
    merely because its API is OpenAI-format; providers differ in strict JSON,
    token caps and model-specific parameters. Use Responses instead of Chat
    where a configured reasoning model rejects Chat max_tokens.
+
+For an explicit source-free letter request, BIS now offers the provider only
+server-minted complete paragraph layouts and validates the returned layout ID.
+Invalid JSON or unknown IDs fall back to the literal request, never invented
+text. Other letter requests still require exact user-text anchors. Provisional
+search requires literal target coverage for explicitly named construction
+operations; a similar action on another member should never be suggested even
+when an embedding score is high.

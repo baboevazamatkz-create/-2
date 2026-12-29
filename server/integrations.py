@@ -382,7 +382,7 @@ async def run_command(pid: str, data: ExternalCommand, owner: Owner, request: Re
     cmd = cmd.model_copy(update={"version": version})
     result = await asyncio.to_thread(
         _command, pid, cmd, owner, request,
-        external_mentions=mentions, external_letter=letter,
+        external_mentions=mentions, external_letter=letter, allow_local_llm=False,
     )
     result["external"] = {"operation": mode, "status": status,
                           "queryOnly": True}

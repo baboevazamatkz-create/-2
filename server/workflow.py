@@ -522,7 +522,58 @@ def search_graph(p, q, task=None):
     )
 
 
+# Explicit questions about timing obligations under a contract are document
+# clause lookups, not generic fuzzy matches or a standard's "Требуется" field.
+CONTRACT_WORD = re.compile(r"\b(?:договор\w*|контракт\w*|соглашени\w*)\b")
+TIMING_WORD = re.compile(r"\b(?:срок\w*|график\w*|календар\w*|своевременн\w*|просроч\w*|задерж\w*)\b")
+OBLIGATION_WORD = re.compile(r"\b(?:обяз\w*|долж\w*|предусмотр\w*|требован\w*|ответствен\w*|услови\w*|штраф\w*|пен[ия]\w*|неустойк\w*)\b")
+LIABILITY_WORD = re.compile(r"\b(?:ответствен\w*|штраф\w*|пен[ия]\w*|неустойк\w*)\b")
+NOTICE_WORD = re.compile(r"\b(?:уведом\w*|извещ\w*|сообщ\w*)\b")
+PARTY_WORD = re.compile(r"\b(генподрядчик|субподрядчик|подрядчик|заказчик|застройщик|проектировщик)\w*\b")
+CONTRACT_KINDS = {"contract", "subcontract", "amendment"}
+
+
+def contractual_timing(con, graph):
+    query = norm(graph.query)
+    if not (CONTRACT_WORD.search(query) and TIMING_WORD.search(query) and OBLIGATION_WORD.search(query)):
+        return None
+    method = "Локально · положения договора"
+    def clarify(answer):
+        return Result(kind="clarify", intent="search", answer=answer, method=method)
+    if graph.blocked or graph.conflicts:
+        return clarify(" ".join(graph.issues + graph.conflicts) or "Уточните договор и объект.")
+    docs = [d for d in graph.docs if d["scope"] == "project" and d["kind"] in CONTRACT_KINDS]
+    # A generic paraphrase cannot resolve conflicting or amended contracts.
+    # Keep actual legal interpretation, precedence and completeness explicit.
+    if (len(docs) != 1 or docs[0]["kind"] == "amendment" or docs[0].get("warnings")
+            or any(d["scope"] == "project" and d["kind"] in CONTRACT_KINDS for d in graph.pending)):
+        return clarify("Не найден единственный полностью проверенный договор с однозначными условиями. "
+                       "Уточните номер или раздел договора и проверьте возможные дополнительные соглашения.")
+    roles = set(PARTY_WORD.findall(query))
+    hits = rag.retrieve(con, graph.p, graph.query, docs, limit=24)
+    related = []
+    for hit in hits:
+        text = norm(hit["text"])
+        if (hit["ref"].endswith(rag.MANUAL_REFERENCE) or not TIMING_WORD.search(text)
+                or not OBLIGATION_WORD.search(text)
+                or (roles and not roles <= set(PARTY_WORD.findall(text)))
+                or (LIABILITY_WORD.search(query) and not LIABILITY_WORD.search(text))
+                or (NOTICE_WORD.search(query) and not NOTICE_WORD.search(text))):
+            continue
+        related.append(hit)
+    if not related:
+        return clarify("В проверенном договоре не найдены непосредственно относящиеся к вопросу условия о сроках. "
+                       "Уточните пункт договора, сторону или вид обязательства; это не доказывает их отсутствие.")
+    selected = related[:3]
+    return Result(kind="clarify", intent="search", method=method, sources=selected,
+                  answer="Найдены относящиеся к срокам выдержки для сверки (не полный перечень обязательств):\n"
+                         + "\n".join(f'«{h["text"]}» — {h["name"]}, {h["ref"]}.' for h in selected))
+
+
 def search_result(con, graph, principal, model_proposal=()):
+    contract_result = contractual_timing(con, graph)
+    if contract_result is not None:
+        return contract_result
     lookup = source_lookup.parse(graph.query)
     # A direct certificate-ID or explicit dimensional document request is a
     # literal source lookup, not an inferred work/material/party relationship.

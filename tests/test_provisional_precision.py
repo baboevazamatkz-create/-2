@@ -73,6 +73,37 @@ class ProvisionalPrecision(unittest.TestCase):
         self.assertEqual([h["ref"] for h in hits], [good[0]], hits)
         self.assertIn("Д-17", hits[0]["text"])
 
+    def test_explicit_work_requires_the_target_not_a_shared_operation(self):
+        cable = ("Стр. 1 · 1", "Работы: монтаж кабельной линии.")
+        support = ("Стр. 2 · 1", "Работы: монтаж стальной опоры.")
+        removal = ("Стр. 3 · 1", "Работы: демонтаж кабельной линии.")
+        power = ("Стр. 4 · 1", "Работы: прокладка силовых кабелей.")
+        water = ("Стр. 5 · 1", "Работы: прокладка водопроводных труб.")
+        records = [support, removal, water, power, cable]
+        doc = document(records)
+        for query, expected in (
+            ("Каким обязательным условиям должен соответствовать монтаж кабельных линий?", cable),
+            ("Какие требования предусмотрены при монтаже кабельной линии?", cable),
+            ("Какие условия относятся к монтажу стальной опоры?", support),
+            ("Требования к прокладке силовых кабелей", power),
+            ("Что предусмотрено при демонтаже кабельных линий?", removal),
+        ):
+            with self.subTest(query=query), patch.object(
+                knowledge, "semantic_enabled", return_value=True
+            ), patch.object(knowledge, "neural_scores", side_effect=lambda _p, _q, ps: [0.99]*len(ps)):
+                hits = provisional.retrieve(graph(query, doc))
+                self.assertEqual([h["ref"] for h in hits], [expected[0]], hits)
+                self.assertEqual(hits[0]["text"], expected[1])
+                self.assertTrue(hits[0]["provisional"])
+
+    def test_work_target_absent_even_high_cosine_cannot_suggest_different_member(self):
+        doc = document([("Стр. 1 · 1", "Работы: монтаж стальной опоры.")])
+        query = "Каким обязательным условиям должен соответствовать монтаж кабельных линий?"
+        with patch.object(knowledge, "semantic_enabled", return_value=True), patch.object(
+            knowledge, "neural_scores", return_value=[0.999]
+        ):
+            self.assertEqual(provisional.retrieve(graph(query, doc)), [])
+
     def test_modifier_only_request_still_searchable(self):
         doc = document([("Стр. 1", "Сроки контролируются руководителем.")])
         self.assertEqual(self.search("Какие сроки?", doc)[0]["ref"], "Стр. 1")
