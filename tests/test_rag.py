@@ -54,7 +54,12 @@ class LocalTest(unittest.TestCase):
                 d["artifact"], (d["warnings"], d.get("failure"), r["result"])
             )
             raw = c.get(url + "/orders/" + d["id"] + "/word").raise_for_status().content
-            return "\n".join(l.text for l in Document(BytesIO(raw)).paragraphs)
+            text = "\n".join(l.text for l in Document(BytesIO(raw)).paragraphs)
+            if "коммерческое предложение" in q:
+                self.assertIn("Сумма", d["missing"])
+                self.assertIsNone(d["fields"]["Сумма"])
+                self.assertNotIn("⟦Сумма⟧", text)
+            return text
 
         with (
             patch("server.providers.ask", side_effect=AssertionError),
@@ -169,6 +174,9 @@ class LocalTest(unittest.TestCase):
         self.assertTrue(d["artifact"], (d.get("failure"), d.get("warnings")))
         raw = c.get(url + "/orders/" + d["id"] + "/word").raise_for_status().content
         text = " ".join(p.text for p in Document(BytesIO(raw)).paragraphs)
+        self.assertIn("Сумма", d["missing"])
+        self.assertIsNone(d["fields"]["Сумма"])
+        self.assertNotIn("⟦Сумма⟧", text)
         for val in [
             "ТОО Кран · отдел продаж",
             "ТОО Север",

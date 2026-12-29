@@ -363,7 +363,7 @@ def render(con, p, draft):
         draft_suggestions.verify_originals(con, p, draft)
         marked = Document(io.BytesIO(data))
         marked.add_page_break()
-        marked.add_paragraph('ПРИЛОЖЕНИЕ К ЧЕРНОВИКУ · НЕПРОВЕРЕННЫЕ ПРЕДЛОЖЕНИЯ').runs[0].bold = True
+        marked.add_paragraph('ПРИЛОЖЕНИЕ К ЧЕРНОВИКУ · НЕ ПРОВЕРЕНО').runs[0].bold = True
         for note in draft_suggestions.notes(draft['provisionalSuggestions']):
             marked.add_paragraph(note)
         result = io.BytesIO()

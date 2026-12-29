@@ -37,6 +37,22 @@ class MappedMissingWord(unittest.TestCase):
         no_slots=forms.render(only,{},[],mapped_missing=True)
         self.assertEqual([p.text for p in Document(io.BytesIO(no_slots)).paragraphs],["Наименование: "])
 
+    def test_clean_native_blanks_never_retain_source_values(self):
+        doc=Document()
+        doc.add_paragraph("Работы: {{Работы}}")
+        doc.add_paragraph("Материал: СТАРОЕ ЗНАЧЕНИЕ")
+        doc.add_paragraph("Дата: {{Дата работ}}")
+        raw=saved(doc)
+        _,slots=forms.inspect_word(raw,ALIASES)
+        slots=[s for s in slots if s["key"] in {"Работы","Дата работ"}]
+        self.assertEqual(len(slots),2)
+        # Simulate a verified derived field covering an old specimen value.
+        slots.append({"part":"word/document.xml","paragraph":2,"key":"Материал","start":len("Материал: "),"raw":"СТАРОЕ ЗНАЧЕНИЕ"})
+        clean=forms.render(raw,{"Работы":{"value":"Монтаж рам"}},slots,blank_missing={s["key"] for s in slots})
+        self.assertEqual([p.text for p in Document(io.BytesIO(clean)).paragraphs],
+                         ["Работы: Монтаж рам","Материал: ","Дата: "])
+        self.assertEqual(shape(raw),shape(clean))
+
     def test_policy_invalidates_old_artifact_and_keeps_precise_manifest_missing(self):
         c=session(); p=project(c,"Проверка печати формы")
         raw=specimen("Акт освидетельствования скрытых работ")
@@ -61,6 +77,8 @@ class MappedMissingWord(unittest.TestCase):
             ps=list(forms.xml(z.read("word/document.xml")).iter(forms.W+"p"))
             visible="\n".join(forms.content(p) for p in ps)
             self.assertNotIn("⟦",visible)
+            self.assertNotIn("СТАРЫЕ ДАННЫЕ",visible)
+            self.assertNotIn("{{",visible)
             for hint in current["formFieldMap"]:
                 key=hint["field"]
                 if current["fields"].get(key) is None and key not in current.get("mappedPlan",{}).get("slots",{}):
