@@ -39,11 +39,11 @@ def scoped(graph,doc):
         return False
     if doc["status"] not in {"review","confirmed"} or not current_document(graph.p["id"],doc):
         return False
-    if graph.site:
-        return graph.site in doc["blocks"]
-    # An explicitly attached root project source is allowed only when it
-    # truly is the single local project, not an unlabeled multi-site archive.
-    return len(graph.blocks)==1 and doc.get("scopeExplicit",True) and set(doc["blocks"])=={graph.p["blocks"][0]["id"]}
+    # A graph with organization/knowledge cards but no physical site card
+    # is still one project. Never read a root-only source in a multi-site
+    # graph, nor treat the graph's legal participants as physical sites.
+    from .mapped_fields import project_scope
+    return project_scope(graph,doc) and (bool(graph.site) or doc.get("scopeExplicit",True))
 
 
 def own_identity(graph,template):
@@ -71,7 +71,38 @@ def company_value(value,role,graph):
     return ""
 
 
-def target(parties,own_name,own_role,asked,*,strict=False,own_full=""):
+def _diagram_target(graph,parties,own_name,asked):
+    """Resolve a project role through exact legal names in a bilateral contract.
+
+    Construction role labels can differ from the formal roles in a subcontract.
+    Require an explicit own block and a unique distinct requested participant;
+    both legal identities must independently match the current contract.
+    Never infer a company by role alone or replace the contract's formal role.
+    """
+    if graph is None or len(parties)!=2:
+        return None
+    own=graph.blocks.get(graph.p.get("own"),{})
+    cards=[b for b in graph.blocks.values() if b["type"]=="organization" and b["kind"]==asked
+           and b["id"]!=own.get("id")]
+    if own.get("type")!="organization" or len(cards)!=1:
+        return None
+    a=party_names.exact_identity(own["name"])
+    b=party_names.exact_identity(cards[0]["name"])
+    if not a or not b or a==b or a!=party_names.exact_identity(own_name):
+        return None
+    def legal_matches(p,value):
+        names=p.get("companyAliases",[p["company"]])
+        return any(party_names.exact_identity(n)==value for n in names)
+    ours=[p for p in parties if legal_matches(p,a)]
+    theirs=[p for p in parties if legal_matches(p,b)]
+    if len(ours)!=1 or len(theirs)!=1 or ours[0] is theirs[0]:
+        return None
+    p=theirs[0]
+    relative=asked=="Заказчик" and ours[0]["role"]=="Субподрядчик" and p["role"]=="Подрядчик"
+    return p,relative
+
+
+def target(parties,own_name,own_role,asked,*,strict=False,own_full="",graph=None):
     if strict and len(parties)!=2:
         return None
     def same(p):
@@ -86,8 +117,13 @@ def target(parties,own_name,own_role,asked,*,strict=False,own_full=""):
             return bool(own_short and any(party_names.exact_identity(value)==own_short for value in aliases))
         return any(party_names.equal_identity(value,own_name) for value in aliases)
     own=[p for p in parties if same(p)]
-    if len(own)!=1 or own_role and own[0]["role"]!=own_role:
+    if len(own)!=1:
         return None
+    if own_role and own[0]["role"]!=own_role:
+        # Example: project card "general contractor" can be the declared
+        # subcontractor in an agreement with the project's customer.
+        # Only a legal-name-correlated project mapping can bridge this.
+        return _diagram_target(graph,parties,own_name,asked)
     other=[p for p in parties if not same(p)]
     direct=[p for p in other if p["role"]==asked]
     if len(direct)==1:
@@ -97,7 +133,7 @@ def target(parties,own_name,own_role,asked,*,strict=False,own_full=""):
     if (not direct and len(parties)==2 and len(other)==1 and asked=="Заказчик"
             and own[0]["role"]=="Субподрядчик" and other[0]["role"]=="Подрядчик"):
         return other[0],True
-    return None
+    return _diagram_target(graph,parties,own_name,asked)
 
 
 def _unique_parties(pairs,graph,*,strict=False):
@@ -149,7 +185,7 @@ def confirmed_party(graph,doc,own_name,own_role,asked,*,strict=False):
     if not pairs or any(not f.get("original") or f.get("confidence")!="text" for _,_,f in pairs):
         return None
     parties=_unique_parties(pairs,graph,strict=strict)
-    hit=target(parties,own_name,own_role,asked,strict=strict)
+    hit=target(parties,own_name,own_role,asked,strict=strict,graph=graph)
     if not hit:
         return None
     p,relative=hit
@@ -171,7 +207,7 @@ def native_pending(graph,doc,own_name,own_role,asked,*,strict=False):
     if len(nums)!=1:
         return None
     parties=_unique_parties([(f["key"],f["value"],f) for f in pairs],graph,strict=strict)
-    hit=target(parties,own_name,own_role,asked,strict=strict)
+    hit=target(parties,own_name,own_role,asked,strict=strict,graph=graph)
     if not hit:
         return None
     p,relative=hit
@@ -279,13 +315,13 @@ def pdf_preamble(doc):
     return pdf_preamble_gate(doc)[0]
 
 
-def pdf_candidate(doc,own_name,own_role,asked,*,strict=False,own_full=""):
+def pdf_candidate(doc,own_name,own_role,asked,*,strict=False,own_full="",graph=None):
     if not doc["name"].lower().endswith(".pdf"):
         return None
     proof=pdf_preamble(doc)
     if not proof:
         return None
-    hit=target(proof["parties"],own_name,own_role,asked,strict=strict,own_full=own_full)
+    hit=target(proof["parties"],own_name,own_role,asked,strict=strict,own_full=own_full,graph=graph)
     if not hit:
         return None
     p,relative=hit
@@ -328,11 +364,13 @@ def resolve(graph,template):
     doc=docs[0]
     result=(confirmed_party(graph,doc,own,role,asked,strict=bool(image))
             or native_pending(graph,doc,own,role,asked,strict=bool(image))
-            or pdf_candidate(doc,own,role,asked,strict=bool(image),own_full=image["proof"]["full"] if image else ""))
+            or pdf_candidate(doc,own,role,asked,strict=bool(image),own_full=image["proof"]["full"] if image else "",graph=graph))
     if not result:
         return {"warning":"Адресат не определён: договор не связывает однозначно нашу организацию и запрошенную сторону.",
                 "diagnostic":{"phase":"contract-or-party","contractProof":pdf_preamble_gate(doc)[1] if doc["name"].lower().endswith(".pdf") else "native-party-not-proved"}}
     result["askedRole"]=asked
+    if result["formalRole"]!=asked and not result.get("relative"):
+        result["warning"]="Роль участника на схеме отличается от роли в договоре. Адресат определён по точному совпадению юридического наименования; в черновике указана роль из договора."
     if image:
         # Even a reviewed contract cannot prove a sender inferred only
         # from an image. Never upgrade either to a confirmed addressee.

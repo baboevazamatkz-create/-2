@@ -81,6 +81,7 @@ test('Выбор бланка, координаты поля, мобильный
   await expect(page.locator('.paper')).not.toContainText('приостанов')
   await expect(page.locator('.file-proof')).toBeVisible()
   await page.getByText('Открыть бланк').click()
+  await page.getByRole('button',{name:'Уточнить данные'}).click()
   await page.getByText(/Карта полей ·/).click()
   await page.locator('.map-entry button').first().click()
   await expect(page.locator('.original .marked')).toBeVisible()

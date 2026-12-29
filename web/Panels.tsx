@@ -599,7 +599,7 @@ export function Panels({ layer: l }: { layer: Layer }) {
       return <Edit b={b} kind={l.kind} organizationRole={l.organizationRole} />
     case 'document':
       return p.docs.some((doc) => doc.id === l.id) ? (
-        <Review id={l.id!} focus={l.ref} field={l.field} />
+        <Review id={l.id!} focus={l.ref} field={l.field} editDocument={l.editDocument} />
       ) : (
         <SharedSourceView key={p.id + ':' + l.id} id={l.id!} focus={l.ref} />
       )

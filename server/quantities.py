@@ -195,6 +195,25 @@ def requested_volume(graph):
 def cost(graph, hits):
     q = graph.query
     target = member(q)
+    from .contract_clause import total_requested, total_readout
+
+    whole_contract = total_requested(q)
+    total_kinds = ("contract", "subcontract", "amendment")
+    if whole_contract:
+        documents = [d for d in getattr(graph, "docs", []) + graph.pending
+                     if d["scope"] == "project" and d["kind"] in {"contract", "subcontract"}]
+        primary = [d for d in documents if d["kind"] == "contract"]
+        if re.search(r"\bсубподряд\w*\b", norm(q)):
+            total_kinds = ("subcontract", "amendment")
+            documents = [d for d in documents if d["kind"]=="subcontract"]
+        elif primary:
+            total_kinds = ("contract", "amendment")
+            documents = primary
+        if len(documents) > 1:
+            return "В проекте несколько договоров. Уточните, по какому из них нужна общая цена.", []
+        literal = total_readout(graph)
+        if literal:
+            return literal
     op = activity(q)
     sources = []
 
@@ -253,7 +272,7 @@ def cost(graph, hits):
 
     eligible = [
         r
-        for r in graph.rows("contract", "estimate", "design", "amendment")
+        for r in graph.rows(*(total_kinds if whole_contract else ("contract", "estimate", "design", "amendment")))
         if r.doc["scope"] == "project" and matches(r)
     ]
     order = {f["doc"]: i for i, f in enumerate(hits)}
@@ -268,7 +287,7 @@ def cost(graph, hits):
     if any(not r.valid(explicit=True) for r in changes):
         return "Проверьте применимость дополнительного соглашения.", []
     choices = []
-    for kind in ("amendment", "contract", "estimate"):
+    for kind in (("amendment", "contract", "subcontract") if whole_contract else ("amendment", "contract", "estimate")):
         choices = [
             r
             for r in eligible
@@ -308,6 +327,7 @@ def cost(graph, hits):
     prefix = {
         "estimate": "По смете",
         "contract": "По договору",
+        "subcontract": "По договору субподряда",
         "amendment": "По дополнительному соглашению",
     }[kind]
     label = row.one("Работы")

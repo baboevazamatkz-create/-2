@@ -49,6 +49,7 @@ from . import (
     pdf_notes,
     preview,
     projections,
+    project_identity,
     provisional,
     rag,
     reread,
@@ -449,7 +450,15 @@ def add_example(owner: Owner):
 def set_role(role: str, owner: Owner):
     require(role in graph.ROLES, "Неизвестная роль")
     with database() as con:
+        con.execute("BEGIN IMMEDIATE")
         con.execute("UPDATE owners SET role=? WHERE id=?", (role, owner))
+        active = con.execute("SELECT active FROM owners WHERE id=?", (owner,)).fetchone()[0]
+        if active:
+            p = project(con, owner, active)
+            key = project_identity.candidate(p, role, explicit=True)
+            if key:
+                bind_own_organization(con, owner, p, key)
+                store(con, owner, p)
         return snapshot(con, owner)
 
 
@@ -572,6 +581,35 @@ def snapshot_for(owner, p):
         return snapshot(con, owner, p)
 
 
+def bind_own_organization(con, owner, p, key):
+    block = find(p["blocks"], key)
+    require(block["type"] == "organization" and block["kind"] in graph.ROLES,
+            "Выберите организацию проекта")
+    require(not p.get("own") or p["own"] == key,
+            "Своя организация уже указана. Не переносите чужие документы автоматически.", 409)
+    p["own"] = key
+    root = p["blocks"][0]["id"]
+    for doc in p["docs"]:
+        # Only root-only files explicitly uploaded into the own-organization
+        # base. Never transfer a participant's file, a shared source, or demo material.
+        if (doc["scope"] == "organization" and doc.get("scopeExplicit")
+                and not doc.get("demoSource") and not doc.get("shared")
+                and set(doc["blocks"]) == {root}):
+            attach(p, doc, [root, key])
+            shared_library.revoke_source_doc(con, owner, p["id"], doc["id"])
+            collaboration_sources.revoke_doc(con, owner, p["id"], doc["id"])
+    collaboration_sources.revoke_inactive(con, owner, p)
+
+
+@app.post(BASE + "/own-organization/{key}")
+def choose_own_organization(pid: str, key: graph.Key, owner: Owner, background: BackgroundTasks):
+    """Bind an existing project once; existing explicit organization-base files stay local."""
+    with edit(owner, pid) as (con, p):
+        bind_own_organization(con, owner, p, key)
+    background.add_task(rag.sync, owner, pid)
+    return snapshot_for(owner, p)
+
+
 @app.delete(BASE + "/blocks/{key}")
 def remove(pid: str, key: str, owner: Owner):
     with edit(owner, pid) as (con, p):
@@ -598,7 +636,7 @@ def connect(
     pid: str, links: Annotated[list[graph.Link], Field(max_length=300)], owner: Owner
 ):
     with edit(owner, pid) as (_, p):
-        new = [l.model_dump(by_alias=True) for l in links]
+        new = [l.model_dump(by_alias=True, exclude_none=True) for l in links]
         graph.check_links(p["blocks"], new)
         p["links"] = new
     return snapshot_for(owner, p)
@@ -980,6 +1018,19 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
 def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
              allow_local_llm=True):
     query = data.query.strip()
+    # When the project predates own-organization binding, recover it from the
+    # unique selected role and redundant evidence instead of rejecting every task.
+    with database() as con:
+        con.execute("BEGIN IMMEDIATE")
+        identity_project = project(con, owner, pid)
+        require(data.version is None or identity_project["version"] == data.version,
+                "Проект изменился. Обновите страницу.", 409)
+        role = con.execute("SELECT role FROM owners WHERE id=?", (owner,)).fetchone()[0]
+        key = project_identity.candidate(identity_project, role)
+        if key:
+            bind_own_organization(con, owner, identity_project, key)
+            store(con, owner, identity_project)
+            data = data.model_copy(update={"version": identity_project["version"]})
     if conversation.requested(query):
         # Explicit contextual references cannot fall through to a broad search,
         # draft action or model. Revalidate the exact owner-local source receipt.

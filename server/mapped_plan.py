@@ -10,7 +10,7 @@ from collections import OrderedDict
 from hashlib import sha256
 from threading import Lock
 
-from . import estimate_grid, draft_suggestions, mapped_fields, mapped_provisional, matching, provisional
+from . import estimate_grid, draft_suggestions, mapped_fields, mapped_provisional, matching, provisional, mapped_cover, mapped_participants, letter_addressee, party_names
 from .documents import is_original_fact, series
 from .evidence import acceptable, current_document, norm, ref
 from .quantities import show, volume
@@ -340,6 +340,12 @@ def _verify_native(doc, raw):
 
 
 def display_value(item):
+    if item.get("sourceType") == "cover":
+        return "[ТИТУЛ РД · сверить] " + item["value"] + ("; адрес не подтверждён" if item.get("partialAddress") else "")
+    if item.get("sourceType") == "contract":
+        if item.get("diagramRole"):
+            return "[СХЕМА · "+item["diagramRole"]+"; договор: "+item["formalRole"]+" · сверить] "+item["value"]
+        return "[ДОГОВОР · НЕ ПРОВЕРЕНО] " + item["value"]
     prefix = "[ПОРУЧЕНИЕ · НЕ ПОДТВЕРЖДЕНО] " if item["basisType"] == "request" else "[ПРОЕКТ · не факт] "
     return prefix + item["value"]
 
@@ -497,8 +503,48 @@ def resolve(graph, template, fields, earlier, jobs):
                     append("Объём", show(qty), [f for f in facts if f["key"] in {"Объём", "Единица"}])
     else:
         notes.append("Нет однозначной читаемой проектной записи по работе и области поручения; проектные количества и материалы оставлены для проверки.")
+    # Real construction acts often arrive without a structured journal or
+    # precise design row. Do not make the Word an empty shell: the current
+    # project cover can supply a clearly marked, literal preparation header.
+    # Formal contractual parties are kept separately if their act roles
+    # cannot be established, never silently renamed to match the diagram.
+    contract_proof = None
+    if not result and mapped_participants.aosr_title(title):
+        context.extend(mapped_cover.context(graph, template))
+        if graph.company and not mapped_participants.resolve(graph, template, fields, earlier):
+            proof = mapped_participants._contract_proof(graph)
+            if proof and proof[1] == "pdf-first-raster":
+                doc, _, raster, parties = proof
+                contract_proof = dict(**ref(doc,raster["headingRef"]), sourceDigest=doc["digest"],
+                                      proofKind="pdf-first-raster",proof=raster)
+                own=graph.blocks.get(graph.p.get("own"),{})
+                own_identity = party_names.exact_identity(own.get("name",""))
+                own_role_unique = own.get("kind") == "Генподрядчик" and len([
+                    b for b in graph.blocks.values() if b["type"] == "organization" and b["kind"] == own["kind"]
+                ])==1
+                matched_own=[party for party in parties if own_identity and own_identity in {
+                    party_names.exact_identity(alias) for alias in party["companyAliases"]}]
+                for party in parties:
+                    value = party["displayCompany"]
+                    if not mapped_cover.safe(value):
+                        continue
+                    locations = {row["ref"]:row["text"] for row in doc["lines"]}
+                    refs = [dict(**ref(doc, loc), key="Сторона договора", value=locations[loc],
+                                 sourceDigest=doc["digest"],sourceState=doc["status"]) for loc in party["refs"]]
+                    context.append(dict(**ref(doc,party["refs"][0]),key=party["role"]+" по договору",
+                                        value=value,basisType="plan",sourceType="contract",references=refs,
+                                        sourceDigest=doc["digest"],formalRole=party["role"],
+                                        **({"diagramRole":own["kind"]} if own_role_unique and len(matched_own)==1 and party is matched_own[0] else {})))
+                notes.append("Роли по договору и на схеме проекта показаны явно. Не подтверждают назначение участников акта, подпись или полномочия; реквизиты не перенесены.")
     slots = {}
     for item in context:
+        if item.get("sourceType") in {"contract","cover"}:
+            candidates = [h for h in hints if mapped_cover.allowed_hint(h,item)]
+            hint = candidates[0] if len(candidates)==1 else None
+            if (hint and not fields.get(hint["field"]) and hint["field"] not in earlier and hint["field"] not in slots
+                    and mapped_cover.fits(hint,display_value(item),template["tableDerived"].get("fieldFit",{}).get(hint["field"],{}))):
+                slots[hint["field"]] = dict(item,valueCoordinate=hint["valueCoordinate"],outputSlot=hint["outputSlot"],inCell=True)
+            continue
         hint = _slot(hints, item["key"], fields, earlier)
         if hint and _fits(hint, item, template["tableDerived"].get("fieldFit", {}).get(hint["field"], {})):
             slots[hint["field"]] = dict(item, valueCoordinate=hint["valueCoordinate"],
@@ -522,7 +568,7 @@ def resolve(graph, template, fields, earlier, jobs):
                             + " (исходная единица: " + calc["rawUnit"] + ")")
     if appendix:
         notes.append("Сведения без однозначной безопасной ячейки помещены в отдельное приложение Word, не в фактические поля формы.")
-    return {"context": context, "slots": slots, "notes": notes, "appendix": appendix}
+    return {"context": context, "slots": slots, "notes": notes, "appendix": appendix, **({"contractProof":contract_proof} if contract_proof else {})}
 
 
 def verify(con, p, draft):
@@ -540,9 +586,17 @@ def verify(con, p, draft):
     fresh = resolve(graph, selected, draft["fields"], draft.get("mappedProvisionalSuggestions", {}),
                     mapped_fields.jobs_for(graph, draft["title"]))
     require(plan == fresh, "Проектное основание изменилось. Обновите черновик.", 409)
+    if plan.get("contractProof"):
+        letter_addressee.verify(con,p,plan["contractProof"])
     refs = [r for item in plan["context"] for r in item["references"]]
     docs = {d["id"]:d for d in p["docs"]}
     pending, checked, native_checked = {}, set(), set()
+    cover_refs = {}
+    for value in plan["context"]:
+        if value.get("sourceType") == "cover":
+            cover_refs.setdefault(value["doc"],[]).extend(value["references"])
+    contract_id=plan.get("contractProof",{}).get("doc")
+    cover_checked=set()
     for item in refs:
         doc = docs.get(item["doc"])
         require(doc and not doc.get("shared") and doc["revision"] == item["revision"]
@@ -552,6 +606,13 @@ def verify(con, p, draft):
             if doc["id"] not in native_checked:
                 _verify_native(doc, shared_library.source_bytes(con, p, doc))
                 native_checked.add(doc["id"])
+        elif doc["id"] == contract_id:
+            # First-page raster proof was revalidated above, not a native pair.
+            continue
+        elif doc["id"] in cover_refs and doc["status"] == "review":
+            if doc["id"] not in cover_checked:
+                mapped_cover.verify_pending(con,p,doc,cover_refs[doc["id"]])
+                cover_checked.add(doc["id"])
         elif doc["status"] == "review":
             pending[(item["doc"], item["ref"], item["key"])] = item
         elif doc["id"] not in checked:

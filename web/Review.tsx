@@ -43,11 +43,12 @@ function Scan({ doc, active }: { doc: Detail; active: string }) {
     </button>
   )
 }
-export function Review({ id, focus: citation, field }: { id: string; focus?: string; field?: string }) {
+export function Review({ id, focus: citation, field, editDocument }: { id: string; focus?: string; field?: string; editDocument?: boolean }) {
   // Citation labels describe provenance; the document viewer uses the unmodified row location.
   const focus = citation?.replace(/ · ручное уточнение \(не цитата\)$/, '')
   const { base, p, save, file, state, close, tell, busy, open } = useApp()
   const [doc, setDoc] = useState<Detail>()
+  const [editing, setEditing] = useState(Boolean(field || editDocument))
   const [settings, change] = useState<{
     kind: string
     scope: string
@@ -241,6 +242,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           <Download />
           Оригинал
         </button>
+        {!editing && nativeRevision && <button className="btn" disabled={busy || readingLocked} onClick={()=>setEditing(true)}>Уточнить данные</button>}
         {nativeRevision && (
           <button className="btn" disabled={busy || dirty || readingLocked}
             title={dirty ? 'Сначала сохраните или отмените изменения' : 'Перечитать оригинал новым способом'}
@@ -285,7 +287,16 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           Сначала подтвердите изменения карты и данных. Профиль использует только сохранённую редакцию.
         </div>
       )}
-      <div className="split">
+      {!editing && (readingIncomplete(doc) || doc.ocr || doc.warnings.length>0) && (
+        <details className="notice" open={readingIncomplete(doc)}>
+          <summary>{readingIncomplete(doc) ? 'Документ прочитан не полностью' : 'Сведения о распознавании'}</summary>
+          {readingIncomplete(doc) && <p>Часть текста может отсутствовать. Оригинал доступен, чтение можно повторить.</p>}
+          {doc.ocr && <p>Текст распознан с изображения; возможны ошибки OCR.</p>}
+          {doc.warnings.map(s=><p key={s}>{s}</p>)}
+        </details>
+      )}
+      {!editing && doc.status==='review' && <div className="notice">Автоматически распознанный текст. Сведения не проверены; их можно уточнить при необходимости.</div>}
+      <div className={'split '+(!editing?'source-only':'')}>
         <div className="original">
           <h3>Текст источника</h3>
           {/\.(png|jpe?g|pdf)$/i.test(doc.name) && <Scan doc={doc} active={active} />}
@@ -320,7 +331,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           ))}
           {doc.lines.length === 0 && <p>Извлечённого текста нет.</p>}
         </div>
-        <div className="review-fields stack" inert={readingLocked}>
+        {editing && <div className="review-fields stack" inert={readingLocked}>
           {field && (
             <div className="notice">
               Сверьте поле «{field}» с оригиналом. Исправление изменит источник для связанных поручений.
@@ -494,9 +505,9 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
             <Plus />
             Добавить поле
           </button>
-        </div>
+        </div>}
       </div>
-      <div className="footer">
+      {editing && <div className="footer">
         <button className="btn danger" disabled={busy || readingLocked} onClick={() => commit('rejected')}>
           Отклонить
         </button>
@@ -504,7 +515,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
           <Check />
           Подтвердить данные
         </button>
-      </div>
+      </div>}
     </Modal>
   )
 }
@@ -560,6 +571,7 @@ export function DraftView({ id }: { id: string }) {
   const sites = p.blocks.filter((b) => ['object', 'part', 'section'].includes(b.type))
   const entries = Object.entries(d.fields)
   const missing = entries.filter(([, v]) => !v).length
+  const preliminary = new Set([...Object.keys(d.mappedPlan?.slots || {}), ...Object.keys(d.mappedParticipants?.slots || {}), ...Object.keys(d.mappedProvisionalSuggestions || {}).filter(k=>d.mappedProvisionalSuggestions?.[k]?.inCell)]).size
   const dirtyBody = type === 'correspondence' && correspondenceText !== (d.correspondenceText || '')
   const canSuggest = type === 'correspondence' && state.localPlannerAvailable && state.localPlannerEnabled
     && formRevision && d.activeTemplate && (!d.templateRevision || d.templateRevision===formRevision)
@@ -584,7 +596,7 @@ export function DraftView({ id }: { id: string }) {
       <div className="strip">
         <span className="status review">{d.stage === 'paused' ? 'Приостановлено' : 'Черновик'}</span>
         <span>
-          Заполнено полей · {entries.length - missing} из {entries.length}
+          Подтверждено · {entries.length - missing} из {entries.length}{preliminary > 0 && ' · Предварительно внесено: ' + preliminary}
         </span>
         <button
           className="source"
@@ -648,7 +660,7 @@ export function DraftView({ id }: { id: string }) {
             <button
               key={doc.id}
               className="result suggestion"
-              onClick={() => open({ type: 'document', id: doc.id })}
+              onClick={() => open({ type: 'document', id: doc.id, editDocument:true })}
             >
               <b>Проверить «{doc.name}»</b>
               <small>Найдены поля · {doc.keys.join(', ')}</small>
@@ -817,7 +829,7 @@ export function DraftView({ id }: { id: string }) {
               <strong>{item.key}: {item.value}</strong>
               {item.basisType === 'request' ? <small>Из поручения, не факт выполнения</small> :
                 <button className="source" onClick={() => open({type:'document',id:item.doc,ref:item.ref})}>
-                  ПРОЕКТ · {item.name} · {item.ref}
+                  {item.sourceType==='contract' ? 'ДОГОВОР · не проверено' : item.sourceType==='cover' ? 'ТИТУЛ РД · сверить' : 'ПРОЕКТ · не факт'} · {item.name} · {item.ref}
                 </button>}
             </div>)}
           </div>}
@@ -877,8 +889,8 @@ export function DraftView({ id }: { id: string }) {
                 <button className="source" onClick={()=>open({type:'document',id:d.mappedParticipants!.slots![k].doc,ref:d.mappedParticipants!.slots![k].ref})}>{d.mappedParticipants.slots[k].name} · {d.mappedParticipants.slots[k].ref}</button>
               </div>}
               {!v && d.mappedPlan?.slots?.[k] && <div className="notice">
-                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : 'ПРОЕКТ · не факт'}</b>
-                <span>{d.mappedPlan.slots[k].value}</span>
+                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : d.mappedPlan.slots[k].sourceType === 'cover' ? 'ТИТУЛ РД · сверить' : d.mappedPlan.slots[k].diagramRole ? 'ПО СХЕМЕ · ' + d.mappedPlan.slots[k].diagramRole + ' / договор: ' + d.mappedPlan.slots[k].formalRole + ' · сверить' : 'ПРОЕКТ · не факт'}</b>
+                <span>{d.mappedPlan.slots[k].value}{d.mappedPlan.slots[k].partialAddress && '; адрес не подтверждён'}</span>
               </div>}
               {v?.confirmed && (
                 <small>
