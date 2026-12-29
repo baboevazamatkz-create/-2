@@ -44,6 +44,10 @@ def requested(query):
 def present(result):
     """Keep the complete answer; expose a short first read as presentation only."""
     answer = result.answer.strip()
+    # A completeness audit is itself a requested checklist, not a single
+    # fact. Cutting the first lines can hide missing mandatory positions.
+    if result.intent == "checklist":
+        return
     if result.kind not in {"answer", "clarify"} or (len(answer)<=280 and not answer.startswith("В договоре указана цена:")):
         return
     # Contract totals are followed by literal source rows; convey the tax

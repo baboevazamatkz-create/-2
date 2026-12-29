@@ -55,6 +55,17 @@ class Conversation(unittest.TestCase):
         self.assertTrue(first["context"],first)
         return d,first
 
+    def test_completeness_answer_keeps_all_requested_checklist_positions(self):
+        from server.conversation import present
+        from server.workflow import Result
+        rows=[name+" — нет подтверждения в проверенных источниках" for name in (
+            "Объект","Работы","Дата работ","Чертёж","Материал","Партия","Сертификат","Исполнительная схема","Протокол","Подписант")]
+        r=Result(kind="answer",intent="checklist",answer="Инженерная проверка:\n"+"\n".join(rows))
+        self.assertGreater(len(r.answer),280)
+        present(r)
+        self.assertIn("Исполнительная схема",r.summary or r.answer)
+        self.assertIn("Подписант",r.summary or r.answer)
+
     def test_actual_context_excludes_decoy_and_supports_ordinal(self):
         d,first=self.sources()
         second=self.ask("А по этому договору какой срок?",first["context"])["result"]
