@@ -113,6 +113,50 @@ class LetterRecipient(unittest.TestCase):
             self.assertEqual(m["letterAddressee"]["formalRole"],"Заказчик")
             self.assertFalse(m["sources"][form["id"]]["originalIncluded"])
 
+    def test_explicit_project_roles_can_differ_from_subcontract_roles(self):
+        c=session()
+        r=c.post("/api/projects?own=ours",json={
+            "project":{"name":"Учебная насосная"},
+            "blocks":[
+                {"id":"ours","type":"organization","kind":"Генподрядчик","name":"ООО «Фиктивный Маяк»"},
+                {"id":"customer","type":"organization","kind":"Заказчик","name":"ООО «Сфера Контроля»"},
+                {"id":"decoy","type":"organization","kind":"Подрядчик","name":"ООО «Другая Компания»"},
+            ]
+        }).raise_for_status().json()
+        p="/api/p/"+r["project"]["id"]
+        root=r["project"]["blocks"][0]["id"]
+        form=self.put_root(c,p,"Прежнее обращение.docx",letter("ПРЕЖНИЙ АДРЕСАТ","СТАРЫЙ ТЕКСТ"),"organization")
+        contract=upload(c,p,"Договор субподряда.txt",(
+            "Договор: ЗБ-12\nПодрядчик: ООО «Сфера Контроля»\n"
+            "Субподрядчик: ООО «Фиктивный Маяк»"
+        ).encode(),"project",root,"subcontract")
+        d=self.ask(c,p,"Составь письмо заказчику о переносе поставки")
+        self.assertEqual(d["activeTemplate"],form["id"])
+        self.assertEqual(d["fields"]["Адресат"]["doc"],contract["id"],d.get("letterAddressee"))
+        self.assertEqual(d["fields"]["Адресат"]["value"],"ООО «Сфера Контроля»")
+        self.assertEqual(d["letterAddressee"]["formalRole"],"Подрядчик")
+        self.assertTrue(d["letterAddressee"]["relative"])
+        word=self.assert_slot(c,p,d,"Адресат","ООО «Сфера Контроля»")
+        all_text=" ".join(forms.content(para) for para in contents(word))
+        self.assertNotIn("ПРЕЖНИЙ АДРЕСАТ",all_text)
+        self.assertNotIn("СТАРЫЙ ТЕКСТ",all_text)
+        self.assertNotIn("Другая Компания",all_text)
+
+    def test_diagram_fallback_requires_two_distinct_exact_legal_identities(self):
+        from types import SimpleNamespace
+        ours={"id":"ours","type":"organization","kind":"Генподрядчик","name":"ООО «Маяк»"}
+        customer={"id":"customer","type":"organization","kind":"Заказчик","name":"ООО «Сфера»"}
+        parties=[{"company":"ООО «Маяк»","role":"Субподрядчик"},
+                 {"company":"ООО «Сфера»","role":"Подрядчик"}]
+        def hit(blocks,own="ours"):
+            g=SimpleNamespace(blocks={b["id"]:b for b in blocks},p={"own":own})
+            return letter_addressee.target(parties,ours["name"],ours["kind"],"Заказчик",graph=g)
+        self.assertEqual(hit([ours,customer]),(parties[1],True))
+        self.assertIsNone(hit([ours,{**customer,"name":"ООО «Сфера Восток»"}]))
+        self.assertIsNone(hit([ours,customer,{**customer,"id":"duplicate"}]))
+        self.assertIsNone(hit([ours,{**customer,"name":ours["name"]}]))
+        self.assertIsNone(hit([ours,customer],own=None))
+
     def test_root_scan_reciprocal_and_design_cover_not_a_contract(self):
         if not extraction_ready():
             self.skipTest("Optional actual OCR resources unavailable")
