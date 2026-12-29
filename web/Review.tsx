@@ -829,7 +829,7 @@ export function DraftView({ id }: { id: string }) {
               <strong>{item.key}: {item.value}</strong>
               {item.basisType === 'request' ? <small>Из поручения, не факт выполнения</small> :
                 <button className="source" onClick={() => open({type:'document',id:item.doc,ref:item.ref})}>
-                  {item.sourceType==='contract' ? 'ДОГОВОР · не проверено' : item.sourceType==='cover' ? 'ТИТУЛ РД · сверить' : 'ПРОЕКТ · не факт'} · {item.name} · {item.ref}
+                  {item.sourceType==='contract' ? 'ДОГОВОР · не проверено' : item.sourceType==='cover' ? 'ТИТУЛ РД · сверить' : item.sourceType==='execution' ? 'ЖУРНАЛ · сверить' : 'ПРОЕКТ · не факт'} · {item.name} · {item.ref}
                 </button>}
             </div>)}
           </div>}

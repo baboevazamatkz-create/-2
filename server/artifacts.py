@@ -534,6 +534,9 @@ def ensure(con, p, order, *, retry=False):
         draft = assemble(p, order)
     if draft["type"]=="correspondence" and letter_requisites.prepare(con,p,draft,order):
         draft=assemble(p,order)
+    from .execution_advisory import prepare as prepare_execution_advisory
+    if prepare_execution_advisory(con,p,draft,order):
+        draft=assemble(p,order)
     if draft["artifact"] and not retry:
         try:
             read(con, p, draft)

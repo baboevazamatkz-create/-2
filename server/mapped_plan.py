@@ -40,7 +40,7 @@ def requested_phrase(query, title):
                 or ("аоср" in norm(title) or "скрытых работ" in norm(title))
                 and re.fullmatch(r"аоср|акт(?: освидетельствования)? скрытых работ", prefix)):
             continue
-        phrase = re.split(r"\s+по\s+(?:объекту|образцу|бланку|форме|шаблону|имеющимся)\b|\s+с пропусками\b",
+        phrase = re.split(r"\s+по\s+(?:объекту|образцу|бланку|форме|шаблону|имеющимся|журналу\s+(?:кс[- ]?6а?|(?:уч[её]та\s+)?выполненных работ))\b|\s+с пропусками\b" if ("аоср" in norm(title) or "скрытых работ" in norm(title)) else r"\s+по\s+(?:объекту|образцу|бланку|форме|шаблону|имеющимся)\b|\s+с пропусками\b",
                           original_tail[m.end():], maxsplit=1, flags=re.I)[0].strip(" ,.;")
         if mapped_provisional.terms(phrase) != wanted:
             continue
@@ -340,6 +340,8 @@ def _verify_native(doc, raw):
 
 
 def display_value(item):
+    if item.get("sourceType") == "execution":
+        return "Строка журнала для сверки: " + item["value"]
     if item.get("sourceType") == "cover":
         return "[ТИТУЛ РД · сверить] " + item["value"] + ("; адрес не подтверждён" if item.get("partialAddress") else "")
     if item.get("sourceType") == "contract":
@@ -635,6 +637,11 @@ def verify(con, p, draft):
     if not plan:
         return
     graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
+    from . import execution_advisory
+    proof=plan.get("executionProof")
+    if proof:
+        require(execution_advisory.verify(con,graph,proof),
+                "Исходная запись журнала изменилась. Обновите черновик.",409)
     if plan.get("direct"):
         from .orchestrator import select_form
 
@@ -643,6 +650,8 @@ def verify(con, p, draft):
                 "Предмет поручения не связан с действующим бланком.", 409)
         fresh = resolve_direct(graph, selected, draft["type"], draft["fields"],
                                graph.jobs(draft["type"]), chosen_record=draft.get("record", ""))
+        if proof:
+            fresh=execution_advisory.attach(fresh,proof,graph)
         require(plan == fresh, "Предмет поручения или бланк изменились. Обновите черновик.", 409)
         shared_library.source_bytes(con, p, selected)
         return
@@ -650,6 +659,8 @@ def verify(con, p, draft):
     require(draft["type"] == "custom" and draft.get("layoutOnly") and selected, "План не связан с бланком.", 409)
     fresh = resolve(graph, selected, draft["fields"], draft.get("mappedProvisionalSuggestions", {}),
                     mapped_fields.jobs_for(graph, draft["title"]))
+    if proof:
+        fresh=execution_advisory.attach(fresh,proof,graph)
     require(plan == fresh, "Проектное основание изменилось. Обновите черновик.", 409)
     if plan.get("contractProof"):
         letter_addressee.verify(con,p,plan["contractProof"])
@@ -667,6 +678,9 @@ def verify(con, p, draft):
         require(doc and not doc.get("shared") and doc["revision"] == item["revision"]
                 and doc["digest"] == item["sourceDigest"] and doc["status"] == item["sourceState"],
                 "Проектный источник изменился.", 409)
+        if item.get("proofPolicy") == execution_advisory.POLICY:
+            require(proof and item in proof["references"],"Источник журнала не подтверждён",409)
+            continue  # Exact native proof was independently re-read above.
         if item.get("proofPolicy") == estimate_grid.POLICY:
             if doc["id"] not in native_checked:
                 _verify_native(doc, shared_library.source_bytes(con, p, doc))

@@ -21,6 +21,7 @@ COLUMN = re.compile(r"\b(?:колонк[ауеи]|столбец|столбц[а
 MONTH = re.compile(r"\b(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йяе]|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)(?:\s+(\d{4}))?")
 STOP = terms("какой какая какое каков какова сколько фактический фактических фактически фактического общий итоговый объем объём количество выполнено выполненных выполненные работ работы работу по в на из за с и journal журнал кс 6 покажи укажи составляет составляет ли было сделано есть года год период месяц учета учёта отчетный отчётный файле файл журнале")
 GENERIC = terms("монтаж монтажных монтажные работы строительные строительных общестроительные исполнительные выполненных работы все всего")
+JOURNAL_TITLE = re.compile(r"(?:унифицированная\s+форма\s*№?\s*кс[- ]?6а?|журнал\s+(?:учета\s+)?выполненных работ|общий журнал работ)")
 SUMMARY = re.compile(r"^(?:итого|всего|в т\.ч\.|раздел|подраздел)\b")
 
 
@@ -117,6 +118,7 @@ def scan(data):
                         return None
                     a,b,_ = merge.get((r,c),(r,c,r))
                     return cells.get((a,b))
+                journal_rows={r for (r,c),v in cells.items() if isinstance(v,str) and JOURNAL_TITLE.fullmatch(label(v))}
                 active=None
                 for r in range(1,max_r+1):
                     if r in hidden_r or (default_hidden and r not in visible_r):
@@ -164,7 +166,7 @@ def scan(data):
                         vals.append({"column":get_column_letter(c),"header":head,
                                      "amount":_amount(raw_amount,unit) if (r,c) not in opaque else None})
                     records.append({"name":name,"unit":unit,"ref":f"{sheet.title} · строка {r}","cols":vals,
-                                    "headers":[f"{sheet.title} · строка {h}" for h in range(headrow,depth+1) if any(cells.get((h,c)) is not None for c in range(1,(sheet.max_column or MAX_COLS)+1))]})
+                                    "headers":[f"{sheet.title} · строка {h}" for h in range(headrow,depth+1) if any(cells.get((h,c)) is not None for c in range(1,(sheet.max_column or MAX_COLS)+1))], "journalRefs":sorted({f"{sheet.title} · строка {h}" for h in journal_rows if h<headrow})})
                     if len(records)>=MAX_RECORDS:
                         return {"records":records,"incomplete":True,"recognized":recognized}
         finally:

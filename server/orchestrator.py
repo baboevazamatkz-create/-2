@@ -800,6 +800,9 @@ def assemble(p, order):
         mapped_plan.resolve_direct(graph, template, kind, fields, jobs, chosen_record=order["record"])
         if not error and kind in {"aosr", "act"} else {}
     )
+    if mapped_plan_values and order.get("executionJournalProof"):
+        from .execution_advisory import attach as attach_execution_advisory
+        mapped_plan_values=attach_execution_advisory(mapped_plan_values,order["executionJournalProof"],graph)
     if mapped_plan_values and mapped_plan_values.get("direct"):
         warning.extend(mapped_plan_values["notes"])
     elif mapped_plan_values:
@@ -867,7 +870,7 @@ def assemble(p, order):
     if not body:
         body = error
     return {
-        **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt"}},
+        **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt","executionJournalProof"}},
         **({"autoDraft": {**order["autoDraft"], "provenance": letter_drafting.provenance(order["autoDraft"])}}
            if kind == "correspondence" and order.get("autoDraft") and not auto_invalid else {}),
         **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),
