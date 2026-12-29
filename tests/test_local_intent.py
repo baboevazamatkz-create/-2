@@ -139,6 +139,45 @@ class IntentHTTP(unittest.TestCase):
             json={"query": self.question, "automatic": True, **kwargs},
         )
 
+    def test_partial_requirement_model_cue_preserves_exact_entity(self):
+        # The model may return the exact modal predicate only. That must not
+        # turn initial interrogative words into a fictitious work identity.
+        def partial(query):
+            phrase = "должен соответствовать"
+            start = query.index(phrase)
+            return [("Требуется", start, start + len(phrase))]
+
+        with (
+            patch.object(local_intent, "available", return_value=True),
+            patch.object(local_intent, "verify_installation", return_value=True),
+            patch.object(local_intent, "propose", side_effect=partial),
+        ):
+            self.toggle(True).raise_for_status()
+            result = self.ask().raise_for_status().json()["result"]
+            self.assertEqual(result["method"], local_intent.METHOD, result)
+            self.assertIn(self.rule, result["answer"])
+            self.assertEqual({s["doc"] for s in result["sources"]}, {self.link})
+            self.assertNotIn(self.secret, str(result))
+            other = "Каким обязательным условиям должен соответствовать монтаж чужого насоса?"
+            result = self.c.post(
+                self.target + "/command", json={"query": other, "automatic": True}
+            ).raise_for_status().json()["result"]
+            self.assertNotIn(self.rule, str(result))
+            self.assertNotIn(self.secret, str(result))
+
+    def test_requirement_cue_does_not_consume_party_or_noninitial_text(self):
+        from server.semantic_lookup import Mention, complete_model_cue
+
+        for query in (
+            "Каким требованиям заказчика должен соответствовать монтаж насоса?",
+            "Проект Южный. Каким условиям должен соответствовать монтаж насоса?",
+            "Каким условиям\nдолжен соответствовать монтаж насоса?",
+        ):
+            phrase = "должен соответствовать"
+            start = query.index(phrase)
+            mention = Mention("Требуется", (start, start + len(phrase)))
+            self.assertEqual(complete_model_cue(query, mention, []), mention)
+
     def test_opt_in_and_fresh_grant_revalidation(self):
         with (
             patch.object(local_intent, "available", return_value=True),
