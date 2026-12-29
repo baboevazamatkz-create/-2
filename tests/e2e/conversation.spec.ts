@@ -52,3 +52,50 @@ test('chat follow-up uses the previously returned exact contract even after relo
   await expect(answer).toContainText('Договор по вентиляции.txt')
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
+
+
+test('concise pending contract answer expands on request and survives opening a new tab',async({page,context})=>{
+  await page.goto('/')
+  await expect(page.locator('.switch')).toBeVisible()
+  await page.evaluate(async()=>{
+    const token=localStorage.getItem('stroysvod.acceptance.v1')||localStorage.getItem('stroysvod.bis2.lab')||localStorage.getItem('stroysvod.session')
+    const auth={Authorization:'Bearer '+token}
+    const response=await fetch('/api/projects?own=org',{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({
+      project:{name:'Контекст · короткий ответ'},
+      blocks:[{id:'site',type:'object',name:'Строительство моста'},{id:'org',type:'organization',kind:'Генподрядчик',name:'Учебный стенд'}],
+      links:[{from:'site',to:'org',relation:'генподряд'}]
+    })})
+    if(!response.ok) throw Error(await response.text())
+    const state=await response.json()
+    const form=new FormData()
+    form.set('file',new Blob(['Договор субподряда № Б-21\n3.1. Цена договора согласно приложению № 2 составляет 21 456 780 рублей, без учёта НДС. Начисление производится дополнительно.']),'Договор субподряда.txt')
+    const upload=await fetch('/api/p/'+state.project.id+'/upload?scope=project&block=site',{method:'POST',headers:auth,body:form})
+    if(!upload.ok) throw Error(await upload.text())
+  })
+  await page.reload()
+  const ask=async(p:typeof page,question:string)=>{
+    const input=p.getByLabel('Поручение',{exact:true}).last()
+    await input.fill(question)
+    await input.press('Enter')
+    return p.getByTestId('chat-turn').last()
+  }
+  const first=await ask(page,'Какая общая цена по договору?')
+  await expect(first.locator('.reply-body')).toContainText('21 456 780')
+  await expect(first.locator('.reply-body')).toContainText('без учёта НДС')
+  await expect(first.locator('.reply-body')).not.toContainText('согласно приложению')
+  await expect(first.locator('.chat-details')).not.toHaveAttribute('open','')
+  await expect(first.locator('.chat-sources .source').first()).toBeHidden()
+  const newPage=await context.newPage()
+  await newPage.goto('/')
+  await expect(newPage.locator('.switch')).toContainText('короткий ответ')
+  await newPage.getByLabel('Поручение',{exact:true}).click()
+  await expect(newPage.getByTestId('chat-turn')).toHaveCount(1)
+  await page.close()
+  const next=await ask(newPage,'Ну чё там?')
+  await expect(next.locator('.reply-body')).toContainText('21 456 780')
+  await expect(next.locator('.chat-sources .source').first()).toBeHidden()
+  const detail=await ask(newPage,'Подробнее')
+  await expect(detail.locator('.reply-body')).toContainText('согласно приложению')
+  await expect(detail.locator('.chat-sources .source').first()).toBeVisible()
+  await newPage.close()
+})

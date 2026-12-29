@@ -1040,13 +1040,15 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             view = shared_library.project_view(con, owner, p)
             result, graph = conversation.resolve(con, owner, p, view, data)
             if graph is not None:
-                conversation.mint(con, owner, p, graph, result)
                 used = {source.get("doc") for source in result.sources}
                 if any(d["id"] in used and d.get("warnings") for d in view["docs"]):
                     result.answer += "\nВнимание: есть предупреждения чтения. Проверьте оригинал."
+            conversation.present(result)
+            if graph is not None:
+                conversation.mint(con, owner, p, graph, result)
             # A contextual answer is not a request for partial draft approval.
             p["lastCommand"] = {"kind": result.kind, "draft": None,
-                                "awaitingPartial": False, "version": p["version"]+1}
+                                "awaitingPartial": False, "version": p["version"]+1, "context": result.context}
         return dict(**snapshot_for(owner, p), result=result.model_dump())
     intent, method = workflow.interpret(data.query, data.proposal)
     visual=visual_technical_command(pid,data,owner,request,intent)
@@ -1379,6 +1381,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             result.sources, [d for d in view["docs"] if d.get("shared")]
         )
         shared_library.save_view(p, view)
+        conversation.present(result)
         if result.kind in ("answer", "clarify") and result.sources:
             conversation.mint(con, owner, p, workflow.search_graph(view, query, data.task), result)
         # Record EVERY completed command outcome, even branches which don't
@@ -1386,7 +1389,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         # immediately preceding partial-draft proposal in this exact version.
         last_draft = next((d for d in p["drafts"] if d["id"] == result.draft), None)
         p["lastCommand"] = {
-            "kind": result.kind, "draft": result.draft,
+            "kind": result.kind, "draft": result.draft, "context": result.context,
             "awaitingPartial": bool(last_draft and last_draft.get("awaiting") == "partial"),
             "version": p["version"] + 1,
         }

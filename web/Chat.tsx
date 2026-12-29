@@ -33,7 +33,7 @@ export function ChatHistory() {
         <div className="chat-user"><small>Вы</small><div>{turn.query}</div></div>
         <div className="chat-assistant"><small>Помощник</small>
           {turn.pending ? <div role="status">Выполняю поручение… Можно продолжать работу в других разделах.</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
-            <div className="reply-body">{result.answer}</div>
+            <div className="reply-body">{result.expanded ? result.answer : result.summary || result.answer}</div>
             {turn.notice && <div role="status">{turn.notice}</div>}
             {draft && <div className="chat-draft"><b>{draft.title}<small>{draft.stage === 'blocked' ? 'Не хватает оснований' : 'Текущая редакция черновика'}</small></b><button className="btn" onClick={()=>{
               open({type:'draft',id:draft.id})
@@ -43,7 +43,11 @@ export function ChatHistory() {
             {suggestion && <button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(turn.query,undefined,suggestion)}>Подготовить черновик</button>}
             {form && <div><p>Поручение после уточнения: {form.query}</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(form.query,undefined,undefined,{id:form.id,revision:form.revision,digest:form.digest})}>Подтвердить форму и подготовить черновик</button></div>}
             {letterhead && <div><p>{letterhead.title} · {letterhead.ref}. Только разметка, данные не подтверждаются.</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(letterhead.query,undefined,undefined,{id:letterhead.id,revision:letterhead.revision,digest:letterhead.digest,slot:letterhead.slot,layoutOnly:true} as FormChoice)}>Использовать этот бланк (только разметка)</button></div>}
-            {!!sources?.length && <div className="chat-sources"><b>Источники · {sources.length}</b>{sources.map((s,index)=><button className="source" key={s.doc+s.ref} onClick={()=>open({type:'document',id:s.doc,ref:s.ref})}>{index+1}. {s.name} · версия {s.version} · {s.ref}{s.provisional && ' · Автоматически прочитано, не проверено'}</button>)}</div>}
+            {(!!sources?.length || !!result.summary && !result.expanded) && <details className="chat-details" open={result.expanded || undefined}>
+              <summary>{sources?.length ? `Источники · ${sources.length}${result.summary && !result.expanded ? ' и подробности' : ''}` : 'Подробности'}</summary>
+              {!!result.summary && !result.expanded && <div className="chat-full-answer">{result.answer}</div>}
+              {!!sources?.length && <div className="chat-sources">{sources.map((s,index)=><button className="source" key={s.doc+s.ref} onClick={()=>open({type:'document',id:s.doc,ref:s.ref})}>{index+1}. {s.name} · версия {s.version} · {s.ref}{s.provisional && ' · Автоматически прочитано, не проверено'}</button>)}</div>}
+            </details>}
             {result.kind==='spec' && <div className="chat-spec"><b>Позиций: {p.spec.length}</b><button className="btn" disabled={!p.spec.length||hasSharedSources(state)} onClick={()=>file('/specification','Спецификация.xlsx')}>В Excel</button></div>}
             {result.kind==='search' && <button className="btn" onClick={()=>open({type:'search',query:turn.query})}>Искать в документах</button>}
           </>}

@@ -5,6 +5,9 @@ Only a server-minted receipt can identify the source of a contextual question.
 """
 import re
 import secrets
+import hashlib
+import json
+from fastapi import HTTPException
 from . import matching, knowledge, organizations, shared_library, workflow
 from .documents import FORMS, MANUAL_REFERENCE
 from .evidence import Evidence, current_document, indexed_records, norm, referenced_scope, ref
@@ -19,9 +22,112 @@ PRONOUN = re.compile(r"\b(?:по нему|в нем|из него|о нем)\b")
 ACTION = re.compile(r"\b(?:состав\w*|созда\w*|отправ\w*|подпиш\w*|удал\w*|подготов\w*|измен\w*|скача\w*|выгруз\w*|прикреп\w*|подтвер\w*|выполн\w*)\b")
 
 
+# Standalone continuations only: never concatenate arbitrary prior instructions.
+_REPEAT = re.compile(r"^(?:ну\s+)?(?:ч[её]\s+там|что\s+там|ч[её]|что\s+в\s+итоге|итог|повтори(?:те)?(?:\s+ответ)?|и\s+что|ну\s+и|так\s+что|ответь(?:те)?(?:\s+на\s+вопрос)?|как\s+там)[?.!, ]*$", re.I)
+_DETAILS = re.compile(r"^(?:а\s+)?(?:подробнее|подробней|поясни(?:те)?|уточни(?:те)?|источники|покажи(?:те)?\s+источники|откуда\s+это|обоснуй(?:те)?|покажи(?:те)?\s+подробности|дай(?:те)?\s+подробности)[?.!, ]*$", re.I)
+
+
+def continuation(query):
+    text = re.sub(r"[,!?]+", " ", norm(query)).strip()
+    if _DETAILS.fullmatch(text):
+        return "details"
+    if _REPEAT.fullmatch(text):
+        return "repeat"
+    return ""
+
+
 def requested(query):
     text = norm(query)
-    return bool(ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
+    return bool(continuation(text) or ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
+
+
+def present(result):
+    """Keep the complete answer; expose a short first read as presentation only."""
+    answer = result.answer.strip()
+    if result.kind not in {"answer", "clarify"} or (len(answer)<=280 and not answer.startswith("В договоре указана цена:")):
+        return
+    # Contract totals are followed by literal source rows; convey the tax
+    # condition without reproducing those rows or calculating an unstated sum.
+    first = answer.split("\n", 1)[0]
+    if first.startswith("В договоре указана цена:"):
+        text = " ".join(str(s.get("text", "")) for s in result.sources)
+        tax = re.search(r"(?i)\b(?:без\s+(?:уч[её]та\s+)?ндс|(?:включая|с\s+уч[её]том|в\s+том\s+числе)\s+ндс|ндс\s+(?:начисляется|исчисляется|уплачивается|входит|не\s+включ[её]н))\b", text)
+        summary = first.replace(" Условие о НДС приведено в цитате; итог с НДС отдельно не рассчитан.", "")
+        if tax:
+            summary += " НДС: «" + tax.group(0) + "». Итог отдельно не рассчитан."
+        elif "НДС" in first:
+            summary = first
+    elif answer.startswith("Стороны прямо указаны"):
+        summary = "\n".join(answer.splitlines()[:3])
+    else:
+        # Generic long readouts: show the leading readable passage and a
+        # clearly expandable complete answer, never an invented paraphrase.
+        head = answer.split("\n\n", 1)[0]
+        if len(head) > 270:
+            cut = head.rfind(" ", 180, 270)
+            if cut < 0:
+                cut = 270
+            head = head[:cut].rstrip(" ,;:") + "…"
+        summary = head
+    if any(s.get("provisional") for s in result.sources) and not re.search(r"(?i)распознан|не проверен|сверьте", summary):
+        summary += "\nПо распознанным данным; сверьте оригинал."
+    if "Внимание:" in answer and "Внимание:" not in summary:
+        summary += "\nЕсть предупреждения к источникам."
+    if summary != answer:
+        result.summary = summary
+
+
+def repeat_signature(con, owner, p, view):
+    # Any change in the accessible source set, graph or bindings requires a
+    # fresh question. Versions of the chat itself are intentionally excluded.
+    metadata = {
+        "blocks": view["blocks"], "links": view["links"], "own": p.get("own"),
+        "bindings": organizations.bindings(con, owner, p["id"]),
+        "docs": [{k: d.get(k) for k in ("id", "revision", "version", "digest", "status", "blocks", "scope", "kind", "shared")}
+                 for d in view["docs"]],
+    }
+    return hashlib.sha256(json.dumps(metadata, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def repeat_receipt(con, owner, p, graph, result):
+    docs = {d["id"]:d for d in graph.p["docs"]}
+    if any(d.get("shared") for d in docs.values()):
+        return None
+    seen = set()
+    for source in result.sources:
+        d = docs.get(source.get("doc"))
+        status = source.get("sourceStatus", "review" if source.get("provisional") else "confirmed")
+        if (not d or d.get("status") != status or d["status"] not in ("review", "confirmed")
+                or source.get("revision") != d["revision"] or source.get("version") != d["version"]
+                or not current_document(p["id"], d)):
+            return None
+        if d["id"] not in seen:
+            try:
+                shared_library.source_bytes(con, graph.p, d)
+            except HTTPException:
+                return None
+            seen.add(d["id"])
+    # No historical draft/suggestion/action is stored for replay.
+    return dict(signature=repeat_signature(con,owner,p,graph.p),site=graph.site,company=graph.company,
+                result=dict(kind=result.kind,intent=result.intent,answer=result.answer,
+                            summary=result.summary,sources=result.sources,method=result.method))
+
+
+def replay(con, owner, p, view, cmd):
+    receipt = cmd.context or p.get("lastCommand", {}).get("context")
+    saved = p.get("chatReceipts", {}).get(receipt or "", {}).get("repeat")
+    if not saved:
+        return clarify("Какой вопрос повторить? Уточните его, пожалуйста."), None
+    if saved["signature"] != repeat_signature(con,owner,p,view):
+        return clarify("Источники или проект изменились. Повторите исходный вопрос."), None
+    result = workflow.Result(**saved["result"])
+    # Original content and source status are rechecked, including pending OCR.
+    graph=Evidence(view,"",saved.get("site"),saved.get("company"))
+    if graph.blocked or not repeat_receipt(con,owner,p,graph,result):
+        return clarify("Прежний источник изменился или недоступен. Повторите исходный вопрос."), None
+    result.context = receipt
+    result.expanded = continuation(cmd.query) == "details"
+    return result, None
 
 
 def clarify(answer):
@@ -48,31 +154,33 @@ def scope_signature(con, owner, p, site, company):
 
 
 def mint(con, owner, p, graph, result):
-    # Reject mixed/unconfirmed/shared sources as a whole; never re-number
-    # the references shown in the original answer.
-    if result.kind not in {"answer", "clarify"} or not result.sources or len(result.sources) > 40 or graph.blocked:
+    # Repeat is a read-only rendering of the last answer at exact source revisions.
+    # The older document-level reference path remains confirmed-only.
+    if result.kind not in {"answer", "clarify"} or not result.sources or len(result.sources)>40 or graph.blocked:
         return
+    repeat = repeat_receipt(con,owner,p,graph,result)
     signature = scope_signature(con, owner, p, graph.site, graph.company)
-    if not signature:
-        return
     docs = {d["id"]:d for d in graph.docs if eligible(graph,d)}
     refs, seen = [], set()
     for source in result.sources:
-        key = (source.get("doc"),source.get("ref"))
+        key=(source.get("doc"),source.get("ref"))
         if key in seen:
             continue
-        d = docs.get(key[0])
-        if not d or source.get("provisional") or source.get("revision") != d["revision"] or source.get("version") != d["version"] or not isinstance(key[1],str):
-            return
+        d=docs.get(key[0])
+        if not signature or not d or source.get("provisional") or source.get("revision")!=d["revision"] or source.get("version")!=d["version"] or not isinstance(key[1],str):
+            refs=[]
+            break
         seen.add(key)
         refs.append(dict(doc=d["id"],ref=key[1],revision=d["revision"],version=d["version"],
                          digest=d["digest"],blocks=sorted(d["blocks"])))
-    receipt = secrets.token_hex(16)
-    history = p.setdefault("chatReceipts", {})
-    history[receipt] = dict(site=graph.site, company=graph.company, signature=signature, refs=refs)
+    if not refs and not repeat:
+        return
+    receipt=secrets.token_hex(16)
+    history=p.setdefault("chatReceipts",{})
+    history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat)
     for old in list(history)[:-MAX_RECEIPTS]:
         del history[old]
-    result.context = receipt
+    result.context=receipt
 
 
 def source_index(token):
@@ -120,8 +228,10 @@ def resolve(con, owner, p, view, cmd):
     text = norm(cmd.query)
     if workflow.classify(text) == "restricted" or ACTION.search(text) or matching.creation(text) or cmd.task or cmd.proposal or cmd.formChoice:
         return clarify("Уточнение ссылки на источник доступно только для чтения. Для нового поручения укажите источник и действие явно."), None
+    if continuation(text):
+        return replay(con,owner,p,view,cmd)
     saved = p.get("chatReceipts", {}).get(cmd.context or "")
-    if not saved:
+    if not saved or not saved.get("refs"):
         return clarify("Не удалось определить прежний источник. Повторите исходный вопрос или уточните точное имя документа."), None
     site, company = saved["site"], saved["company"]
     if not referenced_scope(view["blocks"],text).matches({"block":site,"organization":company}):

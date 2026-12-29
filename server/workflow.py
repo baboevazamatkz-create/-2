@@ -48,6 +48,8 @@ class Result(Model):
     method: str = "локально"
     formSuggestion: form_intent.Suggestion | None = None
     context: str | None = None
+    summary: str | None = None
+    expanded: bool = False
 
 
 @dataclass(frozen=True)
