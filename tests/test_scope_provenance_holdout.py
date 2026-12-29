@@ -5,8 +5,8 @@ from test_pending_typed_blank import aosr,word
 class ScopeProvenanceHoldout(unittest.TestCase):
     def setUp(self):
         self.c=session(); self.p=project(self.c,"Стойка Норд")
-    def order(self,kind,query,template):
-        return self.c.post(self.p+"/orders",json={"type":kind,"query":query,"partial":True,"template":template}).raise_for_status().json()["project"]["drafts"][0]
+    def order(self,kind,query,template,**options):
+        return self.c.post(self.p+"/orders",json={"type":kind,"query":query,"partial":True,"template":template,**options}).raise_for_status().json()["project"]["drafts"][0]
     def test_no_journal_does_not_promote_knowledge_drawing(self):
         native=upload(self.c,self.p,"Проектная форма.docx",aosr(),"organization","company","aosr_form")
         wrong=upload(self.c,self.p,"Типовой чертеж.txt","Работы: Монтаж лотков\nЧертёж: SYNT-FOREIGN-19\nЛист: 8\nРедакция: 3".encode(),"knowledge","rules","design")
@@ -28,4 +28,46 @@ class ScopeProvenanceHoldout(unittest.TestCase):
         d=self.order("letter","Составь уведомление о приостановлении работ",form["id"])
         for k in ("Работы","Основание","Период","Новый срок"):
             self.assertEqual(d["fields"][k]["doc"],actual["id"])
+
+
+    def test_explicit_other_site_conflicts_with_selected_card(self):
+        self.c.post(self.p+"/blocks",json={"id":"site2","type":"object","kind":"","name":"Площадка Восток","x":0,"y":0}).raise_for_status()
+        native=upload(self.c,self.p,"Форма АОСР.docx",aosr(),"organization","company","aosr_form")
+        for name,block,date in [("Журнал норд.txt","site","12.05.2026"),("Журнал восток.txt","site2","23.06.2026")]:
+            upload(self.c,self.p,name,("Работы: Монтаж лотков\nДата работ: "+date).encode(),"project",block,"journal")
+        d=self.order("aosr","Подготовь АОСР на монтаж лотков по объекту Стойка Норд",native["id"],block="site")
+        self.assertEqual(d["fields"]["Дата работ"]["value"],"12.05.2026")
+        bad=self.order("aosr","Подготовь АОСР на монтаж лотков по объекту Стойка Норд",native["id"],block="site2")
+        self.assertTrue(bad["blocked"],bad["fields"]["Дата работ"])
+        self.assertIsNone(bad["fields"]["Дата работ"])
+        self.assertFalse(bad["artifact"])
+        missing=self.order("aosr","Подготовь АОСР на монтаж лотков по объекту Несуществующий",native["id"],block="site2")
+        self.assertTrue(missing["blocked"],missing["fields"]["Дата работ"])
+        self.assertIsNone(missing["fields"]["Дата работ"])
+
+    def test_selected_subcontractor_does_not_sign_as_other_general_contractor(self):
+        response=self.c.post("/api/projects?own=ours",json={
+            "project":{"name":"Площадка Суб"},
+            "blocks":[{"id":"site","type":"object","name":"Площадка Суб"},
+                      {"id":"gen","type":"organization","kind":"Генподрядчик","name":"Ген Альфа"},
+                      {"id":"ours","type":"organization","kind":"Субподрядчик","name":"Суб Бета"}]
+        }).raise_for_status().json()
+        self.p="/api/p/"+response["project"]["id"]
+        form=upload(self.c,self.p,"Форма АОСР.docx",aosr("Подписант: {{Подписант}}"),"organization","ours","aosr_form")
+        upload(self.c,self.p,"Приказ ген.txt","Приказ: Г-2\nГенподрядчик: Ген Альфа\nФИО: Старый Чужой Представитель\nПолномочия: Подписание АОСР".encode(),"organization","gen","authority")
+        d=self.order("aosr","Подготовь АОСР на монтаж лотков",form["id"])
+        self.assertIsNone(d["fields"]["Подписант"],d["fields"]["Подписант"])
+        own=upload(self.c,self.p,"Приказ суб.txt","Приказ: С-1\nСубподрядчик: Суб Бета\nФИО: Свой Представитель Суб\nПолномочия: Подписание АОСР".encode(),"organization","ours","authority")
+        d=self.order("aosr","Подготовь АОСР на монтаж лотков",form["id"])
+        self.assertEqual(d["fields"]["Подписант"]["doc"],own["id"])
+        self.c.post(self.p+"/blocks",json={"id":"other-sub","type":"organization","kind":"Субподрядчик",
+                    "name":"Суб Гамма","x":0,"y":0}).raise_for_status()
+        upload(self.c,self.p,"Второй суб.txt","Приказ: С-2\nСубподрядчик: Суб Гамма\nФИО: Другой Представитель\nПолномочия: Подписание АОСР".encode(),"organization","other-sub","authority")
+        d=self.order("aosr","Подготовь АОСР на монтаж лотков",form["id"])
+        self.assertEqual(d["fields"]["Подписант"]["doc"],own["id"])
+        # Once the own source is rejected, even a valid same-role authority
+        # of another participant cannot substitute for it.
+        self.c.post(self.p+"/docs/"+own["id"]+"/review",json={"status":"rejected","version":own["revision"],"facts":[]}).raise_for_status()
+        d=self.order("aosr","Подготовь АОСР на монтаж лотков",form["id"])
+        self.assertIsNone(d["fields"]["Подписант"])
 

@@ -396,11 +396,8 @@ def assemble(p, order):
         )
     own = graph.blocks.get(p.get("own"), {})
     permits = (
-        graph.authority(kind, own.get("kind", "Генподрядчик"))
-        if kind == "offer"
-        else []
-        if kind == "correspondence" or layout_only
-        else graph.authority(kind)
+        [] if kind == "correspondence" or (layout_only and kind != "offer")
+        else graph.authority(kind, own.get("kind", "Генподрядчик"), own_only=bool(own))
     )
     choice = order.get("authority")
     authorities = [r for r in permits if not choice or decisions.mandate(r) == choice]
