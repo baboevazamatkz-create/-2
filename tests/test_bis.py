@@ -278,6 +278,18 @@ class Safety(unittest.TestCase):
                 "сотрудник-" + k,
             )
 
+    def test_explicit_graph_ports_persist_and_invalid_ports_are_rejected(self):
+        self.new([dict(id="a", type="organization", name="A"), dict(id="b", type="object", name="B")])
+        link = dict(**{"from": "a"}, to="b", relation="link", sourcePort="b0", targetPort="t0")
+        saved = self.client.post(self.url + "/links", json=[link])
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["project"]["links"], [link])
+        invalid = self.client.post(self.url + "/links", json=[dict(link, sourcePort="l-1")])
+        self.assertEqual(invalid.status_code, 400)
+        invalid = self.client.post(self.url + "/links", json=[dict(link, targetPort="invalid")])
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(self.client.post(self.url + "/links", json=[dict(**{"from": "a"}, to="b", relation="link")]).status_code, 200)
+
     def test_typed_edges_narrow_scope_without_granting_authority(self):
         self.new(
             [

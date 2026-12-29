@@ -32,7 +32,7 @@ export const blockTypes = {
 export type Kind = keyof typeof blockTypes
 export type Point = { id: string; x: number; y: number }
 export type Block = Point & { type: Kind; kind: string; name: string; pinned: boolean }
-export type Link = { from: string; to: string; relation: string }
+export type Link = { from: string; to: string; relation: string; sourcePort?: string; targetPort?: string }
 export const orgs: Record<string, [string, LucideIcon, string]> = {
   Заказчик: ['Заказчик', Building2, 'blue'],
   Генподрядчик: ['Генподрядчик', HardHat, 'orange'],

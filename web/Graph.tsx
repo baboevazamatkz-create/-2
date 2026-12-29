@@ -18,7 +18,6 @@ import {
   ArrowUp,
   Ellipsis,
   FileText,
-  Hand,
   ChevronUp,
   Minimize2,
   Network,
@@ -27,7 +26,6 @@ import {
   MapPin,
   Maximize,
   Minus,
-  MousePointer2,
   Paperclip,
   Plus,
   ScrollText,
@@ -38,7 +36,21 @@ import {
 import { type Block, count, describe, useApp, hasSharedSources, sharedOutputBlocked } from './model'
 
 type Card = Node<{ b: Block }, 'card'>
-const anchors = ['l', 'r']
+const anchors = ['l', 'r', 't', 'b'] as const
+const anchorPositions = { l: Position.Left, r: Position.Right, t: Position.Top, b: Position.Bottom }
+type Anchor = typeof anchors[number]
+function blockSize(b: Block) {
+  return b.type === 'project' ? { width: 272, height: 234 } : { width: 242, height: 126 }
+}
+function routedPort(a: Block, b: Block, aPos: {x:number;y:number} = a, bPos: {x:number;y:number} = b): string {
+  const sa = blockSize(a), sb = blockSize(b)
+  const dx = bPos.x + sb.width / 2 - aPos.x - sa.width / 2
+  const dy = bPos.y + sb.height / 2 - aPos.y - sa.height / 2
+  const vertical = Math.abs(dy) / (sa.height + sb.height) > Math.abs(dx) / (sa.width + sb.width)
+  const side: Anchor = vertical ? (dy > 0 ? 'b' : 't') : (dx > 0 ? 'r' : 'l')
+  const offset = !vertical && a.type === 'project' && Math.abs(dy) > 60 ? Math.sign(dy) : 0
+  return side + offset
+}
 function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
   const { p, open } = useApp(),
     b = data.b
@@ -70,7 +82,7 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
       }}
     >
       {anchors.flatMap((a) =>
-        (project ? [-1, 0, 1] : [0]).map((k) => (
+        (project && (a === 'l' || a === 'r') ? [-1, 0, 1] : [0]).map((k) => (
           <Handle
             key={a + k}
             id={a + k}
@@ -79,14 +91,16 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
                 const other = p.blocks.find(
                   (n) => n.id === (l.from === b.id ? l.to : l.to === b.id ? l.from : ''),
                 )
-                return other && (other.x > b.x ? 'r' : 'l') === a
+                return other && (
+                  (l.from === b.id ? l.sourcePort : l.targetPort) || routedPort(b, other)
+                ) === a + k
               })
                 ? 'linked'
                 : ''
             }
             type="source"
-            position={a === 'l' ? Position.Left : Position.Right}
-            style={{ top: 50 + k * 29 + '%' }}
+            position={anchorPositions[a]}
+            style={a === 'l' || a === 'r' ? { top: 50 + k * 29 + '%' } : { left: '50%' }}
           />
         )),
       )}
@@ -133,9 +147,9 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
             <FileText />
             {count(docs.length)}
             {pending > 0 && (
-              <span title="Требуют проверки" className="small-pending">
+              <span title="Данные не проверены" className="small-pending">
                 <i />
-                {pending} на проверке
+                {pending} не проверено
               </span>
             )}
           </div>
@@ -298,7 +312,6 @@ export function Composer({ full = false }: { full?: boolean }) {
 }
 function Board() {
   const { p, open, save } = useApp()
-  const [hand, setHand] = useState(false)
   const [nodes, setNodes, onChange] = useNodesState<Card>([])
   const { zoomIn, zoomOut, setViewport, zoomTo } = useReactFlow()
   const zoom = useStore((s) => s.transform[2])
@@ -346,18 +359,13 @@ function Board() {
         const s = nodes.find((n) => n.id === l.from),
           t = nodes.find((n) => n.id === l.to)
         if (!s || !t) return []
-        function port(a: Card, b: Card) {
-          const pos = b.position.x > a.position.x ? 'r' : 'l'
-          const delta = b.position.y + b.height! / 2 - a.position.y - a.height! / 2
-          return pos + (a.data.b.type === 'project' && Math.abs(delta) > 60 ? Math.sign(delta) : 0)
-        }
         return [
           {
             source: s.id,
             target: t.id,
             id: String(i),
-            sourceHandle: port(s, t),
-            targetHandle: port(t, s),
+            sourceHandle: l.sourcePort || routedPort(s.data.b, t.data.b, s.position, t.position),
+            targetHandle: l.targetPort || routedPort(t.data.b, s.data.b, t.position, s.position),
             type: 'default',
             interactionWidth: 18,
           },
@@ -366,7 +374,7 @@ function Board() {
     [nodes, p.links],
   )
   return (
-    <div className={'board ' + (hand ? 'grabbing' : '')}>
+    <div className="board">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -375,19 +383,17 @@ function Board() {
         minZoom={0.16}
         maxZoom={2}
         attributionPosition="bottom-right"
-        nodesDraggable={!hand}
-        nodesConnectable={!hand}
+        nodesDraggable
+        nodesConnectable
         elementsSelectable={false}
         deleteKeyCode={null}
-        panOnDrag={hand ? true : [0, 1]}
+        panOnDrag={[0, 1]}
         zoomOnDoubleClick={false}
         nodeClickDistance={4}
         connectionMode={ConnectionMode.Loose}
-        onConnect={(c) => save('/links', [...p.links, { from: c.source, to: c.target, relation: 'связь' }])}
+        onConnect={(c) => save('/links', [...p.links, { from: c.source, to: c.target, relation: 'связь', sourcePort: c.sourceHandle || undefined, targetPort: c.targetHandle || undefined }])}
         onEdgeClick={(_, e) => open({ type: 'link', id: e.id })}
-        onNodeClick={(_, n) => {
-          if (!hand) open({ type: 'block', id: n.id })
-        }}
+        onNodeClick={(_, n) => open({ type: 'block', id: n.id })}
         onNodeDragStop={(_, n) =>
           save('/positions', [{ id: n.id, ...n.position }]).then((r) => {
             if (!r)
@@ -399,18 +405,6 @@ function Board() {
       >
         <Background variant={BackgroundVariant.Dots} color="#c9d4e6" gap={20} size={1.15} />
       </ReactFlow>
-      <div className="tools mode">
-        <button
-          className={!hand ? 'selected' : ''}
-          title="Выбор и перемещение блоков"
-          onClick={() => setHand(false)}
-        >
-          <MousePointer2 fill={!hand ? 'currentColor' : 'none'} />
-        </button>
-        <button className={hand ? 'selected' : ''} title="Перемещение холста" onClick={() => setHand(true)}>
-          <Hand />
-        </button>
-      </div>
       <div className="tools zoom">
         <button onClick={() => zoomOut({ duration: 180 })} title="Отдалить">
           <Minus />
@@ -450,7 +444,7 @@ function PhoneCards() {
               <b>{b.type === 'organization' ? label : b.name}</b>
               <small>{b.type === 'organization' ? b.name : count(docs.length)}</small>
             </div>
-            {docs.some((d) => d.status === 'review') && <i aria-label="Требует проверки" />}
+            {docs.some((d) => d.status === 'review') && <i aria-label="Не проверено" />}
           </button>
         )
       })}

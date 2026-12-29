@@ -598,7 +598,7 @@ def connect(
     pid: str, links: Annotated[list[graph.Link], Field(max_length=300)], owner: Owner
 ):
     with edit(owner, pid) as (_, p):
-        new = [l.model_dump(by_alias=True) for l in links]
+        new = [l.model_dump(by_alias=True, exclude_none=True) for l in links]
         graph.check_links(p["blocks"], new)
         p["links"] = new
     return snapshot_for(owner, p)

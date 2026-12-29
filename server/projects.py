@@ -78,6 +78,8 @@ class Link(Model):
     source: Key = Field(alias="from")
     to: Key
     relation: str = Field(default="связь", max_length=60)
+    sourcePort: Literal["l-1", "l0", "l1", "r-1", "r0", "r1", "t0", "b0"] | None = None
+    targetPort: Literal["l-1", "l0", "l1", "r-1", "r0", "r1", "t0", "b0"] | None = None
 
 
 class Project(Model):
@@ -94,6 +96,7 @@ class Import(Model):
 
 def check_links(blocks, links):
     ids = {b["id"] for b in blocks}
+    by_id = {b["id"]: b for b in blocks}
     seen = set()
     for link in links:
         pair = frozenset((link["from"], link["to"]))
@@ -101,6 +104,9 @@ def check_links(blocks, links):
             len(pair) == 2 and pair <= ids,
             "Связь указывает на отсутствующий блок или на себя",
         )
+        for endpoint, field in (("from", "sourcePort"), ("to", "targetPort")):
+            port = link.get(field)
+            require(port is None or port in ("l0", "r0", "t0", "b0") or by_id[link[endpoint]]["type"] == "project", "Точка подключения недоступна")
         require(pair not in seen, "Такая связь уже есть")
         seen.add(pair)
 
@@ -128,7 +134,7 @@ def new_project(data: Import):
         len({b["id"] for b in blocks}) == len(blocks),
         "Идентификаторы блоков повторяются",
     )
-    links = [link.model_dump(by_alias=True) for link in data.links]
+    links = [link.model_dump(by_alias=True, exclude_none=True) for link in data.links]
     check_links(blocks, links)
     # The project identifier is the root. Connect each orphaned component once.
     connected = {p.id}
