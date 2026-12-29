@@ -579,6 +579,10 @@ def search_result(con, graph, principal, model_proposal=()):
         answer, sources = literal
         return Result(kind="answer", intent="search", answer=answer, sources=sources,
                       method="Локально · положения договора")
+    from .execution_grid import readout
+    execution = readout(con, graph)
+    if execution is not None:
+        return Result(intent="search", method="Локально · журнал выполненных работ", **execution)
     contract_result = contractual_timing(con, graph)
     if contract_result is not None:
         return contract_result
