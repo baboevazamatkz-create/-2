@@ -86,11 +86,13 @@ export function Setup() {
   )
 }
 export function Bases() {
-  const { p, state, open, uploads, dismissFailedUpload } = useApp()
+  const { p, state, open, uploads, dismissFailedUpload, save, busy } = useApp()
   const [selected, select] = useState('project')
   const [kind, setKind] = useState('')
   const [status, setStatus] = useState('')
   const [blockFilter, setBlockFilter] = useState('')
+  const [ownChoice, setOwnChoice] = useState('')
+  const eligibleOwn = p.blocks.filter(b=>b.type==='organization' && state.roles.includes(b.kind))
   const shared = (state.sharedSources || []).filter(d => d.available)
   const items = p.docs.filter(d => d.scope === selected)
   const sharedItems = shared.filter(d => d.scope === selected)
@@ -125,6 +127,13 @@ export function Bases() {
         <div><h2>{current.name}</h2><small>{files.length+sharedFiles.length} из {items.length+sharedItems.length}</small></div>
         {activeJobs.some(j=>!j.scope)&&<LoaderCircle className="spin base-upload-light" size={18} aria-label="Распознавание базы документов"/>}
       </div>
+      {selected==='organization' && !p.own && eligibleOwn.length>0 && !p.sample && <div className="register-filters">
+        <select aria-label="Моя организация" value={eligibleOwn.some(b=>b.id===ownChoice)?ownChoice:''} onChange={e=>setOwnChoice(e.target.value)}>
+          <option value="">Выберите свою организацию</option>
+          {eligibleOwn.map(b=><option key={b.id} value={b.id}>{b.name} · {b.kind}</option>)}
+        </select>
+        <button className="btn primary" disabled={busy||!eligibleOwn.some(b=>b.id===ownChoice)} onClick={()=>save('/own-organization/'+encodeURIComponent(ownChoice),{})}>Подтвердить организацию</button>
+      </div>}
       <div className="register-filters">
         <select aria-label="Вид документа" value={kind} onChange={e=>setKind(e.target.value)}><option value="">Все виды</option>{kinds.map(k=><option value={k} key={k}>{state.kinds[k]||k}</option>)}</select>
         <select aria-label="Статус документа" value={status} onChange={e=>setStatus(e.target.value)}><option value="">Все статусы</option><option value="confirmed">Проверен</option><option value="review">Не проверен</option><option value="rejected">Отклонён</option></select>

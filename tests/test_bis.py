@@ -278,6 +278,42 @@ class Safety(unittest.TestCase):
                 "сотрудник-" + k,
             )
 
+    def test_bind_existing_own_organization_without_transferring_other_participant_files(self):
+        self.new([dict(id="ours",type="organization",kind="Генподрядчик",name="Своя компания"),
+                  dict(id="other",type="organization",kind="Заказчик",name="Другая компания")])
+        own = self.client.post(self.url+"/upload?scope=organization&block=root",
+                               files={"file":("Бланк.txt",b"sample content")}).raise_for_status().json()["uploaded"]
+        other = self.client.post(self.url+"/upload?scope=organization&block=other",
+                                 files={"file":("Чужой.txt",b"other source")}).raise_for_status().json()["uploaded"]
+        project = self.client.post(self.url+"/upload?scope=project&block=root",
+                                   files={"file":("Договор.txt",b"project contract")}).raise_for_status().json()["uploaded"]
+        changed = self.client.post(self.url+"/own-organization/ours").raise_for_status().json()["project"]
+        self.assertEqual(changed["own"],"ours")
+        docs = {d["id"]:d for d in changed["docs"]}
+        self.assertEqual(set(docs[own]["blocks"]),{"root","ours"})
+        self.assertEqual(docs[other]["blocks"],["other"])
+        self.assertEqual(docs[project]["blocks"],["root"])
+        self.assertEqual(self.client.post(self.url+"/own-organization/other").status_code,409)
+        outsider=TestClient(app,client=("127.0.0.1",50000))
+        outsider.headers["Authorization"]="Bearer "+outsider.post("/api/session").json()["token"]
+        self.assertEqual(outsider.post(self.url+"/own-organization/ours").status_code,404)
+
+    def test_existing_project_auto_binding_on_command_uses_selected_role_and_header(self):
+        self.new([dict(id="ours",type="organization",kind="Генподрядчик",name='ООО "Северный мост"'),
+                  dict(id="other",type="organization",kind="Заказчик",name='АО "Меридиан"')])
+        form=Document()
+        form.add_paragraph('Общество с ограниченной ответственностью «Северный мост» ООО «Северный мост»')
+        form.add_paragraph("Письмо")
+        uploaded=self.client.post(self.url+"/upload?scope=organization&block=root",
+                    files={"file":("Пример.docx",package(form))}).raise_for_status().json()
+        self.assertNotIn("own",uploaded["project"])
+        result=self.client.post(self.url+"/command",json={"query":"Какая общая цена по договору?",
+                              "version":uploaded["project"]["version"],"automatic":False})
+        self.assertEqual(result.status_code,200,result.text)
+        state=result.json()["project"]
+        self.assertEqual(state["own"],"ours")
+        self.assertEqual(set(state["docs"][0]["blocks"]),{"root","ours"})
+
     def test_explicit_graph_ports_persist_and_invalid_ports_are_rejected(self):
         self.new([dict(id="a", type="organization", name="A"), dict(id="b", type="object", name="B")])
         link = dict(**{"from": "a"}, to="b", relation="link", sourcePort="b0", targetPort="t0")
