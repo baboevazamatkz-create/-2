@@ -132,6 +132,18 @@ CONTROL = matching.terms(
 )
 ALIASES_ALL = {**ALIASES, **EXTRA_ALIASES}
 
+# A validated model may identify only the modal predicate of a requirement
+# question. Expand that exact predicate to its contiguous initial inquiry
+# cue; leave any party, work, material or source identifier in entity matching.
+_REQUIREMENT_CUE = re.compile(
+    r"^[ ]*(?:а[ ]+)?каким(?:[ ]+именно)?[ ]+"
+    r"(?:(?:обязательным|нормативным|техническим|установленным|действующим)[ ]+)?"
+    r"(?:условиям|требованиям|нормам|критериям|правилам)[ ]+"
+    r"(?P<predicate>долж(?:ен|на|но|ны)[ ]+соответствовать)\b",
+    re.IGNORECASE,
+)
+
+
 
 @dataclass(frozen=True)
 class Hint:
@@ -144,6 +156,17 @@ class Hint:
 class Mention:
     key: str
     anchor: tuple[int, int]
+
+
+def complete_model_cue(query, mention, hints):
+    """Keep exact model anchoring; absorb only a proven initial inquiry cue."""
+    if mention.key != "Требуется":
+        return mention
+    match = _REQUIREMENT_CUE.match(query)
+    if (match and match.span("predicate") == mention.anchor
+            and not any(overlaps(match.span(), hint.anchor) for hint in hints)):
+        return Mention(mention.key, match.span())
+    return mention
 
 
 class LocalPlanner(Protocol):
@@ -362,7 +385,8 @@ def try_answer(graph, *, principal, model_proposal=()):
             and not any(overlaps((start, end), h.anchor) for h in hints)
         ]
         if len(proposed) == len(model_proposal):
-            fields = proposed
+            # Multiple proposed fields retain their individual original spans.
+            fields = [complete_model_cue(query, proposed[0], hints)] if len(proposed) == 1 else proposed
             model_fields = True
     comparing = bool(COMPARE.search(query))
     if (
