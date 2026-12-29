@@ -221,21 +221,26 @@ def mark_document_draft(data):
     document = Document(io.BytesIO(data))
     seen = set()
     for section in document.sections:
-        header = section.header
-        part = header.part.partname
-        if part in seen:
-            continue
-        seen.add(part)
-        if any("черновик" in line.text.casefold() for line in header.paragraphs):
-            continue
-        first = header.paragraphs[0] if header.paragraphs else None
-        # Reuse a truly empty default header; never replace an existing
-        # graphics-only or text-containing paragraph in a branded form.
-        line = first if first is not None and not first.runs and not first.text.strip() else header.add_paragraph()
-        run = line.add_run("ЧЕРНОВИК · для проверки")
-        run.bold = True
-        run.font.size = Pt(8)
-        run.font.color.rgb = RGBColor(90,90,90)
+        headers = [section.header]
+        if section.different_first_page_header_footer:
+            headers.append(section.first_page_header)
+        if document.settings.odd_and_even_pages_header_footer:
+            headers.append(section.even_page_header)
+        for header in headers:
+            part = header.part.partname
+            if part in seen:
+                continue
+            seen.add(part)
+            if any(re.match(r"^\s*черновик(?:\s*[·:—-]|\s*$)", line.text, re.I)
+                   for line in header.paragraphs):
+                continue
+            first = header.paragraphs[0] if header.paragraphs else None
+            # Never replace an existing graphics-only or branded paragraph.
+            line = first if first is not None and not first.runs and not first.text.strip() else header.add_paragraph()
+            run = line.add_run("ЧЕРНОВИК · для проверки")
+            run.bold = True
+            run.font.size = Pt(8)
+            run.font.color.rgb = RGBColor(90,90,90)
     marked = io.BytesIO()
     document.save(marked)
     result = marked.getvalue()

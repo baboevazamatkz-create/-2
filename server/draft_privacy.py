@@ -347,6 +347,80 @@ PERSON=re.compile(r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а
                   r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.",re.U)
 
 
+
+# A direct template must not carry fixed transactional values alongside
+# its genuinely variable slots. A previous outgoing number, date or amount
+# is just as much prior letter content as a complete earlier paragraph.
+# Keep stationery branding, registration/contact details and neutral printed
+# labels; discriminate the dynamic *field* rather than reject every digit.
+_DYNAMIC_LABEL = re.compile(
+    r"^(?:"
+    r"(?:исх(?:одящий)?|вх(?:одящий)?)\.?\s*(?:№|номер)?|"
+    r"на\s*№|"
+    r"(?:(?:номер|дата)\s+(?:письма|уведомления|предложения|договора|акта|приказа))|"
+    r"№\s*(?:письма|уведомления|предложения|договора|акта|приказа)|"
+    r"(?:номер|дата|№|кому|адресат|получатель|заказчик|подписант|подпись|"
+    r"сумма(?:\s+(?:задолженности|договора|оплаты|платежа))?|стоимость|цена|"
+    r"задолженность|срок(?:\s+(?:работ|выполнения|поставки|доставки|оплаты))?)"
+    r")\s*[:№._–—-]*\s*$", re.I,
+)
+_REFERENCE = re.compile(
+    r"(?:\b(?:исх(?:одящий)?|вх(?:одящий)?)\.?\s*(?:номер\s*)?№?\s*[№.:/-]*\s*\d|"
+    r"\bна\s*№\s*\d|\b(?:номер|дата)\s+"
+    r"(?:письма|уведомления|предложения|договора|акта|приказа)\s*[:№.-]*\s*\d|"
+    r"№\s*(?:письма|уведомления|предложения|договора|акта|приказа)\s*[:№.-]*\s*\d)",
+    re.I,
+)
+_LITERAL_DATE = re.compile(r"(?<!\d)\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?!\d)")
+_LITERAL_AMOUNT = re.compile(
+    r"\d(?:[\d\s.,]*\d)?\s*(?:₽|руб(?:лей|ля|ль)?\.?|тенге|KZT|RUB|USD|EUR|доллар\w*|евро)(?!\w)",
+    re.I,
+)
+_FILLED_VALUE = re.compile(
+    r"^\s*(?:кому|адресат|получатель|заказчик|подписант|подпись|сумма\w*|"
+    r"стоимост\w*|цен[ауеы]|задолженност\w*|срок\w*)"
+    r"(?:\s+[^:\n]{1,50})?\s*[:=]\s*(?=\S).+", re.I,
+)
+
+
+def _literal_previous_label(paragraph):
+    """Look only at explicit adjacent physical labels, not arbitrary text."""
+    prior = paragraph.getprevious()
+    if prior is not None and prior.tag == W + "p":
+        return content_label(forms.content(prior))
+    cell = next(paragraph.iterancestors(W + "tc"), None)
+    if cell is not None and next(cell.iter(W + "p"), None) is paragraph:
+        previous = next(cell.itersiblings(W + "tc", preceding=True), None)
+        if previous is not None:
+            text = "\n".join(forms.content(p) for p in previous.findall(W + "p"))
+            return content_label(text)
+    return False
+
+
+def content_label(text):
+    return bool(not forms.SLOT.search(text) and _DYNAMIC_LABEL.fullmatch(text.strip()))
+
+
+def contains_old_letter_value(paragraph, line, in_table):
+    if not line or LETTER_LABEL.fullmatch(line) or _DYNAMIC_LABEL.fullmatch(line):
+        return False
+    if _REFERENCE.search(line) or _LITERAL_AMOUNT.search(line):
+        return True
+    # Dates in letter tables or a standalone date anywhere are variable.
+    # A corporate registration date alongside branding in a header/footer
+    # is not automatically the outgoing letter's date.
+    if (_LITERAL_DATE.search(line) and in_table
+            or _LITERAL_DATE.fullmatch(line.strip(" .;"))):
+        return True
+    if _FILLED_VALUE.match(line):
+        value = line.split(":", 1)[-1] if ":" in line else line.split("=", 1)[-1]
+        if re.search(r"[\w]", value):
+            return True
+    # A literal separated into the next cell is not made safe by splitting
+    # its label and value into distinct paragraphs or table cells.
+    return bool(re.search(r"[\w]", line) and _literal_previous_label(paragraph))
+
+
 def verify_direct_letter(raw, project):
     from .evidence import norm
     doc=Document(io.BytesIO(raw))
@@ -380,6 +454,9 @@ def verify_direct_letter(raw, project):
                     continue
                 require(not PERSON.search(line),
                         "На бланке сохранилось имя прежнего адресата или подписанта. Нужна очищенная форма письма.",409)
-                if part=="word/document.xml" and any(a.tag==W+"tc" for a in p.iterancestors()):
+                in_table = any(a.tag == W + "tc" for a in p.iterancestors())
+                require(not contains_old_letter_value(p, line, in_table and part == "word/document.xml"),
+                        "На бланке остались заполненные реквизиты прежнего письма. Нужна пустая форма или исходящий образец.",409)
+                if part=="word/document.xml" and in_table:
                     require(len(line)<=140 and not re.search(r"\b(?:нами выполнен|мы выполнил|сообщаем о том|настоящим уведомляем|работы завершен)\w*",line,re.I),
                             "В таблице бланка осталось содержание прежнего письма. Нужна очищенная форма.",409)
