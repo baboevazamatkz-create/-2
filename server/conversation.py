@@ -8,7 +8,7 @@ import secrets
 import hashlib
 import json
 from fastapi import HTTPException
-from . import matching, knowledge, organizations, shared_library, workflow
+from . import context_tax, contract_clause, matching, knowledge, organizations, shared_library, workflow
 from .documents import FORMS, MANUAL_REFERENCE
 from .evidence import Evidence, current_document, indexed_records, norm, referenced_scope, ref
 
@@ -38,7 +38,7 @@ def continuation(query):
 
 def requested(query):
     text = norm(query)
-    return bool(continuation(text) or ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
+    return bool(continuation(text) or context_tax.requested(text) or ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
 
 
 def present(result):
@@ -175,9 +175,18 @@ def mint(con, owner, p, graph, result):
                          digest=d["digest"],blocks=sorted(d["blocks"])))
     if not refs and not repeat:
         return
+    # A tax question may chain from a verified prior price clarification.
+    # The original, narrow query and exact source rows are server-only state.
+    anchor = getattr(graph, "tax_anchor", None)
+    if (not anchor and repeat and contract_clause.total_requested(graph.query)
+            and result.answer.startswith("В договоре указана цена:")):
+        fresh = contract_clause.total_readout(graph)
+        if fresh and fresh[1] == result.sources:
+            anchor = dict(query=graph.query, sources=fresh[1])
     receipt=secrets.token_hex(16)
     history=p.setdefault("chatReceipts",{})
-    history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat)
+    history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat,
+                          **({"taxAnchor": anchor} if anchor else {}))
     for old in list(history)[:-MAX_RECEIPTS]:
         del history[old]
     result.context=receipt
@@ -224,12 +233,41 @@ def raw_candidates(con, p, d, roots, location):
     return output
 
 
+def resolve_tax(con, owner, p, view, cmd, mode):
+    receipt = cmd.context or p.get("lastCommand", {}).get("context")
+    saved = p.get("chatReceipts", {}).get(receipt or "", {})
+    anchor, repeat = saved.get("taxAnchor"), saved.get("repeat")
+    if not anchor or not repeat:
+        return clarify("В предыдущем ответе нет однозначного положения о цене для проверки НДС. Уточните нужный договор."), None
+    if repeat["signature"] != repeat_signature(con, owner, p, view):
+        return clarify("Источники или проект изменились. Повторите исходный вопрос о цене договора."), None
+    graph = Evidence(view, anchor["query"], saved["site"], saved["company"])
+    previous = workflow.Result(**repeat["result"])
+    if graph.blocked or not repeat_receipt(con, owner, p, graph, previous):
+        return clarify("Прежний источник изменился или недоступен. Повторите исходный вопрос."), None
+    # Narrow recomputation, not a new broad answer. No textual question
+    # concatenation; contract_clause validates exact contract identity,
+    # current document and amendment applicability as on the first answer.
+    fresh = contract_clause.total_readout(graph)
+    if (not fresh or fresh[1] != anchor["sources"]
+            or not fresh[0].startswith("В договоре указана цена:")):
+        return clarify("Прежнее положение о цене больше не подтверждается. Повторите исходный вопрос."), None
+    answer = context_tax.clarify(mode, fresh)
+    if any(s.get("provisional") for s in fresh[1]):
+        answer += " По распознанному тексту; сверьте оригинал."
+    graph.tax_anchor = anchor
+    return workflow.Result(kind="answer", intent="search", answer=answer, sources=fresh[1],
+                           method=METHOD), graph
+
+
 def resolve(con, owner, p, view, cmd):
     text = norm(cmd.query)
     if workflow.classify(text) == "restricted" or ACTION.search(text) or matching.creation(text) or cmd.task or cmd.proposal or cmd.formChoice:
         return clarify("Уточнение ссылки на источник доступно только для чтения. Для нового поручения укажите источник и действие явно."), None
     if continuation(text):
         return replay(con,owner,p,view,cmd)
+    if mode := context_tax.requested(text):
+        return resolve_tax(con, owner, p, view, cmd, mode)
     saved = p.get("chatReceipts", {}).get(cmd.context or "")
     if not saved or not saved.get("refs"):
         return clarify("Не удалось определить прежний источник. Повторите исходный вопрос или уточните точное имя документа."), None
