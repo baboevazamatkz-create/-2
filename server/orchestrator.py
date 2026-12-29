@@ -526,7 +526,8 @@ def assemble(p, order):
             matches = [
                 r
                 for r in graph.rows("design")
-                if r.valid()
+                if r.doc["scope"] == "project"
+                and r.valid()
                 and r.one("Работы")
                 and work_match(row_name(r), order["query"])
                 and re.search(r"(?i)\bна\s+", order["query"])
@@ -566,9 +567,12 @@ def assemble(p, order):
                 vals = graph.participants("Застройщик")
             return vals
         if key in ("Период", "Основание", "Новый срок", "Работы") and kind == "letter":
-            other = [f for r in graph.rows("record", "other") for f in r.get(key)]
-            if other:
-                return other
+            # Circumstances of this notification must come from the current
+            # project, never an example in a knowledge library or another
+            # participant's organization-base file.
+            other = [f for r in graph.rows("record", "other")
+                     if r.doc["scope"] == "project" and r.valid() for f in r.get(key)]
+            return other or graph.contractual(key)
         if key == "Аванс":
             return graph.contractual(key)
         if key in ("Генподрядчик", "Объект") and not graph.blocked:
