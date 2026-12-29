@@ -8,7 +8,7 @@ from threading import Lock
 import numpy as np
 from fastapi import HTTPException
 
-from . import knowledge, matching
+from . import knowledge, matching, source_lookup
 from .documents import FORMS, MANUAL_REFERENCE, confirmed
 from .evidence import current_document, norm, unique
 from .projects import require
@@ -266,6 +266,8 @@ def clear(con, pid, key):
 def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor=0.845):
     if not query.strip() or not docs:
         return []
+    lookup = source_lookup.parse(query)
+    exact_source_id = bool(lookup.kinds and lookup.identifiers)
     ready = indexed(con, p)
     terms = knowledge.terms(knowledge.mask(query))
     length = max(1, sum(v * v for v in terms.values()))
@@ -284,7 +286,7 @@ def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor
         shared = d.get("shared")
         if shared:
             owner, d = shared_source(con, p, d)
-        if not current_document(p["id"], d):
+        if not current_document(p["id"], d) or not lookup.accepts(d):
             continue
         if shared or d["kind"] in FORMS:
             rows = [
@@ -320,6 +322,8 @@ def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor
                     if np.isfinite(a).all():
                         scores = dict(enumerate(np.einsum("ij,j->i", a, q).tolist()))
         for i, (loc, text, _, t, size) in enumerate(rows):
+            if exact_source_id and not lookup.contains_identifiers(text):
+                continue
             lexical = (
                 sum(t[k] * terms[k] for k in terms.keys() & t.keys())
                 / (
@@ -336,7 +340,7 @@ def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor
                 if "подпис" in query.lower() and text.startswith("Подписант:")
                 else 0
             )
-            if lexical < lexical_floor and semantic < semantic_floor and not bonus:
+            if lexical < lexical_floor and semantic < semantic_floor and not bonus and not exact_source_id:
                 continue
             hits.append(
                 (
@@ -461,7 +465,8 @@ def answer(con, graph):
             )
         )
     }
-    if roots:
+    lookup = source_lookup.parse(graph.query)
+    if roots and not (lookup.kinds and lookup.identifiers):
         hits = [h for h in hits if any(w in norm(h["text"]) for w in roots)]
     if not hits:
         return unknown, []

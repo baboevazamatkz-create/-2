@@ -263,6 +263,14 @@ def render(con, p, draft):
         raw = shared_library.source_bytes(con, p, source)
         if draft["type"] == "correspondence" and source.get("letterDerived"):
             meta = source["letterDerived"]
+            if meta.get("singleImageRetained"):
+                proof=meta.get("brandImageProof")
+                pair=letter_layout_class.own_pair(proof.get("proof")) if proof else None
+                require(meta["logoRetained"] and pair
+                        and letter_layout_class.known_company(pair,meta["companyName"]),
+                        "Не подтверждена организация на единственной шапке письма.",409)
+                from . import letter_image_brand
+                letter_image_brand.verify(con,p,proof)
             derived = letter_sample.derive(raw, preserve_logo=meta["logoRetained"], company_name=meta["companyName"])
             require(derived and derived["fingerprint"] == meta["fingerprint"]
                     and derived["layout"] == meta["layout"] and derived["slots"] == meta["slots"]

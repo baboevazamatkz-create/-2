@@ -40,9 +40,12 @@ def known_company(pair,company_name):
     expected=party_names.exact_identity(company_name)
     if expected:
         return list(expected)==pair[1]
-    # A card can have a display name without legal type. Compare its exact
-    # non-fuzzy inner name, not underscores, substrings, or phonetic guesses.
-    return " ".join(company_name.casefold().split())==pair[1][1]
+    # A card can have a display name without a legal type, or that exact
+    # legal type and inner name without quotation marks. These are literal
+    # canonical comparisons, not substring, punctuation or phonetic guesses.
+    display=" ".join(company_name.casefold().split())
+    legal,inner=pair[1]
+    return display in {inner, legal.casefold()+" "+inner}
 
 
 def identity_for(doc,found,ocr_cache,deadline):

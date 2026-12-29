@@ -40,9 +40,9 @@ def page(lines,start=75,step=60,size=(1600,2250),font_size=34):
     return img
 
 
-def columns_page(swap=False,conflicting=False,short=False,foreign=False):
+def columns_page(swap=False,conflicting=False,short=False,foreign=False,asymmetric=False):
     img=Image.new("RGB",(1600,2250),"white");draw=ImageDraw.Draw(img)
-    font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",27)
+    font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",24 if asymmetric else 27)
     left=["ООО «Северный Мост»" if short else "ООО «Вектор»","Место нахождения: 190000, г. Учебный,",
           "ул. Испытательная, д. 47, помещение 12",
           "Почтовый адрес: 190001, г. Учебный,",
@@ -63,14 +63,16 @@ def columns_page(swap=False,conflicting=False,short=False,foreign=False):
         left.insert(1,"ООО «Третья Сфера»")
     if swap:
         left,right=right,left
-    for x,lines in [(104,left),(850,right)]:
+    for x,lines in [(104,left),(735 if asymmetric else 850,right)]:
         for i,line in enumerate(lines):
             draw.text((x,90+i*58),line,font=font,fill="black")
-    draw.line((796,80,796,920),fill="black",width=2)
+    if not asymmetric:
+        draw.line((796,80,796,920),fill="black",width=2)
     return img
 
 
-def scanned_contract(swap=False,conflicting=False,short=False,number=None,foreign=False):
+def scanned_contract(swap=False,conflicting=False,short=False,number=None,foreign=False,
+                     heading="Адреса и банковские реквизиты",asymmetric=False):
     lines=helpers.PREAMBLE if short else LINES
     lines=[l.replace("Линия Света","Тестовая Линия") for l in lines]
     if number:
@@ -78,8 +80,8 @@ def scanned_contract(swap=False,conflicting=False,short=False,number=None,foreig
     first=page(lines,step=62,font_size=34)
     second=page(["Продолжение условий договора","Условный порядок расчётов","Согласование исполнения","Права и обязанности сторон"],start=75)
     draw=ImageDraw.Draw(second);font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",34)
-    draw.text((92,1940),"Адреса и банковские реквизиты",font=font,fill="black")
-    out=io.BytesIO();first.save(out,format="PDF",save_all=True,append_images=[second,columns_page(swap,conflicting,short,foreign)],resolution=160)
+    draw.text((92,1940),heading,font=font,fill="black")
+    out=io.BytesIO();first.save(out,format="PDF",save_all=True,append_images=[second,columns_page(swap,conflicting,short,foreign,asymmetric)],resolution=160)
     return out.getvalue()
 
 
@@ -97,6 +99,69 @@ class LetterRequisites(unittest.TestCase):
     put_root=helpers.LetterRecipient.put_root
     ask=helpers.LetterRecipient.ask
     assert_slot=helpers.LetterRecipient.assert_slot
+
+    def test_numbered_payment_heading_requires_unique_exact_complete_pages(self):
+        def doc(heading, extra=(), incomplete=(), completed=3):
+            return {"pdf_coverage":{"total":3,"completed":completed,"incomplete":list(incomplete)},
+                    "lines":[{"ref":"Стр. 2 · 1","text":"Условия исполнения"},
+                             {"ref":"Стр. 2 · 2","text":"Согласованный порядок"},
+                             {"ref":"Стр. 2 · 3","text":"Права и обязанности"},
+                             {"ref":"Стр. 2 · 4","text":heading},
+                             {"ref":"Стр. 3 · 1","text":"ООО «Учебная организация»"},
+                             *extra]}
+        for heading in ("12, Адреса и платежные реквизиты Сторон",
+                        "7.2. Адреса и платёжные реквизиты сторон:",
+                        "8) Адреса и банковские реквизиты сторон",
+                        "Адреса и платежные реквизиты"):
+            with self.subTest(heading=heading):
+                self.assertEqual(lr.section(doc(heading))["page"],3)
+                self.assertIsNone(lr.section(doc(heading,incomplete=(2,))))
+                self.assertIsNone(lr.section(doc(heading,incomplete=(3,))))
+                self.assertIsNone(lr.section(doc(heading,completed=2)))
+                self.assertIsNone(lr.section(doc(heading,extra=(
+                    {"ref":"Стр. 1 · 1","text":"Адреса и банковские реквизиты"},))))
+        for incidental in ("Согласованы адреса и платежные реквизиты сторон",
+                           "Адреса и платежные реквизиты сторон приведены ниже",
+                           "12, Адреса и платежные реквизиты сторон согласно приложению",
+                           "12, Адреса и платёжныe реквизиты сторон",  # mixed alphabet
+                           "12, Адрecа и платежные реквизиты сторон",
+                           "12, Адреса и платежные реквизиты третьих лиц",
+                           "12, Платежные реквизиты",
+                           "12; Адреса и платежные реквизиты сторон"):
+            with self.subTest(incidental=incidental):
+                self.assertIsNone(lr.section(doc(incidental)))
+
+    def test_adaptive_gutter_uses_blank_physical_gap_not_page_center(self):
+        from server.letter_requisites_worker import column_regions
+        image=columns_page(asymmetric=True)
+        regions=column_regions(image)
+        self.assertLess(regions["left"][2],regions["right"][0])
+        self.assertLess(regions["right"][0],735,regions)
+        self.assertGreater(regions["left"][2],670,regions)
+        white=Image.new("RGB",(1600,2250),"white")
+        default=column_regions(white)
+        self.assertEqual(default["left"][2],792)
+        self.assertEqual(default["right"][0],808)
+
+    def test_single_ooo_prefix_confusable_requires_exact_other_pass(self):
+        role="Подрядчик"
+        own=["ООО «Вектор»","ИНН "+RECIPIENT["ИНН"]+" / КПП "+RECIPIENT["КПП"]]
+        other=["ООО «Тестовая Линия»","ИНН "+OWN["ИНН"]]
+        a=rows(own);b=rows(["000 «Вектор»",own[1]])
+        data={"policy":"separate-party-columns-v2","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+              "columns":{"left":{"region":[60,40,540,1206],"passes":{"6":a,"4":b}},
+                         "right":{"region":[560,40,1140,1206],"passes":{"6":rows(other,700),"4":rows(other,700)}}}}
+        self.assertEqual(lr.prove(data,party_data(),role)["fields"]["ИНН"]["value"],RECIPIENT["ИНН"])
+        data["columns"]["left"]["passes"]["6"]=b
+        self.assertIsNone(lr.prove(data,party_data(),role))
+        data["columns"]["left"]["passes"]["6"]=a
+        for bad in (rows(["000 «Вект0р»",own[1]]),rows(["00 «Вектор»",own[1]]),
+                    [{**b[0],"clipped":True},b[1]]):
+            data["columns"]["left"]["passes"]["4"]=bad
+            self.assertIsNone(lr.prove(data,party_data(),role))
+        data["columns"]["left"]["passes"]["4"]=b
+        data["columns"]["right"]["region"][0]=500
+        self.assertEqual(lr.prove_gate(data,party_data(),role)[1],"overlapping-or-invalid-column-regions")
 
     def test_checksum_labels_and_conflicting_values(self):
         for key in ("ИНН","КПП","ОГРН"):
@@ -120,7 +185,7 @@ class LetterRequisites(unittest.TestCase):
         a=["ООО «Вектор»","ИНН "+RECIPIENT["ИНН"]+" / КПП "+RECIPIENT["КПП"],"ОГРН "+RECIPIENT["ОГРН"]]
         b=["ООО «Тестовая Линия»","ИНН "+OWN["ИНН"]+" / КПП "+OWN["КПП"]]
         # Reverse the actual columns. Position alone is not party proof.
-        data={"policy":"separate-party-columns-v1","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+        data={"policy":"separate-party-columns-v2","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
               "columns":{"left":{"region":[60,40,594,1206],"passes":{"6":rows(b),"4":rows(b)}},
                          "right":{"region":[606,40,1140,1206],"passes":{"6":rows(a,700),"4":rows(a,700)}}}}
         proof=lr.prove(data,party_data(),role)
@@ -186,7 +251,7 @@ class LetterRequisites(unittest.TestCase):
         c=session();p=self.fresh_root(c)
         raw,_,_=raster_letter("Тестовая Линия")
         self.put_root(c,p,"Старое письмо иного вида.docx",raw,"organization")
-        pdf=scanned_contract(swap=True,short=True)
+        pdf=scanned_contract(swap=True,short=True,heading="12, Адреса и платёжные реквизиты сторон",asymmetric=True)
         self.put_root(c,p,"Договор.txt.pdf",pdf,"project")
         with patch.object(lr,"run_worker",wraps=lr.run_worker) as worker:
             d=self.ask(c,p,"Составь письмо на заказчика о проверке допуска")
@@ -249,7 +314,7 @@ class LetterRequisites(unittest.TestCase):
             # the same physical boxes for the later unrelated fields.
             for second in (bad,[bad[0],*bad[2:]]):
                 with self.subTest(text=text,one_pass=second is not bad):
-                    data={"policy":"separate-party-columns-v1","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+                    data={"policy":"separate-party-columns-v2","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
                           "columns":{"left":{"region":[60,40,594,1206],"passes":{"6":bad,"4":second}},
                                      "right":{"region":[606,40,1140,1206],"passes":{"6":rows(other,700),"4":rows(other,700)}}}}
                     proof,reason=lr.prove_gate(data,party_data(),"Подрядчик")
@@ -259,7 +324,7 @@ class LetterRequisites(unittest.TestCase):
         # this one entity, not a competing heading.
         own_aliases=[good[0],"Общество с ограниченной ответственностью «Проектная Компания Северный Вектор»",good[0],good[1]]
         a=rows(own_aliases)
-        data={"policy":"separate-party-columns-v1","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+        data={"policy":"separate-party-columns-v2","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
               "columns":{"left":{"region":[60,40,594,1206],"passes":{"6":a,"4":a}},
                          "right":{"region":[606,40,1140,1206],"passes":{"6":rows(other,700),"4":rows(other,700)}}}}
         self.assertEqual(lr.prove(data,party_data(),"Подрядчик")["fields"]["ИНН"]["value"],RECIPIENT["ИНН"])
@@ -268,13 +333,13 @@ class LetterRequisites(unittest.TestCase):
         own=["ООО «Вектор»","Место нахождения: 190000, г. Учебный, ул. Испытательная, д. 47",
              "ИНН "+RECIPIENT["ИНН"]+" / КПП "+RECIPIENT["КПП"],"ОГРН "+RECIPIENT["ОГРН"]]
         other=["ООО «Тестовая Линия»","ИНН "+OWN["ИНН"]]
-        for boundary in ("Банковские реквизиты","р/с 00000000000000000001","Банк: АО «Чужой банк»",
+        for boundary in ("Банковские реквизиты","Платежные реквизиты","Платёжные реквизиты организации","р/с 00000000000000000001","Банк: АО «Чужой банк»",
                          "В лице уполномоченного представителя","Подписант: учебное лицо"):
             a=rows([*own,boundary,"АО «Чужой банк»",
                     "Адрес: 190010, г. Чужой, ул. Банковская, д. 32","ИНН "+OWN["ИНН"],"КПП "+OWN["КПП"]])
             for b in (a,[*a[:len(own)],*a[len(own)+1:]]):
                 with self.subTest(boundary=boundary,one_pass=b is not a):
-                    data={"policy":"separate-party-columns-v1","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
+                    data={"policy":"separate-party-columns-v2","page":3,"pageSize":[1200,1800],"pageDigest":"digest",
                           "columns":{"left":{"region":[60,40,594,1206],"passes":{"6":a,"4":b}},
                                      "right":{"region":[606,40,1140,1206],"passes":{"6":rows(other,700),"4":rows(other,700)}}}}
                     proof,reason=lr.prove_gate(data,party_data(),"Подрядчик")

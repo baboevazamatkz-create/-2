@@ -21,6 +21,7 @@ from . import (
     provisional,
     rag,
     semantic_lookup,
+    source_lookup,
 )
 from .evidence import Evidence, current_document, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order, select_form
@@ -522,6 +523,33 @@ def search_graph(p, q, task=None):
 
 
 def search_result(con, graph, principal, model_proposal=()):
+    lookup = source_lookup.parse(graph.query)
+    # A direct certificate-ID or explicit dimensional document request is a
+    # literal source lookup, not an inferred work/material/party relationship.
+    # Leave ordinary work questions and known linked drawing/sheet requests
+    # with the existing planner. Source type is only a retrieval constraint.
+    exact_document = lookup.identifiers and (
+        lookup.dimensions or lookup.kinds == {"certificate"}
+    )
+    if exact_document and not graph.blocked and not graph.conflicts:
+        approved = rag.retrieve(con, graph.p, graph.query, graph.docs, limit=5)
+        pending = provisional.retrieve(graph, limit=5)
+        parts = []
+        if approved:
+            parts.append("Выдержки из проверенных документов:")
+            for h in approved[:3]:
+                manual = " (ручное уточнение, не цитата из оригинала)" if h["ref"].endswith(
+                    rag.MANUAL_REFERENCE
+                ) else ""
+                parts.append(f'«{h["text"]}» — {h["name"]}, {h["ref"]}{manual}.')
+        if pending:
+            parts.append(provisional.render(pending))
+        if not parts:
+            parts.append("Точное совпадение в запрошенном виде документов не найдено. "
+                         "Уточните обозначение и сверьте оригиналы; отсутствие результата не доказывает отсутствие документа.")
+        return Result(kind="clarify" if pending or not approved else "answer", intent="search",
+                      answer="\n".join(parts), sources=approved+pending,
+                      method=provisional.METHOD if pending else "Локальный поиск · точный источник")
     planned = semantic_lookup.try_answer(
         graph, principal=principal, model_proposal=model_proposal
     )

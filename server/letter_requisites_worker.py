@@ -69,6 +69,54 @@ def rows_for(image,region,method,deadline):
     return result
 
 
+def column_regions(image):
+    """Find one physical low-ink gutter; never infer a party from position.
+
+    Page scans can be shifted horizontally. Examine only the upper legal
+    block, before the much less predictable financial/signature area.
+    A run must be wide enough for both clipping guards and have substantial
+    ink on both sides. Small noise does not defeat a genuinely blank gutter.
+    If none is established, keep the old conservative centre split and
+    allow the parent to refuse any clipped/ambiguous reading.
+    """
+    width,height=image.size
+    y0=round(.025*height)
+    mid=width/2
+    pad=max(4,round(.005*width))
+    upper=image.crop((0,y0,width,round(.45*height))).convert("L")
+    # RGB-to-grey threshold 150 is deliberately more sensitive than the
+    # actual crop-edge clipping threshold 120. Histogram work is bounded
+    # by the existing physical page limit (2700 px).
+    ink=[sum(upper.crop((x,0,x+1,upper.height)).histogram()[:150])
+         for x in range(width)]
+    noise=max(3,round(.011*upper.height))
+    lo,hi=round(.34*width),round(.66*width)
+    min_gap=max(2*pad+4,round(.013*width))
+    gaps=[];start=None
+    for x in range(lo,hi+1):
+        if x<hi and ink[x]<=noise:
+            if start is None:
+                start=x
+            continue
+        if start is not None:
+            a,b=start,x
+            radius=round(.10*width)
+            # Require text-like density, not just a single separator line.
+            left=sum(v>2*noise for v in ink[max(0,a-radius):a])
+            right=sum(v>2*noise for v in ink[b:min(width,b+radius)])
+            if b-a>=min_gap and min(left,right)>=max(8,round(.012*width)):
+                gaps.append((a,b))
+            start=None
+    center=mid
+    if not any(a+pad<=mid<=b-pad for a,b in gaps) and gaps:
+        a,b=max(gaps,key=lambda g:(g[1]-g[0],-abs((g[0]+g[1])/2-mid),-g[0]))
+        center=(a+b)/2
+    return {
+        "left":(round(.05*width),y0,round(center-pad),round(.67*height)),
+        "right":(round(center+pad),y0,round(.95*width),round(.67*height))
+    }
+
+
 def extract(raw,page):
     import pypdfium2 as pdf
     deadline=time.monotonic()+48
@@ -85,12 +133,9 @@ def extract(raw,page):
         raise ValueError("Unsupported page geometry")
     # Independently read both regions; neither left nor right is assumed to
     # be the recipient. The parent must prove exact names in both headings.
-    regions={
-        "left":(round(.05*width),round(.025*height),round(.495*width),round(.67*height)),
-        "right":(round(.505*width),round(.025*height),round(.95*width),round(.67*height))
-    }
+    regions=column_regions(image)
     result={"page":page,"pageSize":[width,height],"pageDigest":sha256(png(image)).hexdigest(),
-            "columns":{},"policy":"separate-party-columns-v1"}
+            "columns":{},"policy":"separate-party-columns-v2"}
     for side,region in regions.items():
         result["columns"][side]={"region":list(region),"passes":{
             str(method):rows_for(image,region,method,deadline) for method in METHODS}}
