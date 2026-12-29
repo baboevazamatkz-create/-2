@@ -117,6 +117,18 @@ def selected_ids(inspection,wanted=None,*,suspicious_only=True):
         score=(100 if len(readings)>1 else 0)+(75-low if low<75 else 0)
         ranked.append((score,representative))
     ranked.sort(key=lambda v:(-v[0],v[1]['bbox'][1],v[1]['bbox'][0]))
+    if wanted:
+        # The same material can appear in independently detected neighboring
+        # specifications. Reserve one eligible reread per matching region
+        # before spending the four-word budget on additional words from any
+        # one region. This is only fair candidate coverage, not a quantity
+        # column, a match to a structural mark, or a cross-region join.
+        first=[];rest=[];seen=set()
+        for pair in ranked:
+            table=pair[1]['table_ref']
+            if table in seen:rest.append(pair)
+            else:first.append(pair);seen.add(table)
+        ranked=first+rest
     return [e['id'] for _,e in ranked[:MAX_WORDS]]
 
 

@@ -97,6 +97,7 @@ class Target:
     page:int
     anchor:str
     title_match:bool=False
+    mark_match:bool=False
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,7 @@ def eligible(graph,kinds):
 
 def target(d,page,anchor='',title=False):
     return Target(d['id'],d['revision'],d['digest'],d['version'],d['name'],d['status'],d['kind'],
-                  tuple(sorted(d['blocks'])),page,anchor or f'Стр. {page}',title)
+                  tuple(sorted(d['blocks'])),page,anchor or f'Стр. {page}',title,bool(anchor))
 
 
 def may_request(query):
@@ -186,6 +187,18 @@ def select(graph):
     pool=titles or found
     choices=tuple(sorted(pool.values(),key=lambda t:(canonical(t.name),t.doc,t.page)))
     if not choices:
+        if page is not None:
+            # An explicitly requested physical page independently authorizes
+            # a visual read even when whole-page OCR missed its tiny/rotated
+            # mark. Do not infer the mark from the filename or nearby page;
+            # require exactly one in-scope PDF capable of containing that page.
+            exact=tuple(target(d,page) for d in docs if 1<=page<=d.get('pdf_coverage',{}).get('total',PDF_MAX_PAGES))
+            if len(exact)==1:
+                return Selection('selected',mark,exact,graph.site,graph.company,
+                    f'Указана физическая страница; точная марка «{mark}» не найдена в основном OCR. Визуальное чтение не подтверждает её наличие.')
+            if exact:
+                return Selection('ambiguous',mark,exact[:MAX_OPTIONS],graph.site,graph.company,
+                    'Указанная физическая страница есть в нескольких PDF; точная марка не прочитана. Уточните один исходный файл.')
         label=' на указанной физической странице' if page else ''
         return Selection('missing',mark,(),graph.site,graph.company,f'Точная марка «{mark}»{label} не найдена среди распознанного текста подходящих PDF. Похожее обозначение не подставлено.')
     if len(choices)>1:
@@ -304,7 +317,10 @@ def render(selection,query,inspection):
     intro=f'Автоматически выбрана физическая стр. {t.page} PDF «{t.name}» ({title}). {selection.reason}\nНЕ ПРОВЕРЕНО: визуальное OCR; проектный и фактический объёмы не подменяются друг другом.'
     if selection.mark:
         subject='надписи' if inspection.get('note_requested') else 'соседней таблицы'
-        intro+=f' Совпадение марки «{selection.mark}» на странице не доказывает принадлежность {subject} этой марке.'
+        if t.mark_match:
+            intro+=f' Совпадение марки «{selection.mark}» на странице не доказывает принадлежность {subject} этой марке.'
+        else:
+            intro+=f' Марка «{selection.mark}» не подтверждена; прочитанные области не привязаны к ней.'
     if inspection.get('note_requested'):
         return note_render(selection,inspection,intro)
     if not inspection.get('tables'):
