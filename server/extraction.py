@@ -322,10 +322,14 @@ class Reader:
         header = {}
         columns = {}
         pair_group = ""
+        ambiguous_context = []
         for n, row in enumerate(rows, 1):
             if n > 5000:
                 raise ValueError("Разделите таблицу на части до 5000 строк.")
-            values = [cell(v) for v in row]
+            # A cell may contain explicit line breaks (Excel wrap text or quoted
+            # CSV). Preserve one searchable physical row with the same locator
+            # as every typed field, the review form and the specification.
+            values = [" ".join(cell(v).split()) for v in row]
             ref = f"{prefix} · строка {n}"
             if estimate_scan is not None and estimate_scan.handled_row == n:
                 # Keep each visible physical estimate row one source link.
@@ -334,6 +338,7 @@ class Reader:
                 self.line(ref, " | ".join(" ".join(v.split()) for v in values).strip(" |"),
                           extract_pairs=False)
                 columns, header, currency, pair_group = {}, {}, {}, ""
+                ambiguous_context = []
                 continue
             labels = [v.lower().strip(" .:") for v in values]
             keys = {i: k for i, k in enumerate(labels) if k in ALIASES}
@@ -361,6 +366,7 @@ class Reader:
             # look like key/value cells, so only reset for multiple explicit pairs.
             if explicit and (not columns or len(explicit) >= 2):
                 columns, header, currency = {}, {}, {}
+                ambiguous_context = []
                 anchors = [v for k, v in explicit if ALIASES[k] == "Работы"]
                 if anchors:
                     pair_group = ref if len(anchors) == 1 else ""
@@ -372,8 +378,65 @@ class Reader:
                     self.fact(key, value, ref, pair_group)
                 continue
             pair_group = ""
+            # Generic tables have only one canonical quantity slot, without
+            # an independent plan/actual/payment role for each cell. A header
+            # containing different quantities, or a single qualified amount,
+            # cannot be reduced to the last matching column or presented as an
+            # unqualified actual quantity. Preserve the literal row + its
+            # column context for search; specialized estimate scanning (above)
+            # handles its independently identified layout.
+            explicit_work = [i for i, label in enumerate(labels) if ALIASES.get(label) == "Работы"]
+            name_columns = explicit_work or [
+                i for i, label in enumerate(labels)
+                if re.match(r"^(наименование|материал|позиция|работа|название|ресурс|товар|описание)", label)
+            ]
+            unit_columns = [
+                i for i, label in enumerate(labels)
+                if re.fullmatch(r"ед(иница)?\.?\s*(изм(ерения)?)?|единицы измерения", label)
+            ]
+            qty_columns = [
+                i for i, label in enumerate(labels)
+                if re.search(r"(?<!\w)(?:кол-?во|количество|объ[её]м|расход)(?!\w)", label)
+            ]
+            # Common neutral aliases may carry a unit suffix, but never a
+            # qualifier such as «по плану», «выполнено», «к оплате» or
+            # «проектный». Distinct columns remain raw, not typed claims.
+            def neutral_quantity(label):
+                return ALIASES.get(label) == "Объём" or bool(re.fullmatch(
+                    r"(?:кол-?во|количество|объ[её]м|расход)(?: (?:работ|материалов|единиц))?"
+                    r"(?:[, (]+(?:м[²³23]?|м[. ]?п[.]?|шт[.]?|кг|т|л|компл[.]?)[)]?)?",
+                    label,
+                ))
+            ambiguous_header = bool(name_columns and qty_columns and (
+                len(name_columns) != 1 or len(unit_columns) > 1 or len(qty_columns) != 1
+                or not neutral_quantity(labels[qty_columns[0]])
+            ))
+            if ambiguous_header:
+                skip = set(qty_columns)
+                if len(name_columns) != 1:
+                    skip.update(name_columns)
+                if len(unit_columns) > 1:
+                    skip.update(unit_columns)
+                columns = {
+                    i: k for i, k in keys.items()
+                    if i not in skip and ALIASES.get(k) != "Объём"
+                }
+                if len(name_columns) == 1:
+                    columns[name_columns[0]] = "работы"
+                if len(unit_columns) == 1:
+                    columns[unit_columns[0]] = "единица"
+                header = {}
+                currency = {i: m[1] for i, m in money.items() if m}
+                ambiguous_context = [
+                    dict(ref=f"{ref} · ячейка {i + 1}", text=value, relation="column-header")
+                    for i, value in enumerate(values) if value and len(value) <= 100
+                ][:12]
+                self.line(ref, " | ".join(values).strip(" |"), extract_pairs=False)
+                self.warnings.add(prefix + " · различающиеся или уточнённые столбцы количества: единый объём не выделен; смотрите оригинал.")
+                continue
             if any(money.values()):
                 currency = {i: m[1] for i, m in money.items() if m}
+            before = len(self.lines)
             self.line(
                 ref,
                 " | ".join(values).strip(" |"),
@@ -397,9 +460,9 @@ class Reader:
             ):
                 header = {}
                 columns = keys
+                ambiguous_context = []
                 continue
             found = {}
-            explicit_work = [i for i, label in enumerate(labels) if ALIASES.get(label) == "Работы"]
             for i, label in enumerate(labels):
                 if ALIASES.get(label) == "Работы" or not explicit_work and re.match(
                     "^(наименование|материал|позиция|работа|название|ресурс|товар|описание)",
@@ -416,12 +479,15 @@ class Reader:
                 "qty" in found or any(ALIASES[k] == "Сумма" for k in keys.values())
             ):
                 columns = {**keys, found["name"]: "работы"}
+                ambiguous_context = []
                 if "qty" in found:
                     columns[found["qty"]] = "объем"
                 if "unit" in found:
                     columns[found["unit"]] = "единица"
                 header = found if len(found) == 3 else {}
                 continue
+            if ambiguous_context and len(self.lines) > before:
+                self.lines[-1]["context"] = ambiguous_context[:]
             if columns:
                 for i, k in columns.items():
                     if i < len(values):
