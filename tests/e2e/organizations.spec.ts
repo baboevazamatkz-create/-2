@@ -4,17 +4,18 @@ import { test, expect, type Page } from '@playwright/test'
 // concurrency with a second request, and local association only.
 const registry = (page: Page) => page.getByRole('dialog', { name: 'Реестр организаций' })
 const open = async (page: Page) => {
-  await page.locator('.base-launch').click()
+  await page.locator('.switch').click()
   await page.getByRole('button', { name: /Реестр организаций ·/ }).click()
 }
 const createProject = async (page: Page, name: string) => {
-  await page.locator('.base-launch').click()
-  await page.getByText('Свой проект', { exact: true }).click()
+  await page.locator('.switch').click()
+  await page.getByRole('button',{name:'Новый проект с участниками',exact:true}).click()
   await page.getByLabel('Моя организация').fill('Макет')
   await page.getByLabel('Название проекта').fill(name)
   await page.getByLabel('Заказчик', { exact: true }).fill('Макет')
   await page.getByText('Создать и подключить базы').click()
-  await page.getByRole('button', { name: /Реестр организаций ·/ }).click()
+  await page.getByRole('heading',{name:'Три базы',exact:true}).waitFor()
+  await open(page)
 }
 
 test('Реестр: явная привязка, одинаковые имена, переименование и конфликт версии', async ({ page }) => {

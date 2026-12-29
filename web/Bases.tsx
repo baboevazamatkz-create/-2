@@ -86,7 +86,7 @@ export function Setup() {
   )
 }
 export function Bases() {
-  const { p, state, open, busy, save, go, uploads, dismissFailedUpload } = useApp()
+  const { p, state, open, uploads, dismissFailedUpload } = useApp()
   const [selected, select] = useState('project')
   const [kind, setKind] = useState('')
   const [status, setStatus] = useState('')
@@ -106,12 +106,6 @@ export function Bases() {
   const current=bases.find(b=>b.key===selected)!
   return <section className="page bases-page" aria-label="Три базы">
     <div className="content bases-workspace">
-      <div className="bases-toolbar">
-        <button className="btn" onClick={()=>open({type:'setup'})}><Plus/>Свой проект</button>
-        <button className="btn" onClick={()=>open({type:'organization-registry'})}><Building2 size={17}/>Реестр организаций · {state.organizationBindings?.length||0}</button>
-        <button className="btn" onClick={()=>open({type:'shared-library'})}><BookOpen size={17}/>Общая библиотека · {state.sharedSources?.length||0}</button>
-        {p.sample && p.sample!=='terminal' && <button className="btn" disabled={busy} onClick={async()=>{if(await save('@/terminal',{}))go('canvas')}}>Открыть учебный проект «Терминал»</button>}
-      </div>
       <div className="base-tabs">
         {bases.map(({key,icon:Icon,name})=>{
           const local=p.docs.filter(d=>d.scope===key), common=shared.filter(d=>d.scope===key)

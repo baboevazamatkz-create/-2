@@ -3,8 +3,8 @@ import { test, expect } from '@playwright/test'
 test('Загрузка двух баз продолжается в фоне без окна проверки', async ({page}) => {
   await page.goto('/')
   await expect(page.locator('.project-card')).toBeVisible()
-  await page.locator('.base-launch').click()
-  await page.getByText('Свой проект', {exact:true}).click()
+  await page.locator('.switch').click()
+  await page.getByRole('button',{name:'Новый проект с участниками',exact:true}).click()
   await page.getByLabel('Моя организация').fill('Учебная организация')
   await page.getByLabel('Название проекта').fill('Фоновая загрузка')
   await page.getByLabel('Заказчик', {exact:true}).fill('Учебный заказчик')

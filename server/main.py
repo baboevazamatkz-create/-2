@@ -3,6 +3,8 @@
 import json
 import os
 import secrets
+import shutil
+import importlib.util
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -72,10 +74,10 @@ from .documents import (
     attach,
     review,
 )
-from .extraction import KEYS, MAX_BYTES, MAX_FILE_MESSAGE, extract, render_scan
+from .extraction import KEYS, MAX_BYTES, MAX_FILE_MESSAGE, extract, render_scan, DATA as OCR_DATA
 from .integrations import router as integrations
 from .projects import find, require
-from .storage import LAB, Owner, database, project
+from .storage import LAB, Owner, database, project, local_ai_managed, apply_local_ai_policy
 from .terminal import terminal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -245,6 +247,7 @@ def snapshot(con, owner, p=None):
     ).fetchone()
     if p is None:
         p = project(con, owner, active)
+    p = apply_local_ai_policy(p)
     projects = [
         dict(id=k, name=n)
         for k, n in con.execute(
@@ -304,6 +307,9 @@ def snapshot(con, owner, p=None):
         localPlannerAvailable=local_intent.available(),
         localPlannerEnabled=bool(p.get("localPlanner", False)),
         localExcerptEnabled=bool(p.get("localExcerpt", False)),
+        localAIManaged=local_ai_managed(),
+        voiceAvailable=bool((voice.PATH / "am/final.mdl").is_file() and importlib.util.find_spec("vosk")),
+        ocrAvailable=bool(shutil.which("tesseract") and (OCR_DATA / "rus.traineddata").is_file()),
         canPreview=bool(preview.office),
         connected=bool(
             con.execute(
@@ -883,6 +889,7 @@ def local_excerpt_setting(
 
 
 def set_local_setting(pid, data, owner, request, key):
+    require(not local_ai_managed() or data.enabled, "Локальные компоненты управляются автоматически", 409)
     with database() as con:
         p = project(con, owner, pid)
         organizations.expect_version(p, data.version)

@@ -41,6 +41,7 @@ export const orgs: Record<string, [string, LucideIcon, string]> = {
   Подрядчик: ['Подрядчик', HardHat, 'orange'],
   'Технический заказчик': ['Технический заказчик', Building2, 'teal'],
   Застройщик: ['Застройщик', Building2, 'blue'],
+  Инвестор: ['Инвестор', Building2, 'green'],
   Проектировщик: ['Проектировщик', Map, 'purple'],
   Технадзор: ['Технадзор', FileCheck2, 'green'],
 }
@@ -273,6 +274,9 @@ export type State = {
   localPlannerAvailable?: boolean
   localPlannerEnabled?: boolean
   localExcerptEnabled?: boolean
+  localAIManaged?: boolean
+  voiceAvailable?: boolean
+  ocrAvailable?: boolean
   role: string
   canPreview: boolean
   semantic: boolean
@@ -297,7 +301,6 @@ export type Layer = {
     | 'setup'
     | 'projects'
     | 'create'
-    | 'help'
     | 'roles'
     | 'add'
     | 'upload'
@@ -313,6 +316,7 @@ export type Layer = {
   id?: string
   scope?: string
   kind?: Kind
+  organizationRole?: string
   query?: string
   outcome?: Outcome
   field?: string

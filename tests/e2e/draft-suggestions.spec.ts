@@ -3,8 +3,8 @@ import { test, expect } from '@playwright/test'
 test('Непроверенные сведения показаны отдельно от подтвержденных полей', async ({page}) => {
   await page.goto('/')
   await expect(page.locator('.project-card')).toBeVisible()
-  await page.locator('.base-launch').click()
-  await page.getByText('Свой проект', {exact:true}).click()
+  await page.locator('.switch').click()
+  await page.getByRole('button',{name:'Новый проект с участниками',exact:true}).click()
   await page.getByLabel('Моя организация').fill('Учебный Маяк')
   await page.getByLabel('Название проекта').fill('Узел Бирюза')
   await page.getByLabel('Заказчик', {exact:true}).fill('Учебный заказчик')

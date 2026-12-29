@@ -2,7 +2,6 @@ import { useEffect, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ChevronsUpDown,
-  CircleHelp,
   CloudCheck,
   Plug,
   LoaderCircle,
@@ -102,10 +101,6 @@ function Sidebar() {
         clearAccountSession()
         showLogin(message)
       }}>Выйти из аккаунта</button>}
-      <button className="help" onClick={() => open({ type: 'help' })}>
-        <CircleHelp />
-        Помощь
-      </button>
       <div className="profile">
         <button onClick={() => open({ type: 'roles' })}>
           <div className="avatar">

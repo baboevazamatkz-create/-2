@@ -6,13 +6,12 @@ import { randomBytes } from 'node:crypto'
 const bases = (page: Page) => page.getByRole('region', { name: 'Три базы' })
 const library = (page: Page) => page.getByRole('dialog', { name: 'Общая библиотека' })
 const openLibrary = async (page: Page) => {
-  await bases(page)
-    .getByRole('button', { name: /Общая библиотека ·/ })
-    .click()
+  await page.locator('.switch').click()
+  await page.getByRole('button', { name: /Общая библиотека ·/ }).click()
 }
 const createProject = async (page: Page, name: string) => {
-  await page.locator('.base-launch').click()
-  await bases(page).getByText('Свой проект', { exact: true }).click()
+  await page.locator('.switch').click()
+  await page.getByRole('button',{name:'Новый проект с участниками',exact:true}).click()
   await page.getByLabel('Моя организация').fill('Макет')
   await page.getByLabel('Название проекта').fill(name)
   await page.getByLabel('Заказчик', { exact: true }).fill('Учебный заказчик')

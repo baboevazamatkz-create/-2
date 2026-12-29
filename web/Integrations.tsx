@@ -69,8 +69,8 @@ const permissions: Record<Permission, string> = {
 const tabs = {
   local: ['Локальный ИИ', Bot],
   chat: ['Поручения', MessagesSquare],
-  links: ['Подключения', Plug],
-  access: ['Доступ MCP', KeyRound],
+  links: ['Внешний ИИ (API)', Plug],
+  access: ['MCP', KeyRound],
 } as const
 const methods: Record<Protocol, string> = {
   chat: 'OpenAI Chat Completions',
@@ -126,6 +126,8 @@ export function Integrations({ initial }: { initial: string }) {
   const [label, setLabel] = useState('')
   const [days, setDays] = useState(7)
   const [scopes, setScopes] = useState<Permission[]>(['answer'])
+  const managedLinks = config?.links.filter(c => tab === 'access' ? c.protocol === 'mcp' : c.protocol !== 'mcp') || []
+  const managedPresets = config?.presets.filter(c => tab === 'access' ? c[1] === 'mcp' : c[1] !== 'mcp') || []
   const link = config?.links.find((c) => c.id === channel)
   const allowedAgents = (config?.agents || []).filter(
     (a) => a.expires > Date.now() / 1000 && a.scopes.includes('answer'),
@@ -294,7 +296,7 @@ export function Integrations({ initial }: { initial: string }) {
           </div>
         )}
         {tab === 'local' && <div className="stack modal-scroll"><LocalAISettings /></div>}
-        {!externalAllowed && tab !== 'local' && <div className="stack modal-scroll"><h3>Внешние подключения через API и MCP</h3><p className="notice">В тестовом режиме без входа и режиме совместных аккаунтов внешние подключения отключены. Локальная модель остаётся доступной. Настройка внешних ключей доступна в отдельном разрешённом режиме приложения.</p></div>}
+        {!externalAllowed && tab !== 'local' && <div className="stack modal-scroll"><h3>{tab==='access'?'MCP':'Внешний ИИ (API)'}</h3><p className="notice">В тестовом режиме без входа и режиме совместных аккаунтов внешние подключения отключены. Локальная модель остаётся доступной. Настройка внешних ключей доступна в отдельном разрешённом режиме приложения.</p></div>}
         {config && externalAllowed && tab !== 'local' && (
           <div className="stack modal-scroll">
             {tab === 'chat' && (
@@ -622,10 +624,11 @@ export function Integrations({ initial }: { initial: string }) {
                 </div>
               </>
             )}
-            {tab === 'links' && (
+            {(tab === 'links' || tab === 'access') && (
               <>
+                {tab==='access'&&<h3>Подключение MCP-серверов</h3>}
                 {!adding &&
-                  config.links.map((c) => (
+                  managedLinks.map((c) => (
                     <div className="exchange" key={c.id}>
                       <div className="row">
                         <b>{c.label}</b>
@@ -690,15 +693,16 @@ export function Integrations({ initial }: { initial: string }) {
                       )}
                     </div>
                   ))}
-                {!adding && config.links.length > 0 && (
+                {tab==='links' && !adding && managedLinks.length > 0 && (
                   <p>
                     Проверка API отправляет короткий тестовый запрос без данных проекта. Провайдер может
                     списать оплату.
                   </p>
                 )}
-                {adding || !config.links.length ? (
+                {managedPresets.length>0 && (adding || (tab==='links' && !managedLinks.length)) ? (
                   <ConnectionForm
-                    config={config}
+                    key={tab}
+                    config={{...config,presets:managedPresets}}
                     busy={busy}
                     onSave={(values) =>
                       work(async () => {
@@ -712,13 +716,14 @@ export function Integrations({ initial }: { initial: string }) {
                 ) : (
                   <button className="btn primary" onClick={() => setAdding(true)}>
                     <Plus />
-                    Добавить подключение
+                    {tab==='access'?'Добавить MCP-сервер':'Добавить подключение'}
                   </button>
                 )}
               </>
             )}
             {tab === 'access' && (
               <>
+                <h3>Доступ внешних агентов</h3>
                 <p>
                   Подключите внешний клиент к СтройСводу по MCP Streamable HTTP. Для каждого агента создайте
                   отдельный ключ.
