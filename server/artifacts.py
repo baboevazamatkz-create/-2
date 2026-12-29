@@ -304,6 +304,8 @@ def render(con, p, draft):
         derived_layout=(draft["type"]=="correspondence" and bool(source.get("letterDerived"))) or (draft["type"]=="custom" and bool(source.get("tableDerived") or source.get("orderDerived")))
         if draft["type"]=="correspondence" and not derived_layout:
             draft_privacy.verify_direct_letter(raw,p)
+        if draft["type"] in {"aosr", "act", "offer"} and not derived_layout:
+            draft_privacy.verify_direct_typed(raw)
         raw = draft_privacy.redact(raw, trusted_derived=derived_layout)[0]
         if not derived_layout:
             draft_privacy.verify_retained_ocr(original_for_privacy,raw,source,draft,p)

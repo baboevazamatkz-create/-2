@@ -421,6 +421,72 @@ def contains_old_letter_value(paragraph, line, in_table):
     return bool(re.search(r"[\w]", line) and _literal_previous_label(paragraph))
 
 
+_TYPED_VALUE = re.compile(
+    r"^\s*(?:объ[её]м\w*|количество\w*|итого|всего|сумма\w*|стоимост\w*|цен[ауеы]|"
+    r"фактически\s+выполнен\w*|дата\s+(?:работ|при[её]мки|исполнения|составления)|"
+    r"объект|проект|кому|адресат|получатель|заказчик|подрядчик|генподрядчик|субподрядчик|застройщик|"
+    r"материал\w*|черт[её]ж\w*|работ[аы]|договор)"
+    r"(?:\s+[^:\n]{1,70})?\s*[:=]\s*(?=\S).+", re.I,
+)
+_TYPED_LABEL = re.compile(
+    r"^\s*(?:объ[её]м\w*|количество\w*|итого|всего|"
+    r"сумма\w*|стоимост\w*|цен[ауеы]|дата\s+работ|объект|"
+    r"проект|материал\w*|черт[её]ж\w*|работ[аы])"
+    r"(?:\s+[^:\n]{1,60})?\s*[:._–—-]*$", re.I,
+)
+_TYPED_MEASURE = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:м[²³]|м[23]|кг|т|шт\.?)(?!\w)", re.I,
+)
+_TYPED_DATE_PREFIX = re.compile(
+    r"^\s*(?:дата(?:\s+(?:начала|окончания|проведения|составления|работ|при[её]мки))?|"
+    r"начало\s+работ|окончание\s+работ|договор|акт\s+№)\b", re.I,
+)
+
+
+def verify_direct_typed(raw):
+    """A confirmed source is still not proof of a new act/offer's actuals.
+
+    Avoid exporting old literal transaction values alongside new slots.
+    Dedicated specimen derivation can safely reuse a filled layout; a mixed
+    direct template must not silently carry those values into the new draft.
+    """
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        for part in z.namelist():
+            if not forms.PART.fullmatch(part):
+                continue
+            root = forms.xml(z.read(part))
+            for p in root.iter(W + "p"):
+                line = forms.SLOT.sub("", forms.content(p)).strip()
+                if not line:
+                    continue
+                # Static column captions and normative references remain
+                # valid. A numeric amount or explicitly filled transaction
+                # label, however, is not an immutable part of a form.
+                literal = bool(_LITERAL_AMOUNT.search(line) or _REFERENCE.search(line)
+                               or _LITERAL_DATE.fullmatch(line.strip(" .;"))
+                               or _TYPED_MEASURE.fullmatch(line.strip(" .;")))
+                literal |= bool(_TYPED_DATE_PREFIX.search(line) and _LITERAL_DATE.search(line))
+                if _TYPED_VALUE.match(line):
+                    value = re.split(r"[:=]", line, maxsplit=1)[-1]
+                    literal |= bool(re.search(r"[\w]", value))
+                # Distinct label/value cells that contain a measurement
+                # must not bypass the check by their physical separation.
+                if re.search(r"\d", line):
+                    prior = p.getprevious()
+                    if prior is None or prior.tag != W + "p":
+                        cell = next(p.iterancestors(W + "tc"), None)
+                        previous = next(cell.itersiblings(W + "tc", preceding=True), None) if cell is not None else None
+                        if previous is not None:
+                            prior = next(previous.iter(W + "p"), None)
+                    if prior is not None and not forms.SLOT.search(forms.content(prior)):
+                        literal |= bool(_TYPED_LABEL.fullmatch(forms.content(prior).strip())
+                                        and (_TYPED_MEASURE.search(line) or _LITERAL_DATE.search(line)
+                                             or re.fullmatch(r"[\d\s.,]+", line)))
+                require(not literal,
+                        "В прямом бланке остались заполненные сведения прежнего документа. Нужна очищенная форма или образец для производной разметки.",
+                        409)
+
+
 def verify_direct_letter(raw, project):
     from .evidence import norm
     doc=Document(io.BytesIO(raw))
