@@ -64,6 +64,7 @@ test('Письмо, проверка, обновление черновика и
   await page.keyboard.press('Escape')
   await page.locator('nav').getByText('Три базы').click()
   await page.getByText('Уведомление по объекту.docx').click()
+  await page.getByRole('button',{name:'Уточнить данные',exact:true}).click()
   await page.getByLabel('Основание', { exact: true }).fill('ожидание решения заказчика')
   await btn(page, 'Подтвердить данные').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)

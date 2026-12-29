@@ -22,6 +22,7 @@ import {
   download,
   nav,
   request,
+  uploadRequest,
   start,
   useApp,
   type State,
@@ -253,17 +254,21 @@ function App({ initial }: { initial: State }) {
     while (live.current && sessionKey() === queueSession.current && runningUploads.current < 2 && uploadQueue.current.length) {
       const {job, file} = uploadQueue.current.shift()!
       runningUploads.current += 1
-      markUpload(job.id, {status: 'processing'})
+      markUpload(job.id, {status: 'processing', phase:'sending', transferred:0})
       const data = new FormData()
       data.set('file', file)
       const serverJob = crypto.randomUUID()
       const progressPath = '/p/' + encodeURIComponent(job.project) + '/uploads/' + serverJob + '/progress'
+      let finished = false
+      const current = () => !finished && live.current && sessionKey() === queueSession.current
       const timer = window.setInterval(() => {
-        if (live.current && sessionKey() === queueSession.current) void request(progressPath).then(v => {
-          if (v.total) markUpload(job.id, {processed:v.processed,total:v.total})
+        if (current()) void request(progressPath).then(v => {
+          if (current() && v.total) markUpload(job.id, {phase:'reading',transferred:100,processed:v.processed,total:v.total})
         }).catch(() => {})
-      }, 2500)
-      void request('/p/' + encodeURIComponent(job.project) + '/upload?block=' + encodeURIComponent(job.block) + '&scope=' + encodeURIComponent(job.scope) + '&job=' + serverJob, 'POST', data)
+      }, 1000)
+      void uploadRequest('/p/' + encodeURIComponent(job.project) + '/upload?block=' + encodeURIComponent(job.block) + '&scope=' + encodeURIComponent(job.scope) + '&job=' + serverJob, data, percent => {
+        if (current()) markUpload(job.id,{transferred:percent,phase:percent === 100 ? 'reading' : 'sending'})
+      })
         .then((next: State) => {
           if (!live.current || sessionKey() !== queueSession.current) return
           if (!next.uploaded) throw new Error('Сервер не вернул загруженный документ')
@@ -282,8 +287,8 @@ function App({ initial }: { initial: State }) {
           markUpload(job.id, {status:'done',doc:next.uploaded,duplicate:next.duplicate})
 
         })
-        .catch(err => markUpload(job.id,{status:'failed',error:err instanceof Error ? err.message : 'Ошибка обработки'}))
-        .finally(() => { window.clearInterval(timer); runningUploads.current -= 1; pumpUploads() })
+        .catch(err => { if (current()) markUpload(job.id,{status:'failed',error:err instanceof Error ? err.message : 'Ошибка обработки'}) })
+        .finally(() => { finished = true; window.clearInterval(timer); runningUploads.current -= 1; pumpUploads() })
     }
   }
   const enqueueUploads: Context['enqueueUploads'] = (files, block, scope) => {

@@ -322,6 +322,7 @@ export type Layer = {
   outcome?: Outcome
   field?: string
   ref?: string
+  editDocument?: boolean
 }
 export type UploadJob = {
   id: number
@@ -334,6 +335,8 @@ export type UploadJob = {
   status: 'queued' | 'processing' | 'done' | 'failed'
   doc?: string
   duplicate?: boolean
+  phase?: 'sending' | 'reading'
+  transferred?: number
   processed?: number
   total?: number
   error?: string
@@ -434,6 +437,38 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
     throw new Error(body?.detail || 'Не удалось выполнить запрос')
   }
   return binary ? res.blob() : res.json()
+}
+// XMLHttpRequest is used specifically for the file transfer, because fetch
+// does not expose browser upload-byte progress. Server processing is separate.
+export function uploadRequest(path: string, data: FormData, onProgress: (percent: number) => void): Promise<State> {
+  const token = authStore.getItem(auth)
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api' + path)
+    if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token)
+    xhr.responseType = 'json'
+    xhr.upload.addEventListener('progress', e => {
+      if (e.lengthComputable && e.total > 0)
+        onProgress(Math.min(99, Math.floor(e.loaded / e.total * 100)))
+    })
+    xhr.upload.addEventListener('load', () => onProgress(100))
+    xhr.addEventListener('load', () => {
+      if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+        resolve(xhr.response as State)
+        return
+      }
+      if (xhr.status === 401 && authStore.getItem(auth) === token) {
+        authStore.removeItem(auth)
+        try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
+        if (accountMode) window.dispatchEvent(new Event('bis-auth-expired'))
+      }
+      const detail = xhr.response?.detail
+      reject(new Error(typeof detail === 'string' ? detail : 'Не удалось выполнить запрос'))
+    })
+    xhr.addEventListener('error', () => reject(new Error('Не удалось соединиться с сервером')))
+    xhr.addEventListener('abort', () => reject(new Error('Загрузка прервана')))
+    xhr.send(data)
+  })
 }
 export async function start(): Promise<State> {
   if (authStore.getItem(auth)) return request('/workspace')

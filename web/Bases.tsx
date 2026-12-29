@@ -99,6 +99,7 @@ export function Bases() {
   const sharedFiles = sharedItems.filter(d=>(!kind||d.kind===kind)&&(!status||status==='confirmed')&&(!blockFilter||d.blocks.includes(blockFilter)))
   const activeJobs = uploads.filter(j=>j.project===p.id && (j.status==='queued'||j.status==='processing'))
   const loading = (scope:string) => activeJobs.some(j=>j.scope === scope)
+  const visibleJobs = activeJobs.filter(j=>j.scope===selected || !j.scope)
   const errors = uploads.filter(j=>j.project===p.id && j.status==='failed' && (j.scope||'project')===selected)
   const blockFor = (scope:string) => p.blocks.find(b=>scope==='knowledge'?b.type==='knowledge':scope==='organization'?b.id===(p.own||'company'):b.type==='object')?.id||p.blocks[0].id
   const choose = (key:string) => { if(key!==selected){select(key);setKind('');setStatus('');setBlockFilter('')} }
@@ -126,13 +127,29 @@ export function Bases() {
       </div>
       <div className="register-filters">
         <select aria-label="Вид документа" value={kind} onChange={e=>setKind(e.target.value)}><option value="">Все виды</option>{kinds.map(k=><option value={k} key={k}>{state.kinds[k]||k}</option>)}</select>
-        <select aria-label="Статус документа" value={status} onChange={e=>setStatus(e.target.value)}><option value="">Все статусы</option><option value="confirmed">Проверен</option><option value="review">На проверке</option><option value="rejected">Отклонён</option></select>
+        <select aria-label="Статус документа" value={status} onChange={e=>setStatus(e.target.value)}><option value="">Все статусы</option><option value="confirmed">Проверен</option><option value="review">Не проверен</option><option value="rejected">Отклонён</option></select>
         {selected==='project'&&<select aria-label="Блок проекта" value={blockFilter} onChange={e=>setBlockFilter(e.target.value)}><option value="">Все блоки</option>{p.blocks.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select>}
       </div>
       {errors.map(job=><div className="base-load-error" key={job.id} role="alert"><AlertCircle size={16}/><span>{job.name} · {job.error||'Ошибка загрузки'}</span><button className="icon" aria-label="Скрыть ошибку загрузки" onClick={()=>dismissFailedUpload(job.id)}><X size={16}/></button></div>)}
+      {visibleJobs.length>0&&<div className="base-upload-jobs" aria-label="Загрузка документов">
+        {visibleJobs.map(job=>{
+          const sending=job.phase==='sending'
+          const knownPages=job.phase==='reading' && !!job.total
+          const percent=sending ? job.transferred ?? 0 : knownPages ? Math.floor(Math.min(1,(job.processed||0)/job.total!)*100) : undefined
+          const label=job.status==='queued' ? 'В очереди' : sending ? 'Загрузка файла' :
+            knownPages ? 'Чтение: '+(job.processed||0)+' из '+job.total+' стр.' : 'Файл передан · распознавание и сохранение'
+          return <div className="base-upload-job" key={job.id} data-testid="upload-job">
+            <FileIcon name={job.name}/><div className="upload-job-detail"><b>{job.name}</b>
+              <div className="upload-job-label"><span>{label}</span>{percent!==undefined&&<strong>{percent}%</strong>}</div>
+              {percent!==undefined ? <progress value={percent} max={100} aria-label={label+' · '+job.name}/> :
+                job.status==='processing' ? <progress aria-label={label+' · '+job.name}/> : null}
+            </div>
+          </div>
+        })}
+      </div>}
       <div className="surface base-register">
         <div className="register-table-head" aria-hidden="true"><span>Документ</span><span>Вид</span><span>Добавлен</span><span>Статус</span></div>
-        {!files.length&&!sharedFiles.length&&<Empty text={items.length+sharedItems.length?'Документы не найдены':'Нет документов'}/>}
+        {!files.length&&!sharedFiles.length&&!visibleJobs.length&&<Empty text={items.length+sharedItems.length?'Документы не найдены':'Нет документов'}/>}
         {files.map(d=><button key={d.id} className="base-file register-row" onClick={()=>open({type:'document',id:d.id})}>
           <span className="register-name"><FileIcon name={d.name}/><span><b>{d.name}</b><small>{Math.max(1,Math.round(d.size/1024))} КБ · v{d.version}{readingIncomplete(d)&&' · Не полностью прочитан'}</small></span></span>
           <span className="register-kind">{state.kinds[d.kind]||d.kind}</span><span className="register-date">{fmt(d.added)}</span><Status status={d.status}/>

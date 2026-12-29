@@ -41,4 +41,5 @@ export async function openUploadedReview(page: Page, name: string) {
   await page.locator('nav').getByText('Три базы',{exact:true}).click()
   await page.locator('.base-info').filter({hasText:labels[doc.scope]}).click()
   await page.locator('.base-file').filter({hasText:name}).click({timeout:60000})
+  await page.getByRole('button',{name:'Уточнить данные',exact:true}).click()
 }

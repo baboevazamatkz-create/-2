@@ -49,3 +49,47 @@ test('Загрузка двух баз продолжается в фоне бе
     await expect(page.locator('.base-file').filter({hasText:'реквизиты.txt'})).toBeVisible()
   } finally { release() }
 })
+
+test('Большой файл: реальный процент передачи, затем обычный источник без обязательной проверки', async({page})=>{
+  test.setTimeout(90000)
+  await page.goto('/')
+  await page.locator('nav').getByText('Три базы',{exact:true}).click()
+  const network=await page.context().newCDPSession(page)
+  await network.send('Network.enable')
+  const normal={offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1}
+  await network.send('Network.emulateNetworkConditions',{offline:false,latency:10,downloadThroughput:-1,uploadThroughput:200*1024})
+  try{
+    const name='Большой тестовый источник.txt'
+    const data=Buffer.alloc(2*1024*1024,32)
+    Buffer.from('Объект: учебный проект\nСинтетический источник').copy(data)
+    await page.getByTitle('Загрузить · База проекта').click()
+    await page.locator('input[accept^=".pdf"]').setInputFiles({name,mimeType:'text/plain',buffer:data})
+    const done=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/upload?'))
+    await page.getByRole('button',{name:/^Загрузить \(/}).click()
+    const job=page.getByTestId('upload-job').filter({hasText:name})
+    await expect(job).toContainText('Загрузка файла')
+    await expect.poll(async()=>{
+      const value=await job.locator('progress').getAttribute('value').catch(()=>null)
+      return value!==null && Number(value)>0 && Number(value)<100
+    },{timeout:15000}).toBeTruthy()
+    const response=await done
+    expect(response.ok()).toBeTruthy()
+    await expect(job).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const row=page.locator('.base-file').filter({hasText:name})
+    await expect(row).toContainText('Не проверен')
+    await row.click()
+    const viewer=page.getByRole('dialog',{name})
+    await expect(viewer.locator('.original')).toContainText('Синтетический источник')
+    await expect(viewer.getByRole('button',{name:'Подтвердить данные'})).toHaveCount(0)
+    await expect(viewer.getByRole('button',{name:'Уточнить данные'})).toBeVisible()
+    await viewer.getByRole('button',{name:'Уточнить данные'}).click()
+    await expect(viewer.getByRole('button',{name:'Подтвердить данные'})).toBeVisible()
+    // Closing without reviewing leaves the source unverified.
+    await page.keyboard.press('Escape')
+    await expect(row).toContainText('Не проверен')
+  }finally{
+    await network.send('Network.emulateNetworkConditions',normal)
+    await network.detach()
+  }
+})

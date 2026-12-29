@@ -17,7 +17,7 @@ export function Status({ status }: { status: Doc['status'] }) {
     {
       confirmed: [CheckCircle2, 'Проверен'],
       rejected: [FileX2, 'Отклонён'],
-      review: [Clock3, 'На проверке'],
+      review: [Clock3, 'Не проверен'],
     } as const
   )[status]
   return (
