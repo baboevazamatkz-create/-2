@@ -144,7 +144,7 @@ class Conversation(unittest.TestCase):
     def test_replacement_invalidates_previous_repeat(self):
         first,answer=self.sources()
         a=self.c.post(self.url+"/upload",params={"scope":"project","block":"site"},
-                      files={"file":("Договор Сирень новая редакция.txt","Договор: СИ-47\nАванс: 22 %".encode())}).raise_for_status().json()
+                      files={"file":("Договор Сирень.txt","Договор: СИ-47\nАванс: 22 %".encode())}).raise_for_status().json()
         d=self.c.get(self.url+"/docs/"+a["uploaded"]).raise_for_status().json()
         self.review(d,replaces=first["id"])
         stale=self.ask("Подробней",answer["context"])["result"]
