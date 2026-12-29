@@ -619,7 +619,7 @@ def execute(
             return Result(kind="clarify", intent="search",
                           answer="Указанная форма не найдена среди доступных подходящих бланков. Выберите точный файл; встроенный образец не использован.")
         elif intent == "search" and re.match(
-            r"(?:акт\w*|протокол\w*|лист\w*|карточк\w*|ведомост\w*|наряд\w*|справк\w*|реестр\w*|опись|форма|отч[её]т\w*)\b",
+            r"(?:приказ\w*|акт\w*|протокол\w*|лист\w*|карточк\w*|ведомост\w*|наряд\w*|справк\w*|реестр\w*|опись|форма|отч[её]т\w*)\b",
             matching.delivery_tail(q),
         ):
             # This is an explicitly requested new document type, not a

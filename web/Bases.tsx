@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { BookOpen, Building2, Layers, Plus, ArrowRight, LoaderCircle, AlertCircle, Upload, X } from 'lucide-react'
+import { BookOpen, Building2, Layers, ArrowRight, LoaderCircle, AlertCircle, Upload, X } from 'lucide-react'
 import { hasSharedSources, sharedOutputBlocked, useApp, fmt, count, readingIncomplete } from './model'
 import { FileIcon, Status, Empty } from './Pages'
 import { Modal } from './Panels'
@@ -114,7 +114,7 @@ export function Bases() {
               <Icon size={20}/><div><b>{name}</b><small>{count(local.length+common.length)}</small></div>
               {loading(key)&&<LoaderCircle className="spin base-upload-light" data-testid={'base-loading-'+key} size={16} aria-label="Идёт загрузка"/>}
             </button>
-            <button className="icon" title={'Добавить · '+name} aria-label={'Добавить · '+name} onClick={()=>upload(key)}><Plus/></button>
+            <button className="icon base-upload-button" title={'Загрузить · '+name} aria-label={'Загрузить · '+name} onClick={()=>upload(key)}><Upload size={19}/></button>
           </section>
         })}
       </div>
@@ -123,7 +123,6 @@ export function Bases() {
       <div className="register-head">
         <div><h2>{current.name}</h2><small>{files.length+sharedFiles.length} из {items.length+sharedItems.length}</small></div>
         {activeJobs.some(j=>!j.scope)&&<LoaderCircle className="spin base-upload-light" size={18} aria-label="Распознавание базы документов"/>}
-        <button className="btn primary" onClick={()=>upload(selected)}><Upload size={17}/>Загрузить документы</button>
       </div>
       <div className="register-filters">
         <select aria-label="Вид документа" value={kind} onChange={e=>setKind(e.target.value)}><option value="">Все виды</option>{kinds.map(k=><option value={k} key={k}>{state.kinds[k]||k}</option>)}</select>

@@ -357,8 +357,7 @@ export type Context = {
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean) => Promise<void>
   connected: (v: boolean) => void
   uploads: UploadJob[]
-  enqueueUploads: (files: File[], block: string, scope: string) => void
-  reviewUpload: (job: UploadJob) => Promise<void>
+  enqueueUploads: (files: File[], block: string, scope: string) => boolean
   dismissFailedUpload: (id: number) => void
 }
 export const AppContext = createContext<Context>(null!)

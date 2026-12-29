@@ -368,101 +368,32 @@ function BlockView({ b }: { b: Block }) {
 const MAX_FILE_MIB = 50
 
 function UploadFiles({ id, initialScope }: { id?: string; initialScope?: string }) {
-  const [scope, setScope] = useState(initialScope || '')
-  const { p, open, close, enqueueUploads, uploads } = useApp()
-  const [block, setBlock] = useState(id || '')
-  const input = useRef<HTMLInputElement>(null),
-    folder = useRef<HTMLInputElement>(null)
-  function upload(files: FileList | null) {
-    if (files?.length) enqueueUploads(Array.from(files), block, scope)
+  const { close, enqueueUploads, tell } = useApp()
+  const [files,setFiles] = useState<File[]>([])
+  const input = useRef<HTMLInputElement>(null), folder = useRef<HTMLInputElement>(null)
+  function stage(items:FileList|null) {
+    if(!items?.length)return
+    const incoming=Array.from(items)
+    if(files.length+incoming.length>100){tell('За один раз можно выбрать не больше 100 файлов.');return}
+    setFiles(old=>[...old,...incoming])
   }
-  return (
-    <Modal title="Загрузить документы">
-      <div className="pad stack">
-        <label>
-          База документов
-          <select value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="">Определить автоматически</option>
-            <option value="knowledge">База знаний</option>
-            <option value="organization">База организации</option>
-            <option value="project">База проекта</option>
-          </select>
-        </label>
-        <label>
-          Куда добавить
-          <select value={block} onChange={(e) => setBlock(e.target.value)}>
-            <option value="">Определить блоки автоматически</option>
-            {p.blocks.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          className="dropzone"
-          onClick={() => input.current?.click()}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault()
-            upload(e.dataTransfer.files)
-          }}
-        >
-          <Upload />
-          <b>Выберите файлы или перетащите сюда</b>
-          <small>{`PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до ${MAX_FILE_MIB} МБ каждый`}</small>
-        </button>
-        <input
-          hidden
-          multiple
-          ref={input}
-          type="file"
-          accept=".pdf,.doc,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"
-          onChange={(e) => {
-            upload(e.target.files)
-            e.target.value = ''
-          }}
-        />
-        <input
-          hidden
-          multiple
-          ref={folder}
-          type="file"
-          {...{ webkitdirectory: '' }}
-          onChange={(e) => {
-            upload(e.target.files)
-            e.target.value = ''
-          }}
-        />
-        <button className="btn" onClick={() => folder.current?.click()}>
-          <FolderOpen />
-          Загрузить папку
-        </button>
-        {(
-          <button className="source" onClick={() => open({ type: 'projects' })}>
-            <FileJson size={16} /> Импорт схемы проекта из JSON
-          </button>
-        )}
-        <UploadRows jobs={uploads.filter(j=>j.project===p.id && j.scope===scope && j.block===block)} />
-        <div className="row">
-          <button className="btn primary" onClick={close}>Продолжить работу</button>
-        </div>
-        {uploads.some(j=>j.status==='queued'||j.status==='processing')&&<small>Не закрывайте вкладку до завершения загрузки.</small>}
-      </div>
-    </Modal>
-  )
+  return <Modal title="Загрузить документы">
+    <div className="pad stack upload-compact" data-testid="upload-selection" data-scope={initialScope||''}>
+      <button className="dropzone" onClick={()=>input.current?.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();stage(e.dataTransfer.files)}}>
+        <Upload/><b>Выберите файлы или перетащите</b>
+        <small>{'PDF, DOC, DOCX, XLSX, CSV, TXT, PNG, JPG · до '+MAX_FILE_MIB+' МБ'}</small>
+      </button>
+      <input hidden multiple ref={input} type="file" accept=".pdf,.doc,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg" onChange={e=>{stage(e.target.files);e.target.value=''}}/>
+      <input hidden multiple ref={folder} type="file" {...{webkitdirectory:''}} onChange={e=>{stage(e.target.files);e.target.value=''}}/>
+      <button className="btn" onClick={()=>folder.current?.click()}><FolderOpen/>Загрузить папку</button>
+      {!!files.length&&<div className="selected-upload-files">
+        {files.map((f,i)=><div className="selected-upload-file" key={i+':'+f.name}><span>{f.name}</span><small>{Math.max(1,Math.round(f.size/1024))} КБ</small><button className="icon" aria-label={'Убрать '+f.name} onClick={()=>setFiles(old=>old.filter((_,j)=>j!==i))}><X size={15}/></button></div>)}
+      </div>}
+      <button className="btn primary" disabled={!files.length} onClick={()=>{if(enqueueUploads(files,id||'',initialScope||''))close()}}><Upload size={17}/>Загрузить{files.length?' ('+files.length+')':''}</button>
+    </div>
+  </Modal>
 }
-function UploadRows({jobs}: {jobs: ReturnType<typeof useApp>['uploads']}) {
-  const {reviewUpload,busy,p} = useApp()
-  const scopes: Record<string,string> = {knowledge:'База знаний',organization:'База организации',project:'База проекта','':'Автоматически'}
-  const label = {queued:'Ожидает',processing:'Обрабатывается',done:'Загружен',failed:'Ошибка'}
-  return <>{jobs.map(job => <div className="notice" key={job.id} data-testid="upload-job">
-        <b>{job.name}</b>
-        <div>{job.projectName} · {scopes[job.scope] || job.scope} · {job.blockName}</div>
-        <div>{job.duplicate ? 'Уже загружен' : label[job.status]}{job.status==='processing' && job.total ? ' · страницы '+job.processed+' из '+job.total : ''}{job.error ? ' · '+job.error : ''}</div>
-        {job.doc && <button className="btn" disabled={busy} onClick={()=>void reviewUpload(job)}>{job.project===p.id ? 'Открыть и проверить' : 'Перейти к проекту и проверить'}</button>}
-      </div>)}</>
-}
+
 function SearchPanel({ query }: { query: string }) {
   const { p, base, open, tell, state } = useApp()
   const [q, setQ] = useState(query)

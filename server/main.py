@@ -55,6 +55,7 @@ from . import (
     semantic_lookup,
     shared_library,
     table_sample,
+    order_sample,
     technical_pages,
     voice,
     upload_progress,
@@ -1011,6 +1012,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             and not data.proposal
             and not data.task
             and not data.formChoice
+            and not order_sample.wants(query)
             and local_intent.available()
         )
         excerpt_enabled = bool(
@@ -1020,6 +1022,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             and not data.task
             and not data.formChoice
             and intent == "search"
+            and not order_sample.wants(query)
             and semantic_lookup.wants_model(query)
             and local_intent.available()
         )
@@ -1171,7 +1174,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
         elif (not data.task and not data.proposal
               and intent not in {"restricted","correspondence","offer","spec"}
-              and matching.creation(query)):
+              and (matching.creation(query) or order_sample.wants(query))):
             specimen_graph=workflow.Evidence(view,query)
             direct=any(
                 (d.get("formProfile") or (d.get("slots") and not d.get("facts")))
@@ -1182,7 +1185,12 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 )
                 for d in specimen_graph.docs
             ) or matching.pending_layouts(specimen_graph)
-            if not direct:
+            if not direct and order_sample.wants(query):
+                specimen=order_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
+                if specimen:
+                    find(p["docs"],specimen["id"])["orderDerived"]=specimen["orderDerived"]
+                    table_template=specimen["id"]
+            elif not direct:
                 specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
                     find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
@@ -1201,6 +1209,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                         find(p["docs"],own_sample["id"])["letterDerived"]=own_sample["letterDerived"]
         if table_report.get("reason") and not table_template:
             answers={
+                "order_missing":"Не найден безопасный образец приказа собственной организации. Загрузите подходящий DOCX или укажите точный файл; чужой и учебный бланк не использованы.",
                 "ambiguous":"Найдены разные подходящие образцы формы. Их физические поля или назначение не совпадают; уточните один образец. Учебный бланк не использован.",
                 "unsupported":"Найден похожий образец, но его разметку нельзя безопасно отделить от прежних данных. Выберите другой реальный бланк. Учебный образец не использован.",
                 "limit":"В базе слишком много возможных образцов для безопасного автоматического сравнения. Уточните вид или файл формы. Учебный образец не использован.",

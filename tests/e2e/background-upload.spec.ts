@@ -18,9 +18,11 @@ test('Загрузка двух баз продолжается в фоне бе
     await route.continue()
   })
   const submit = async (scope: string, name: string) => {
-    await page.getByTitle('Добавить · '+scope).click()
+    await page.getByTitle('Загрузить · '+scope).click()
     await page.locator('input[accept^=".pdf"]').setInputFiles({name,mimeType:'text/plain',buffer:Buffer.from(name+'\nУсловный текст для проверки фоновой загрузки')})
-    await page.getByRole('button',{name:'Продолжить работу'}).click()
+    await expect(page.getByRole('dialog',{name:'Загрузить документы'}).locator('select')).toHaveCount(0)
+    await expect(page.getByRole('dialog',{name:'Загрузить документы'})).not.toContainText('Импорт схемы')
+    await page.getByRole('button',{name:/^Загрузить \(/}).click()
   }
   try {
     await submit('База знаний','регламент.txt')

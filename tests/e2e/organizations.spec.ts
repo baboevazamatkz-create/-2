@@ -14,7 +14,7 @@ const createProject = async (page: Page, name: string) => {
   await page.getByLabel('Название проекта').fill(name)
   await page.getByLabel('Заказчик', { exact: true }).fill('Макет')
   await page.getByText('Создать и подключить базы').click()
-  await page.getByRole('heading',{name:'Три базы',exact:true}).waitFor()
+  await page.getByRole('region',{name:'Три базы'}).waitFor()
   await open(page)
 }
 

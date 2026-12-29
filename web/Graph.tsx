@@ -16,7 +16,6 @@ import {
 } from '@xyflow/react'
 import {
   ArrowUp,
-  ChevronDown,
   Ellipsis,
   FileText,
   Hand,
@@ -461,7 +460,7 @@ function PhoneCards() {
 export function Canvas() {
   const [phone, setPhone] = useState(() => matchMedia('(max-width: 700px)').matches)
   const [list, setList] = useState(true)
-  const { open, p } = useApp()
+  const { open } = useApp()
   useEffect(() => {
     const media = matchMedia('(max-width: 700px)')
     const resize = () => setPhone(media.matches)
@@ -470,12 +469,9 @@ export function Canvas() {
   }, [])
   return (
     <div className={'canvas ' + (phone ? 'phone' : '')}>
+      {!phone && <button className="btn primary canvas-add" title="Добавить блок" onClick={()=>open({type:'add'})}><Plus/><span>Добавить блок</span></button>}
       {phone && (
-        <div className="mobile-header">
-          <button className="switch" onClick={() => open({ type: 'projects' })}>
-            {p.blocks[0].name}
-            <ChevronDown size={16} />
-          </button>
+        <div className="mobile-header workspace-controls">
           <button className="btn" onClick={() => setList(!list)}>
             {list ? (
               <>
@@ -489,6 +485,7 @@ export function Canvas() {
               </>
             )}
           </button>
+          <button className="btn primary" title="Добавить блок" aria-label="Добавить блок" onClick={()=>open({type:'add'})}><Plus/>Добавить блок</button>
         </div>
       )}
       {phone && list ? (

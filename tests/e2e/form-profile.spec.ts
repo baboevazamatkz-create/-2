@@ -26,7 +26,7 @@ d.save(sys.argv[-1])
   await page.getByText('Создать и подключить базы').click()
   const bases = page.getByRole('region', { name: 'Три базы' })
   const upload = async (base: string, name: string, buffer: Buffer, mimeType: string) => {
-    await page.getByTitle('Добавить · ' + base).click()
+    await page.getByTitle('Загрузить · ' + base).click()
     await uploadFixture(page, { name, mimeType, buffer })
     await page.getByText('Подтвердить данные', { exact: true }).click()
     await expect(bases.locator('.base-file').filter({ hasText: name })).toBeVisible()

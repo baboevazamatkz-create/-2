@@ -1954,3 +1954,24 @@ td .source {
 .local-ai-row small{color:#64748b}
 .ai-status-dot{width:8px;height:8px;flex:none;border-radius:50%;background:#d6a244}
 .ai-status-dot.ready{background:#20a368}
+
+.base-upload-button{color:var(--blue)}
+.selected-upload-files{max-height:180px;overflow:auto;border:1px solid #e0e7f0;border-radius:9px}
+.selected-upload-file{display:flex;align-items:center;gap:8px;padding:7px 9px;border-bottom:1px solid #edf0f5;font-size:13px}
+.selected-upload-file:last-child{border-bottom:0}
+.selected-upload-file>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.selected-upload-file small{white-space:nowrap;color:#718198}
+.upload-compact>.btn.primary{align-self:stretch}
+
+/* No global title bar: controls belong to their working area. */
+main{position:relative}
+.brand-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px}
+.sidebar-hide{flex:none;width:28px;height:28px;color:#61738c}
+.sidebar-reopen{display:none;position:absolute;top:12px;left:12px;z-index:6;background:white;width:40px;height:40px;border:1px solid #dde5f0;border-radius:10px;box-shadow:0 3px 10px #253f740c}
+.canvas-add{position:absolute;right:25px;top:21px;z-index:4}
+.toggled .sidebar-reopen{display:flex}
+.toggled .canvas:not(.phone) .mode{left:66px}
+.toggled .page{padding-top:58px}
+@media(max-width:1059px){.sidebar-reopen{display:flex}.toggled .sidebar-reopen{display:none}.app .canvas:not(.phone) .mode{left:66px}.app .page{padding-top:58px}.canvas-add{top:12px;right:14px}}
+@media(min-width:1060px) and (max-height:800px){.canvas-add{top:12px}}
+@media(max-width:700px){.workspace-controls{display:flex;justify-content:flex-end;gap:7px;padding:10px 12px 10px 58px;background:transparent;border:none;min-height:56px}.workspace-controls .btn{font-size:12px;white-space:nowrap;gap:5px}.workspace-controls .btn svg{width:16px}.phone .mode{top:12px;left:12px}}

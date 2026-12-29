@@ -19,7 +19,7 @@ const createProject = async (page: Page, name: string) => {
   await expect(bases(page)).toBeVisible()
 }
 const uploadApproved = async (page: Page, scope: string, name: string, data: string) => {
-  await page.getByTitle('Добавить · ' + scope).click()
+  await page.getByTitle('Загрузить · ' + scope).click()
   await page.locator('input[accept^=".pdf"]').setInputFiles({
     name,
     mimeType: 'text/plain',

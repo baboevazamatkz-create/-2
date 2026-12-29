@@ -29,6 +29,8 @@ SCHEMA_WORD=re.compile(r"\b(?:представител|наименование|
 R="{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 MAX_CELLS=4000
 MAX_ROWS=250
+MAX_TABLES=32
+MAX_TABLE_DEPTH=3
 
 
 def _title(raw):
@@ -305,9 +307,27 @@ def inspect(raw,query,named=False):
     doc=Document(io.BytesIO(raw))
     if len(doc.sections)!=1 or not 1<=len(doc.tables)<=8:
         return None
-    nrows=sum(len(t._tbl.findall(W+"tr")) for t in doc.tables)
-    ncells=sum(len(t._tbl.findall(".//"+W+"tc")) for t in doc.tables)
-    if nrows>MAX_ROWS or ncells>MAX_CELLS or any(t._tbl.findall(".//"+W+"tbl") for t in doc.tables):
+    # Nested tables are ordinary Word layout, not evidence. Accept only
+    # bounded direct table-in-cell structures; count every physical row and
+    # cell exactly once across the complete tree, not only outer tables.
+    all_tables=list(doc._element.body.iter(W+"tbl"))
+    def direct_table(t):
+        parent=t.getparent()
+        if parent.tag==W+"body":
+            return True
+        # Only physical children that the reconstruction actually traverses.
+        # A control/text-box/wrapper around a row is not a direct cell tree.
+        return (parent.tag==W+"tc" and parent.getparent().tag==W+"tr"
+                and parent.getparent().getparent().tag==W+"tbl")
+    if len(all_tables)>MAX_TABLES or any(
+        not direct_table(t) or
+        1+sum(1 for _ in t.iterancestors(W+"tbl"))>MAX_TABLE_DEPTH
+        for t in all_tables
+    ):
+        return None
+    nrows=sum(len(t.findall(W+"tr")) for t in all_tables)
+    ncells=sum(len(r.findall(W+"tc")) for t in all_tables for r in t.findall(W+"tr"))
+    if nrows>MAX_ROWS or ncells>MAX_CELLS:
         return None
     headings=_headings(doc)
     matches=[(t,parts) for t,parts in headings if _title_matches(t,query)]
@@ -337,13 +357,55 @@ def derive(raw,query,named=False):
     title_written=set()
     planner=form_fields.Planner()
     paragraphs={node:i for i,node in enumerate(old._element.iter(W+"p"),1)}
-    table_number=0
+    table_numbers={node:i for i,node in enumerate(old._element.body.iter(W+"tbl"),1)}
+    rebuilt_tables=set()
 
     def static_only(original):
         # Retain the existing narrowly recognised printed instructions,
         # never invent an untracked field outside the physical planner.
         text,key,_=_schema(original)
         return text if not key and "{{" not in text else ""
+
+    def rebuild_table(source):
+        """Reconstruct structure recursively; never copy a prior payload."""
+        nonlocal removed
+        rebuilt_tables.add(source)
+        rendered=planner.table(source,table_numbers[source],title_parts)
+        table=OxmlElement("w:tbl")
+        _properties(table,source.find(W+"tblPr"),{"tblW","jc","tblInd","tblBorders","shd","tblLayout","tblCellMar","tblLook","bidiVisual","tblCellSpacing"})
+        grid=source.find(W+"tblGrid")
+        if grid is not None:
+            _properties(table,grid,{"gridCol"})
+        for row in source.findall(W+"tr"):
+            tr=OxmlElement("w:tr")
+            _properties(tr,row.find(W+"trPr"),{"trHeight","cantSplit","tblHeader","gridBefore","gridAfter","wBefore","wAfter","jc","tblCellSpacing"})
+            for cell in row.findall(W+"tc"):
+                original=form_fields.cell_text(cell)
+                if cell in title_parts:
+                    title_written.add(cell)
+                text=rendered.get(cell,"") or static_only(original)
+                if original.strip() and not text:
+                    removed+=1
+                tc=OxmlElement("w:tc")
+                _properties(tc,cell.find(W+"tcPr"),{"tcW","gridSpan","vMerge","hMerge","tcBorders","shd","tcMar","vAlign","textDirection","noWrap","fitText","hideMark"})
+                if cell.findall(W+"tbl"):
+                    # Keep nested geometry and paragraph order. Parent text
+                    # is independently sanitized, child tables independently
+                    # planned; no relationship or text is copied wholesale.
+                    first=True
+                    for item in cell:
+                        if item.tag==W+"p":
+                            _paragraph(tc,item,text if first else "")
+                            first=False
+                        elif item.tag==W+"tbl":
+                            tc.append(rebuild_table(item))
+                    if first or tc[-1].tag!=W+"p":
+                        _paragraph(tc,None,text if first else "")
+                else:
+                    _paragraph(tc,cell.find(W+"p"),text)
+                tr.append(tc)
+            table.append(tr)
+        return table
 
     for child in old._element.body:
         if child.tag==W+"p":
@@ -358,31 +420,8 @@ def derive(raw,query,named=False):
             _paragraph(holder,child,text)
             sect.addprevious(holder[0])
         elif child.tag==W+"tbl":
-            table_number+=1
-            rendered=planner.table(child,table_number,title_parts)
-            table=OxmlElement("w:tbl")
-            _properties(table,child.find(W+"tblPr"),{"tblW","jc","tblInd","tblBorders","shd","tblLayout","tblCellMar","tblLook","bidiVisual","tblCellSpacing"})
-            grid=child.find(W+"tblGrid")
-            if grid is not None:
-                _properties(table,grid,{"gridCol"})
-            for row in child.findall(W+"tr"):
-                tr=OxmlElement("w:tr")
-                _properties(tr,row.find(W+"trPr"),{"trHeight","cantSplit","tblHeader","gridBefore","gridAfter","wBefore","wAfter","jc","tblCellSpacing"})
-                for cell in row.findall(W+"tc"):
-                    original=form_fields.cell_text(cell)
-                    if cell in title_parts:
-                        title_written.add(cell)
-                    text=rendered.get(cell,"") or static_only(original)
-                    if original.strip() and not text:
-                        removed+=1
-                    tc=OxmlElement("w:tc")
-                    _properties(tc,cell.find(W+"tcPr"),{"tcW","gridSpan","vMerge","hMerge","tcBorders","shd","tcMar","vAlign","textDirection","noWrap","fitText","hideMark"})
-                    first=cell.find(W+"p")
-                    _paragraph(tc,first,text)
-                    tr.append(tc)
-                table.append(tr)
-            sect.addprevious(table)
-    if title_written!=set(title_parts):
+            sect.addprevious(rebuild_table(child))
+    if title_written!=set(title_parts) or rebuilt_tables!=set(table_numbers):
         return None
     out.sections[0].header.paragraphs[0].text="ЧЕРНОВИК · производная разметка формы"
     out.core_properties.author=""
@@ -419,22 +458,27 @@ def _shape_signature(result):
     with zipfile.ZipFile(io.BytesIO(result["raw"])) as z:
         root=forms.xml(z.read("word/document.xml"))
     body=root.find(W+"body")
+    def table_shape(node):
+        table_grid=props(node.find(W+"tblGrid"),{"gridCol"})
+        table_props=props(node.find(W+"tblPr"),{"tblW","tblLayout","tblInd","bidiVisual","tblCellMar","tblCellSpacing"})
+        rows=[]
+        for row in node.findall(W+"tr"):
+            row_props=props(row.find(W+"trPr"),{"trHeight","gridBefore","gridAfter","wBefore","wAfter","cantSplit"})
+            cells=[]
+            for cell in row.findall(W+"tc"):
+                cell_props=props(cell.find(W+"tcPr"),{"tcW","gridSpan","vMerge","hMerge","tcMar","textDirection","noWrap","fitText"})
+                # Do not treat two distinct nested layouts as equivalent.
+                children=[("table",table_shape(n)) if n.tag==W+"tbl" else
+                          ("p",norm(forms.content(n))) for n in cell if n.tag in {W+"tbl",W+"p"}]
+                cells.append((cell_props,children))
+            rows.append((row_props,cells))
+        return ("table",table_grid,table_props,rows)
     structure=[]
     for node in body:
         if node.tag==W+"p":
             structure.append(("p",norm(forms.content(node))))
         elif node.tag==W+"tbl":
-            table_grid=props(node.find(W+"tblGrid"),{"gridCol"})
-            table_props=props(node.find(W+"tblPr"),{"tblW","tblLayout","tblInd","bidiVisual","tblCellMar","tblCellSpacing"})
-            rows=[]
-            for row in node.findall(W+"tr"):
-                row_props=props(row.find(W+"trPr"),{"trHeight","gridBefore","gridAfter","wBefore","wAfter","cantSplit"})
-                cells=[]
-                for cell in row.findall(W+"tc"):
-                    cell_props=props(cell.find(W+"tcPr"),{"tcW","gridSpan","vMerge","hMerge","tcMar","textDirection","noWrap","fitText"})
-                    cells.append((cell_props,norm(_cell_text(cell))))
-                rows.append((row_props,cells))
-            structure.append(("table",table_grid,table_props,rows))
+            structure.append(table_shape(node))
         elif node.tag==W+"sectPr":
             structure.append(("section",props(node,{"pgSz","pgMar","cols","textDirection","docGrid"})))
     # Exact labels, semantics, coordinates, qualifiers and valid field

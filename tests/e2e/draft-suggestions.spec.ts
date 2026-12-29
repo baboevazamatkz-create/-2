@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import {wordFixture,uploadFixture} from './word-fixture'
 
 test('Непроверенные сведения показаны отдельно от подтвержденных полей', async ({page}) => {
   await page.goto('/')
@@ -9,11 +10,15 @@ test('Непроверенные сведения показаны отдель�
   await page.getByLabel('Название проекта').fill('Узел Бирюза')
   await page.getByLabel('Заказчик', {exact:true}).fill('Учебный заказчик')
   await page.getByText('Создать и подключить базы').click()
-  await page.getByTitle('Добавить · База проекта').click()
+  await page.getByTitle('Загрузить · База организации').click()
+  const form=wordFixture('import sys;from docx import Document;d=Document();d.add_heading("Коммерческое предложение");d.add_paragraph("{{Договор}}");d.add_paragraph("{{Дополнительные работы}}");d.add_paragraph("{{Сумма}}");d.save(sys.argv[1])')
+  await uploadFixture(page,{name:'Бланк КП.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:form})
+  await page.getByRole('button',{name:'Подтвердить данные',exact:true}).click()
+  await page.getByTitle('Загрузить · База проекта').click()
   const posted = page.waitForResponse(r => r.request().method()==='POST' && r.url().includes('/upload?') && r.ok())
   await page.locator('input[accept^=".pdf"]').setInputFiles({name:'Договор.txt',mimeType:'text/plain',buffer:Buffer.from('Договор: УЧ-827\nОбъект: Узел Бирюза')})
+  await page.getByRole('button',{name:/^Загрузить \(/}).click()
   await posted
-  await page.getByRole('button',{name:'Продолжить работу'}).click()
   await page.locator('nav').getByText('Схема проекта').click()
   const input = page.getByLabel('Поручение',{exact:true}).last()
   await input.fill('Подготовь коммерческое предложение на замену теплоизоляции')

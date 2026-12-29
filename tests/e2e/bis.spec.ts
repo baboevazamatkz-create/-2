@@ -105,7 +105,8 @@ test('Комплектность, скачиваемая версия просм
   await rail.getByText('Аванс').click()
   await expect(page.locator('.reply-body').last()).toContainText('15 %')
   await page.keyboard.press('Escape')
-  await page.locator('.phone .switch').click()
+  await page.getByRole('button',{name:'Показать боковую панель'}).click()
+  await page.locator('aside .switch').click()
   const file = page.waitForEvent('download')
   await page.getByText('Скачать BIS Web для просмотра схем').click()
   const saved = await file

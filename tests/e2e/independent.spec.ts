@@ -24,7 +24,7 @@ d.save(sys.argv[-1])
   await page.getByLabel('Заказчик', { exact: true }).fill('Учебная мастерская')
   await page.getByText('Создать и подключить базы').click()
   const upload = async (base: string, name: string, data: string | Buffer) => {
-    await page.getByTitle('Добавить · ' + base).click()
+    await page.getByTitle('Загрузить · ' + base).click()
     await uploadFixture(page, {
       name,
       mimeType:

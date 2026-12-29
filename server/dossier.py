@@ -6,7 +6,7 @@ from hashlib import sha256
 from html import escape
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from . import mapped_participants, mapped_plan, artifacts, correspondence, draft_privacy, matching, shared_library, table_sample
+from . import mapped_participants, mapped_plan, artifacts, correspondence, draft_privacy, matching, shared_library, table_sample, order_sample
 from .documents import KINDS, confirmed
 from .evidence import Evidence
 from .projects import require
@@ -23,7 +23,7 @@ def delivery_index(p, draft):
         layout_only = {d["id"]: d for d in correspondence.recognized_layouts(graph, draft["activeTemplate"]) + correspondence.derived_layouts(graph, draft["activeTemplate"])}
     elif draft["type"] == "custom" and draft.get("layoutOnly"):
         graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
-        layout_only = {d["id"]: d for d in matching.pending_layouts(graph) + table_sample.derived_layouts(graph,draft["activeTemplate"])}
+        layout_only = {d["id"]: d for d in matching.pending_layouts(graph) + table_sample.derived_layouts(graph,draft["activeTemplate"]) + order_sample.derived_layouts(graph,draft["activeTemplate"])}
 
     def add(key, purpose):
         layout = purpose == "Бланк" and key == draft["activeTemplate"] and key in layout_only
@@ -38,7 +38,7 @@ def delivery_index(p, draft):
                 revision=doc["revision"],
                 checked=doc.get("checked"),
                 **({"layoutOnly": True} if layout else {}),
-                **({"derivedLayout": True, "originalIncluded": False} if layout and (doc.get("derivedLayout") or doc.get("derivedTable")) else {}),
+                **({"derivedLayout": True, "originalIncluded": False} if layout and (doc.get("derivedLayout") or doc.get("derivedTable") or doc.get("derivedOrder")) else {}),
                 reasons=[],
                 sha256=doc["digest"],
                 **(

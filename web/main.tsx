@@ -2,11 +2,9 @@ import { useEffect, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ChevronsUpDown,
-  CloudCheck,
   Plug,
   LoaderCircle,
   PanelLeft,
-  Plus,
   UserRound,
   X,
 } from 'lucide-react'
@@ -42,7 +40,7 @@ import '@xyflow/react/dist/style.css'
 import './style.css'
 import './workflow.css'
 
-function Sidebar() {
+function Sidebar({onCollapse}:{onCollapse:()=>void}) {
   const { p, page, state, go, open, uploads } = useApp()
   const loading = uploads.some(j => j.status === 'queued' || j.status === 'processing')
   const pinned = p.blocks.filter((b) => b.pinned)
@@ -50,7 +48,8 @@ function Sidebar() {
     <aside>
       <div className="brand">
         <img src="/logo.svg" />
-        {acceptance ? 'BIS · Приёмка' : labMode ? 'BIS · Стенд' : 'СтройСвод'}
+        <span className="brand-name">{acceptance ? 'BIS · Приёмка' : labMode ? 'BIS · Стенд' : 'СтройСвод'}</span>
+        <button type="button" className="icon sidebar-hide" title="Скрыть боковую панель" aria-label="Скрыть боковую панель" onClick={onCollapse}><PanelLeft size={18}/></button>
       </div>
       <button className="switch" onClick={() => open({ type: 'projects' })}>
         <img alt="" src="/building.svg" />
@@ -288,8 +287,10 @@ function App({ initial }: { initial: State }) {
     }
   }
   const enqueueUploads: Context['enqueueUploads'] = (files, block, scope) => {
-    if (files.length > 100 || files.length + runningUploads.current + uploadQueue.current.length > 100)
-      return tell('В очереди может быть не больше 100 файлов.')
+    if (!files.length) return false
+    if (files.length > 100 || files.length + runningUploads.current + uploadQueue.current.length > 100) {
+      tell('В очереди может быть не больше 100 файлов.');return false
+    }
     const project = activeState.current.project
     const entries = files.map(file => {
       const job: UploadJob = {id:++uploadId.current,name:file.name,project:project.id,
@@ -301,16 +302,7 @@ function App({ initial }: { initial: State }) {
     })
     setUploads(old => [...old.filter(j=>j.status==='queued'||j.status==='processing'),...old.filter(j=>j.status==='done'||j.status==='failed').slice(-100), ...entries])
     pumpUploads()
-  }
-  const reviewUpload: Context['reviewUpload'] = async job => {
-    if (job.status !== 'done' || !job.doc) return
-    if (activeState.current.project.id !== job.project) {
-      if (!await save('@/p/'+encodeURIComponent(job.project)+'/activate',undefined)) return
-      go('canvas')
-      open({type:'document',id:job.doc})
-      return
-    }
-    setLayers(old => [...old.slice(0,-1), {type:'document',id:job.doc}])
+    return true
   }
   const dismissFailedUpload = (id: number) => setUploads(old=>old.filter(j=>j.id!==id||j.status!=='failed'))
   const file = async (path: string, name: string) => {
@@ -377,29 +369,14 @@ function App({ initial }: { initial: State }) {
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
   const setChatText: Context['setChatText'] = (value) => setDraftTexts(old => ({ ...old, [p.id]: typeof value === 'function' ? value(old[p.id] || '') : value }))
-  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, reviewUpload, dismissFailedUpload }
+  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, dismissFailedUpload }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
         <div className="shade" onClick={() => setToggle(false)} />
-        <Sidebar />
+        <Sidebar onCollapse={()=>setToggle(v=>!v)} />
         <main>
-          <header>
-            <button className="icon menu" title="Меню" onClick={() => setToggle(!toggle)}>
-              <PanelLeft size={20} />
-            </button>
-            <i />
-            <h1>{nav[page][0]}</h1>
-            <span className="saved" title={busy ? 'Сохранение...' : 'Изменения сохранены'}>
-              {busy ? <LoaderCircle className="spin" /> : <CloudCheck />}
-            </span>
-            <div className="actions">
-              <button className="btn primary" onClick={() => open({ type: 'add' })} title="Добавить блок">
-                <Plus />
-                <span>Добавить блок</span>
-              </button>
-            </div>
-          </header>
+          <button type="button" className="icon sidebar-reopen" title="Меню" aria-label="Показать боковую панель" onClick={()=>setToggle(v=>!v)}><PanelLeft size={20}/></button>
           {page === 'canvas' ? (
             <Canvas key={p.id} />
           ) : page === 'orders' ? (

@@ -35,7 +35,7 @@ test('Три базы · новый проект, девять Word и Excel, о
     }
     for (const [base, files] of Object.entries(groups)) {
       for (const f of files) {
-        await page.getByTitle('Добавить · ' + base).click()
+        await page.getByTitle('Загрузить · ' + base).click()
         await page.locator('input[accept^=".pdf"]').setInputFiles(join(dir, f))
         await openUploadedReview(page,f)
         await page.getByText('Подтвердить данные', { exact: true }).click({ timeout: 45000 })
@@ -93,9 +93,10 @@ test('Терминал · телефон, загрузка примера и ч�
   test.setTimeout(150000)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
-  await page.locator('.mobile-header .switch').click()
+  await page.getByRole('button',{name:'Показать боковую панель'}).click()
+  await page.locator('aside .switch').click()
   await page.getByText('Открыть учебный проект «Терминал»').click()
-  await expect(page.getByRole('heading',{name:'Схема проекта'})).toBeVisible()
+  await expect(page.locator('.canvas.phone')).toBeVisible()
   await page.getByLabel('Поручение',{exact:true}).click()
   const rail = page.locator('.phone .shortcuts')
   await expect(rail).toBeVisible()
