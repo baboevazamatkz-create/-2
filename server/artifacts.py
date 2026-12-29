@@ -136,6 +136,27 @@ def verify(data, draft, slots):
                 if executive and executive.get("inCell"):
                     require(slot["id"]==executive["slot"] and forms.content(ps[slot["paragraph"]-1])==value["value"],
                             "Не подтверждена отдельная печатная строка руководителя.",409)
+    # An order body may contain a literal numbered list spanning lines.
+    # inspect_word's concatenation is appropriate for slot offsets, but
+    # cannot prove a visible w:br between directives. Verify the physical
+    # generated paragraph instead of accepting an occurrence elsewhere.
+    if kind == "custom" and draft.get("title") == "Приказ":
+        for key in (order_sample.TOPIC, order_sample.BODY):
+            value = draft["fields"].get(key)
+            if not value or key not in expected:
+                continue
+            targets = [s for s in slots if s["key"] == key]
+            require(len(targets) == 1 and targets[0]["part"] == "word/document.xml",
+                    "Неоднозначное поле приказа: " + key, 409)
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                ps = list(forms.xml(z.read("word/document.xml")).iter(forms.W + "p"))
+                require(1 <= targets[0]["paragraph"] <= len(ps), "Место поля приказа отсутствует", 409)
+                paragraph = ps[targets[0]["paragraph"] - 1]
+                visible = "".join(n.text or "" if n.tag == forms.W + "t" else "\n"
+                                  for n in paragraph.iter(forms.W + "t", forms.W + "br"))
+            require(value["doc"] == "request" and value["ref"] and visible == value["value"],
+                    "Не подтверждена точная вставка текста приказа", 409)
+            expected.discard(key)
     # For a mapped specimen, success requires the value in the precise
     # server-derived output paragraph, not merely somewhere in the document.
     if draft.get("formFieldMap"):

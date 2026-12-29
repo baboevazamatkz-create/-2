@@ -82,6 +82,32 @@ class Orders(unittest.TestCase):
         initial=c.get(p+"/docs/"+own["id"]+"/file").raise_for_status().content
         self.assertEqual(sha256(initial).digest(),sha256(raw).digest())
 
+    def test_multiline_order_preserves_each_literal_directive(self):
+        c=session();p=project(c,"Независимый приказ")
+        own=self.upload(c,p,"Приказ старой смены.docx",sample("НЕ-КОПИРОВАТЬ"))
+        topic="о передаче инструментов"
+        body="1. Принять комплект ключей.\n2. Сверить остаток кабеля.\n3. Не передавать оборудование без описи."
+        r=self.ask(c,p,"Составь приказ "+topic+":\n"+body)
+        self.assertEqual(r["result"]["kind"],"draft",r["result"])
+        d=r["project"]["drafts"][0]
+        self.assertEqual(d["activeTemplate"],own["id"])
+        self.assertEqual(d["fields"]["Тема приказа"]["value"],topic)
+        self.assertEqual(d["fields"]["Текст приказа"]["value"],body)
+        output=c.get(p+"/orders/"+d["id"]+"/word").raise_for_status().content
+        text="\n".join(p.text for p in Document(io.BytesIO(output)).paragraphs)
+        self.assertIn(body,text)
+        self.assertNotIn("НЕ-КОПИРОВАТЬ",text)
+        package=c.get(p+"/orders/"+d["id"]+"/package").raise_for_status().content
+        with ZipFile(io.BytesIO(package)) as z:
+            self.assertEqual(z.read("draft.docx"),output)
+
+    def test_explicit_multiline_windows_text_and_reject_controls(self):
+        from server.order_sample import request_parts
+        self.assertEqual(request_parts("Составь приказ с текстом:\r\nПроверить лестницы.\r\nНе использовать поврежденные."),
+                         ("","Проверить лестницы.\nНе использовать поврежденные."))
+        self.assertEqual(request_parts("Составь приказ о графике:\x00исполнить"),("",""))
+        self.assertEqual(request_parts("Составь приказ о графике: {{Номер}}"),("",""))
+
     def test_topic_only_missing_body_and_no_cross_scope(self):
         c=session();p=project(c,"Стенд")
         self.upload(c,p,"Приказ чужого объекта.docx",sample("ЧУЖОЙ"),"project","site")

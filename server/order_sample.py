@@ -47,12 +47,12 @@ def request_parts(query):
     # turn a mere subject into a factual assertion or an invented directive.
     m=PREFIX.match(query)
     if not m:return "", ""
-    tail=FILE_SUFFIX.sub("",query[m.end():]).strip()
+    tail=FILE_SUFFIX.sub("",query[m.end():].replace("\r\n","\n").replace("\r","\n")).strip()
     tail=PARTIAL_SUFFIX.sub("",tail).strip()
-    if not tail or not acceptable(tail) or len(tail)>500 or any(ord(c)<32 for c in tail):
+    if not tail or not acceptable(tail) or len(tail)>500 or any(ord(c)<32 and c!="\n" for c in tail):
         return "", ""
     topic=body=""
-    explicit=re.fullmatch(r"(?:(?:с|со)\s+(?:текстом|следующим текстом|распоряжением)\s*:\s*|:\s*)(.+)",tail,re.I)
+    explicit=re.fullmatch(r"(?:(?:с|со)\s+(?:текстом|следующим текстом|распоряжением)\s*:\s*|:\s*)(.+)",tail,re.I|re.S)
     if explicit:
         body=explicit.group(1).strip()
     elif SUBJECT.match(tail):
