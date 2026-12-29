@@ -302,6 +302,10 @@ def classify(query):
 
 def interpret(query, proposal=None):
     target = classify(query)
+    if target == "cost":
+        from .completion_cost import gate as completion_cost_gate
+        if completion_cost_gate(query):
+            return "search", "контекст и предметные признаки"
     if target and target != "purpose":
         return target, "контекст и предметные признаки"
     # A letter with an unclear purpose may only lead to a letter proposal.
@@ -583,6 +587,10 @@ def contractual_timing(con, graph):
 
 
 def search_result(con, graph, principal, model_proposal=()):
+    from .completion_cost import readout as completion_cost_readout
+    completion = completion_cost_readout(con, graph)
+    if completion is not None:
+        return Result(intent="search", method="Локально · стоимость по акту/справке", **completion)
     from .contract_clause import total_readout, information_readout
     literal = total_readout(graph) or information_readout(graph, con)
     if literal is not None:
