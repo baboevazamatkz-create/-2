@@ -149,6 +149,37 @@ def offer_heading(doc):
     return False
 
 
+# A bounded native document title is stronger than a scanner/export filename.
+# An incidental number in a journal, invoice, cover or appendix is not a contract.
+_CONTRACT_HEADING = re.compile(
+    r"^(?:договор(?:\s+(?:субподряда|генподряда|(?:генерального\s+|строительного\s+)?подряда"
+    r"|поставки|оказания\s+услуг|на\s+выполнение\s+работ|на\s+строительство))?|контракт)"
+    r"(?:\s*(?:№|номер)\s*[\w./–—-]+)?(?:\s+от\s+\d{1,2}[./]\d{1,2}[./]\d{2,4})?[.]?$", re.I
+)
+_AMENDMENT_HEADING = re.compile(
+    r"^(?:дополнительное\s+соглашение|доп\.?\s*соглашение)"
+    r"(?:\s*(?:№|номер)\s*[\w./–—-]+)?(?:\s+к\s+(?:договору|контракту)\b.*)?[.]?$", re.I
+)
+_OTHER_SOURCE_HEADING = re.compile(
+    r"^(?:приложение|журнал|реестр|акт|ведомость|смета|письмо|коммерческое предложение"
+    r"|паспорт|сертификат|приказ|карточка|протокол|график|счет|счёт|накладная)\b", re.I
+)
+
+
+def contract_heading(d):
+    if not d["name"].lower().endswith((".docx", ".pdf", ".txt")) or design_cover(d):
+        return None
+    for row in d["lines"][:8]:
+        line = " ".join(row["text"].split())
+        if line and _AMENDMENT_HEADING.fullmatch(line):
+            return "amendment"
+        if line and _CONTRACT_HEADING.fullmatch(line):
+            return "subcontract" if "субподряд" in line.casefold() else "contract"
+        if _OTHER_SOURCE_HEADING.match(line):
+            return None
+    return None
+
+
 def classify(d):
     name = d["name"].lower()
     text = "\n".join(l["text"] for l in d["lines"][:100]).lower()
@@ -213,6 +244,9 @@ def classify(d):
         return "archive"
     if name.endswith(".pdf") and design_cover(d):
         return "design"
+    heading = contract_heading(d)
+    if heading:
+        return heading
     if re.match(r"^договор\b", name) and not re.search("субподряд|соглашени", name):
         return "contract"
     for pattern, kind in [

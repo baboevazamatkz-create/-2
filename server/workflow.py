@@ -866,6 +866,11 @@ def execute(
                     con, p, q, [d for d in graph.docs if d["scope"] == "project"]
                 )
                 answer, sources = quantities.cost(graph, hits)
+                from .contract_clause import total_requested
+                if any(source.get("unresolvedPrice") for source in sources) or (
+                    total_requested(q) and not sources
+                ):
+                    result_kind = "clarify"
                 result = Result(
                     kind=result_kind,
                     intent=intent,
@@ -878,7 +883,12 @@ def execute(
         else:
             result = question(graph, intent, linked)
             result.method = method
+        # Total/contract-ID questions already use only scoped contract
+        # clauses. The generic pending retrieval would otherwise quote an
+        # unrelated contract when the requested number was not found.
+        from .contract_clause import total_requested
         if (intent in ("advance", "cost") and not result.sources
+                and not (intent == "cost" and total_requested(q))
                 and not graph.blocked and not graph.conflicts):
             pending = provisional.retrieve(graph)
             if pending:
