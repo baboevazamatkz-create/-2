@@ -76,6 +76,22 @@ class ContractClause(unittest.TestCase):
         self.assertNotIn("Заказчик:",answer)
         self.assertTrue(all(r["provisional"] for r in refs))
 
+    def test_natural_language_party_and_requisites_variants(self):
+        for q in ("Какие организации являются сторонами договора?", "Кто является подрядчиком по договору?",
+                  "Назови участников договора", "Кто заключил договор?"):
+            with self.subTest(q=q):
+                answer, _ = information_readout(graph([source()],q))
+                self.assertIn("Омега",answer)
+                self.assertIn("Меридиан",answer)
+        for q in ("Назови реквизиты сторон договора", "Дай юридические реквизиты из договора",
+                  "Перечисли реквизиты организаций по договору"):
+            with self.subTest(q=q):
+                answer, _ = information_readout(graph([source()],q))
+                self.assertIn("странице 2",answer)
+        for q in ("Какова ответственность сторон договора?", "Кто подписал договор?",
+                  "Когда стороны договора должны оплатить аванс?"):
+            self.assertIsNone(information_readout(graph([source()],q)))
+
     def test_requisites_dont_assign_flattened_ocr_digits(self):
         answer,refs=information_readout(graph([source()],"Какие реквизиты сторон договора?"))
         self.assertIn("странице 2",answer)
