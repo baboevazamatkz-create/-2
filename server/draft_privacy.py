@@ -347,6 +347,175 @@ PERSON=re.compile(r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а
                   r"\b[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.",re.U)
 
 
+
+# A direct template must not carry fixed transactional values alongside
+# its genuinely variable slots. A previous outgoing number, date or amount
+# is just as much prior letter content as a complete earlier paragraph.
+# Keep stationery branding, registration/contact details and neutral printed
+# labels; discriminate the dynamic *field* rather than reject every digit.
+_DYNAMIC_LABEL = re.compile(
+    r"^(?:"
+    r"(?:исх(?:одящий)?|вх(?:одящий)?)\.?\s*(?:№|номер)?|"
+    r"на\s*№|"
+    r"(?:(?:номер|дата)\s+(?:письма|уведомления|предложения|договора|акта|приказа))|"
+    r"№\s*(?:письма|уведомления|предложения|договора|акта|приказа)|"
+    r"(?:номер|дата|№|кому|адресат|получатель|заказчик|подписант|подпись|"
+    r"сумма(?:\s+(?:задолженности|договора|оплаты|платежа))?|стоимость|цена|"
+    r"задолженность|срок(?:\s+(?:работ|выполнения|поставки|доставки|оплаты))?)"
+    r")\s*[:№._–—-]*\s*$", re.I,
+)
+_REFERENCE = re.compile(
+    r"(?:\b(?:исх(?:одящий)?|вх(?:одящий)?)\.?\s*(?:номер\s*)?№?\s*[№.:/-]*\s*\d|"
+    r"\bна\s*№\s*\d|\b(?:номер|дата)\s+"
+    r"(?:письма|уведомления|предложения|договора|акта|приказа)\s*[:№.-]*\s*\d|"
+    r"№\s*(?:письма|уведомления|предложения|договора|акта|приказа)\s*[:№.-]*\s*\d)",
+    re.I,
+)
+_LITERAL_DATE = re.compile(r"(?<!\d)\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?!\d)")
+_LITERAL_AMOUNT = re.compile(
+    r"\d(?:[\d\s.,]*\d)?\s*(?:₽|руб(?:лей|ля|ль)?\.?|тенге|KZT|RUB|USD|EUR|доллар\w*|евро)(?!\w)",
+    re.I,
+)
+_FILLED_VALUE = re.compile(
+    r"^\s*(?:кому|адресат|получатель|заказчик|подписант|подпись|сумма\w*|"
+    r"стоимост\w*|цен[ауеы]|задолженност\w*|срок\w*)"
+    r"(?:\s+[^:\n]{1,50})?\s*[:=]\s*(?=\S).+", re.I,
+)
+
+
+def _literal_previous_label(paragraph):
+    """Look only at explicit adjacent physical labels, not arbitrary text."""
+    prior = paragraph.getprevious()
+    if prior is not None and prior.tag == W + "p":
+        return content_label(forms.content(prior))
+    cell = next(paragraph.iterancestors(W + "tc"), None)
+    if cell is not None and next(cell.iter(W + "p"), None) is paragraph:
+        previous = next(cell.itersiblings(W + "tc", preceding=True), None)
+        if previous is not None:
+            text = "\n".join(forms.content(p) for p in previous.findall(W + "p"))
+            return content_label(text)
+    return False
+
+
+def content_label(text):
+    return bool(not forms.SLOT.search(text) and _DYNAMIC_LABEL.fullmatch(text.strip()))
+
+
+def contains_old_letter_value(paragraph, line, in_table):
+    if not line or LETTER_LABEL.fullmatch(line) or _DYNAMIC_LABEL.fullmatch(line):
+        return False
+    if _REFERENCE.search(line) or _LITERAL_AMOUNT.search(line):
+        return True
+    # Dates in letter tables or a standalone date anywhere are variable.
+    # A corporate registration date alongside branding in a header/footer
+    # is not automatically the outgoing letter's date.
+    if (_LITERAL_DATE.search(line) and in_table
+            or _LITERAL_DATE.fullmatch(line.strip(" .;"))):
+        return True
+    if _FILLED_VALUE.match(line):
+        value = line.split(":", 1)[-1] if ":" in line else line.split("=", 1)[-1]
+        if re.search(r"[\w]", value):
+            return True
+    # A literal separated into the next cell is not made safe by splitting
+    # its label and value into distinct paragraphs or table cells.
+    return bool(re.search(r"[\w]", line) and _literal_previous_label(paragraph))
+
+
+_TYPED_VALUE = re.compile(
+    r"^\s*(?:объ[её]м\w*|количество\w*|итого|всего|сумма\w*|стоимост\w*|цен[ауеы]|"
+    r"фактически\s+выполнен\w*|дата\s+(?:работ|при[её]мки|исполнения|составления)|"
+    r"объект|проект|кому|адресат|получатель|заказчик|подрядчик|генподрядчик|субподрядчик|застройщик|"
+    r"материал\w*|черт[её]ж\w*|работ[аы]|договор)"
+    r"(?:\s+[^:\n]{1,70})?\s*[:=]\s*(?=\S).+", re.I,
+)
+_TYPED_LABEL = re.compile(
+    r"^\s*(?:объ[её]м\w*|количество\w*|итого|всего|"
+    r"сумма\w*|стоимост\w*|цен[ауеы]|дата\s+работ|объект|"
+    r"проект|материал\w*|черт[её]ж\w*|работ[аы])"
+    r"(?:\s+[^:\n]{1,60})?\s*[:._–—-]*$", re.I,
+)
+_TYPED_MEASURE = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:м[²³]|м[23]|кг|т|шт\.?)(?!\w)", re.I,
+)
+_TYPED_DATE_PREFIX = re.compile(
+    r"^\s*(?:дата(?:\s+(?:начала|окончания|проведения|составления|работ|при[её]мки))?|"
+    r"начало\s+работ|окончание\s+работ|договор|акт\s+№)\b", re.I,
+)
+
+
+def _empty_compound_typed_value(original):
+    """Recognise only a chain of empty markers with literal matching labels.
+
+    Removing every marker first turns a compact clean line such as
+    'Материал: {{Материал}} · партия {{Партия}}' into 'Материал: · партия'.
+    Never suppress a real value before, between or after markers: intervening
+    text must be punctuation or an exact known label for the *next* slot.
+    """
+    from .extraction import ALIASES
+
+    parts = re.split(r"[:=]", original, maxsplit=1)
+    if len(parts) != 2:
+        return False
+    value = parts[1]
+    markers = list(forms.SLOT.finditer(value))
+    if not markers or re.search(r"\w", value[:markers[0].start()]):
+        return False
+    for previous, marker in zip(markers, markers[1:]):
+        fragment = value[previous.end():marker.start()].strip(" 	.·;,:–—-№/()")
+        if not re.search(r"\w", fragment):
+            continue
+        target = (marker[1] or marker[2] or "").strip().lower()
+        label = ALIASES.get(fragment.lower())
+        if not label or ALIASES.get(target) != label:
+            return False
+    return not re.search(r"\w", value[markers[-1].end():])
+
+
+def verify_direct_typed(raw):
+    """A confirmed source is still not proof of a new act/offer's actuals.
+
+    Avoid exporting old literal transaction values alongside new slots.
+    Dedicated specimen derivation can safely reuse a filled layout; a mixed
+    direct template must not silently carry those values into the new draft.
+    """
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        for part in z.namelist():
+            if not forms.PART.fullmatch(part):
+                continue
+            root = forms.xml(z.read(part))
+            for p in root.iter(W + "p"):
+                original = forms.content(p)
+                line = forms.SLOT.sub("", original).strip()
+                if not line:
+                    continue
+                # Static column captions and normative references remain
+                # valid. A numeric amount or explicitly filled transaction
+                # label, however, is not an immutable part of a form.
+                literal = bool(_LITERAL_AMOUNT.search(line) or _REFERENCE.search(line)
+                               or _LITERAL_DATE.fullmatch(line.strip(" .;"))
+                               or _TYPED_MEASURE.fullmatch(line.strip(" .;")))
+                literal |= bool(_TYPED_DATE_PREFIX.search(line) and _LITERAL_DATE.search(line))
+                if _TYPED_VALUE.match(line):
+                    value = re.split(r"[:=]", line, maxsplit=1)[-1]
+                    literal |= bool(re.search(r"[\w]", value) and not _empty_compound_typed_value(original))
+                # Distinct label/value cells that contain a measurement
+                # must not bypass the check by their physical separation.
+                if re.search(r"\d", line):
+                    prior = p.getprevious()
+                    if prior is None or prior.tag != W + "p":
+                        cell = next(p.iterancestors(W + "tc"), None)
+                        previous = next(cell.itersiblings(W + "tc", preceding=True), None) if cell is not None else None
+                        if previous is not None:
+                            prior = next(previous.iter(W + "p"), None)
+                    if prior is not None and not forms.SLOT.search(forms.content(prior)):
+                        literal |= bool(_TYPED_LABEL.fullmatch(forms.content(prior).strip())
+                                        and (_TYPED_MEASURE.search(line) or _LITERAL_DATE.search(line)
+                                             or re.fullmatch(r"[\d\s.,]+", line)))
+                require(not literal,
+                        "В прямом бланке остались заполненные сведения прежнего документа. Нужна очищенная форма или образец для производной разметки.",
+                        409)
+
+
 def verify_direct_letter(raw, project):
     from .evidence import norm
     doc=Document(io.BytesIO(raw))
@@ -380,6 +549,9 @@ def verify_direct_letter(raw, project):
                     continue
                 require(not PERSON.search(line),
                         "На бланке сохранилось имя прежнего адресата или подписанта. Нужна очищенная форма письма.",409)
-                if part=="word/document.xml" and any(a.tag==W+"tc" for a in p.iterancestors()):
+                in_table = any(a.tag == W + "tc" for a in p.iterancestors())
+                require(not contains_old_letter_value(p, line, in_table and part == "word/document.xml"),
+                        "На бланке остались заполненные реквизиты прежнего письма. Нужна пустая форма или исходящий образец.",409)
+                if part=="word/document.xml" and in_table:
                     require(len(line)<=140 and not re.search(r"\b(?:нами выполнен|мы выполнил|сообщаем о том|настоящим уведомляем|работы завершен)\w*",line,re.I),
                             "В таблице бланка осталось содержание прежнего письма. Нужна очищенная форма.",409)

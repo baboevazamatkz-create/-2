@@ -138,7 +138,7 @@ class SemanticPhysicalFields(unittest.TestCase):
             self.assertEqual(manifest["formFieldMap"],hints)
             self.assertFalse(manifest["sources"][src["id"]]["originalIncluded"])
             xml=ZipFile(io.BytesIO(z.read("draft.docx"))).read("word/document.xml").decode()
-            self.assertIn("[уточнить]",xml)
+            self.assertNotIn("[уточнить]",xml)
             self.assertNotIn("⟦",xml)
             self.assertIn("ФИО — Застройщик",manifest["missing"])
             self.assertNotIn("ПРЕЖНЕЕ ИМЯ",xml)

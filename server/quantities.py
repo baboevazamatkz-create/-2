@@ -195,26 +195,29 @@ def requested_volume(graph):
 def cost(graph, hits):
     q = graph.query
     target = member(q)
-    from .contract_clause import total_requested, total_readout
+    from .contract_clause import (
+        amendment_readout, contract_numbers, contract_selection,
+        price_related_amendment, relevant_amendments, total_query, total_readout,
+    )
 
-    whole_contract = total_requested(q)
+    whole_contract, requested_number = total_query(q)
     total_kinds = ("contract", "subcontract", "amendment")
+    selected_ids, selected_numbers = set(), set()
     if whole_contract:
-        documents = [d for d in getattr(graph, "docs", []) + graph.pending
-                     if d["scope"] == "project" and d["kind"] in {"contract", "subcontract"}]
-        primary = [d for d in documents if d["kind"] == "contract"]
-        if re.search(r"\bсубподряд\w*\b", norm(q)):
-            total_kinds = ("subcontract", "amendment")
-            documents = [d for d in documents if d["kind"]=="subcontract"]
-        elif primary:
-            total_kinds = ("contract", "amendment")
-            documents = primary
+        documents = contract_selection(graph)
+        if requested_number and not documents:
+            return "Договор с указанным номером не найден в выбранном проекте.", []
         if len(documents) > 1:
             return "В проекте несколько договоров. Уточните, по какому из них нужна общая цена.", []
+        selected_ids = {d["id"] for d in documents}
+        selected_numbers = set().union(*(contract_numbers(d) for d in documents))
         literal = total_readout(graph)
         if literal:
             return literal
-    op = activity(q)
+    # A contract number such as Ф-17 is not a construction member.
+    if whole_contract:
+        target = ""
+    op = "" if whole_contract else activity(q)
     sources = []
 
     def include(row):
@@ -229,7 +232,12 @@ def cost(graph, hits):
         ):
             sources.extend(row.get(k))
 
-    if graph.blocked or len(graph.contract_ids) > 1:
+    explicit_unique = bool(whole_contract and requested_number and len(selected_ids) == 1)
+    if graph.blocked or (len(graph.contract_ids) > 1 and not explicit_unique):
+        return " ".join(graph.conflicts + graph.issues), []
+    if whole_contract and graph.conflicts and not (
+        explicit_unique and graph.conflicts == ["Несколько договоров. Уточните номер в поручении."]
+    ):
         return " ".join(graph.conflicts + graph.issues), []
 
     from .matching import terms
@@ -256,6 +264,8 @@ def cost(graph, hits):
         keywords = subject(" ".join(keywords), target)
     def matches(row):
         name = row_name(row)
+        if whole_contract:
+            return not name
         if target and target != member(name):
             return False
         if op:
@@ -270,22 +280,43 @@ def cost(graph, hits):
             return not name
         return bool(keywords) and keywords <= terms(name)
 
+    # The selected source's exact project and contract identity, not the
+    # amount or upload order, determines which rows may answer the total.
+    effective_ids = selected_numbers if whole_contract else {
+        norm(n).replace("–", "-").replace("—", "-").rstrip(".") for n in graph.contract_ids
+    }
+    related = relevant_amendments(graph, effective_ids)
+    related_ids = {d["id"] for d in related}
     eligible = [
         r
         for r in graph.rows(*(total_kinds if whole_contract else ("contract", "estimate", "design", "amendment")))
         if r.doc["scope"] == "project" and matches(r)
+        and (not whole_contract or (not row_name(r)
+             and (r.doc["id"] in selected_ids or r.doc["id"] in related_ids)))
     ]
     order = {f["doc"]: i for i, f in enumerate(hits)}
     eligible.sort(key=lambda r: order.get(r.doc["id"], 999))
-    if any(d["kind"] == "amendment" and d["scope"] == "project" for d in graph.pending):
-        return "До проверки дополнительного соглашения сумму подтвердить нельзя.", []
     changes = [
         r
         for r in eligible
-        if r.doc["kind"] == "amendment" and r.get("Сумма") and r in graph.amendments
+        if r.doc["kind"] == "amendment" and r.get("Сумма")
+        and (r in graph.amendments if not whole_contract
+             else bool(effective_ids and len(contract_numbers(r.doc)) == 1
+                       and contract_numbers(r.doc) <= effective_ids))
     ]
     if any(not r.valid(explicit=True) for r in changes):
         return "Проверьте применимость дополнительного соглашения.", []
+    # Never silently fall back to a stale original price simply because
+    # natural-language amendments did not produce a typed 'Сумма' row.
+    # An unknown reference, incomplete reading, or unbound monetary amendment
+    # is a real ambiguity even if document review changed its status.
+    accepted_changes = {r.doc["id"] for r in changes}
+    for d in related:
+        if d["status"] != "confirmed":
+            return amendment_readout(d)
+        if (len(contract_numbers(d)) != 1 or not effective_ids
+                or (price_related_amendment(d) and d["id"] not in accepted_changes)):
+            return amendment_readout(d)
     choices = []
     for kind in (("amendment", "contract", "subcontract") if whole_contract else ("amendment", "contract", "estimate")):
         choices = [
@@ -296,7 +327,8 @@ def cost(graph, hits):
             and r.get("Сумма")
             and (kind != "amendment" or r in changes)
             and (
-                not r.one("Договор")
+                whole_contract
+                or not r.one("Договор")
                 or not graph.contract_ids
                 or r.one("Договор") in graph.contract_ids
             )
@@ -346,7 +378,7 @@ def cost(graph, hits):
         + amount
     )
     if not op and not row_name(row):
-        return answer + ".", sources
+        return answer.rstrip(".") + ".", sources
     designs = [
         r
         for r in eligible

@@ -18,7 +18,7 @@ from test_letter_sample import letter
 PERSON = "Учебный Артём Сергеевич"
 OTHER = "Проверочный Павел Викторович"
 VALUE = "Генеральный директор · " + PERSON
-MARKED = "[НЕ ПРОВЕРЕНО] " + VALUE
+MARKED = VALUE
 
 
 def word_bytes(doc):
@@ -212,4 +212,5 @@ class PendingExecutive(unittest.TestCase):
             header=" ".join(forms.content(node) for name in z.namelist()
                             if name.startswith("word/header") and name.endswith(".xml")
                             for node in forms.xml(z.read(name)).iter(forms.W+"p"))
-            self.assertIn("Принадлежность шапки — OCR; имя руководителя — нативная карточка",header)
+            self.assertEqual(header.count("Принадлежность шапки — OCR; имя руководителя — нативная карточка"),1)
+            self.assertNotIn("[НЕ ПРОВЕРЕНО]",header)

@@ -35,10 +35,10 @@ class Conversation(unittest.TestCase):
         d=self.c.get(self.url+"/docs/"+a["uploaded"]).raise_for_status().json()
         return self.review(d)
 
-    def review(self,d):
+    def review(self,d,**changes):
         self.c.post(self.url+"/docs/"+d["id"]+"/review",json=dict(
             status="confirmed",version=d["revision"],
-            facts=[dict(key=f["key"],ref=f["ref"],value=f["value"],state="confirmed") for f in d["facts"]]
+            facts=[dict(key=f["key"],ref=f["ref"],value=f["value"],state="confirmed") for f in d["facts"]], **changes
         )).raise_for_status()
         return self.c.get(self.url+"/docs/"+d["id"]).raise_for_status().json()
 
@@ -54,6 +54,17 @@ class Conversation(unittest.TestCase):
         self.assertIn("18",first["answer"])
         self.assertTrue(first["context"],first)
         return d,first
+
+    def test_completeness_answer_keeps_all_requested_checklist_positions(self):
+        from server.conversation import present
+        from server.workflow import Result
+        rows=[name+" — нет подтверждения в проверенных источниках" for name in (
+            "Объект","Работы","Дата работ","Чертёж","Материал","Партия","Сертификат","Исполнительная схема","Протокол","Подписант")]
+        r=Result(kind="answer",intent="checklist",answer="Инженерная проверка:\n"+"\n".join(rows))
+        self.assertGreater(len(r.answer),280)
+        present(r)
+        self.assertIn("Исполнительная схема",r.summary or r.answer)
+        self.assertIn("Подписант",r.summary or r.answer)
 
     def test_actual_context_excludes_decoy_and_supports_ordinal(self):
         d,first=self.sources()
@@ -97,3 +108,57 @@ class Conversation(unittest.TestCase):
         r=self.ask("А по этому договору какой срок по объекту Чужой?",first["context"])["result"]
         self.assertFalse(r["sources"])
         self.assertEqual(r["kind"],"clarify")
+
+
+    def test_colloquial_repeat_detail_pending_contract_and_scope(self):
+        body=("Договор субподряда № Х-218\n"
+              "3.1. Цена договора согласно приложению № 2 составляет 12 345 600 рублей, "
+              "без учёта НДС. Начисление производится дополнительно.\n")
+        r=self.c.post(self.url+"/upload",params={"scope":"project","block":"site"},
+                      files={"file":("Договор субподряда.txt",body.encode())}).raise_for_status().json()
+        d=self.c.get(self.url+"/docs/"+r["uploaded"]).raise_for_status().json()
+        first=self.ask("Какая общая цена по договору?")["result"]
+        self.assertIn("12 345 600",first["answer"])
+        self.assertIn("без учёта НДС",first["summary"])
+        self.assertLess(len(first["summary"]),len(first["answer"]))
+        self.assertTrue(first["context"],first)
+        self.assertTrue(first["sources"][0]["provisional"])
+        again=self.ask("Ну, чё там?",first["context"])["result"]
+        self.assertEqual(first["answer"],again["answer"])
+        self.assertEqual(first["sources"],again["sources"])
+        self.assertFalse(again["expanded"])
+        # Server also knows the immediate previous receipt after tab closure.
+        detail=self.ask("Подробнее")["result"]
+        self.assertEqual(detail["answer"],first["answer"])
+        self.assertTrue(detail["expanded"])
+        # Confirming the source creates a new revision/status: old answer is stale.
+        self.review(d)
+        stale=self.ask("Ну чё там",first["context"])["result"]
+        self.assertEqual(stale["kind"],"clarify")
+        self.assertFalse(stale["sources"])
+        other=client()
+        self.assertEqual(other.post(self.url+"/command",json={"query":"Ну чё там","context":first["context"]}).status_code,404)
+        self.new("Стенд Облако")
+        crossed=self.ask("Подробнее",first["context"])["result"]
+        self.assertEqual(crossed["kind"],"clarify")
+        self.assertFalse(crossed["sources"])
+
+    def test_no_fallback_to_older_unrelated_receipt(self):
+        _,first=self.sources()
+        self.assertTrue(first["context"])
+        self.ask("По этому договору создай письмо",first["context"])
+        r=self.ask("Ну чё там")["result"]
+        self.assertEqual(r["kind"],"clarify")
+        self.assertFalse(r["sources"])
+
+
+    def test_replacement_invalidates_previous_repeat(self):
+        first,answer=self.sources()
+        a=self.c.post(self.url+"/upload",params={"scope":"project","block":"site"},
+                      files={"file":("Договор Сирень.txt","Договор: СИ-47\nАванс: 22 %".encode())}).raise_for_status().json()
+        d=self.c.get(self.url+"/docs/"+a["uploaded"]).raise_for_status().json()
+        self.review(d,replaces=first["id"])
+        stale=self.ask("Подробней",answer["context"])["result"]
+        self.assertEqual(stale["kind"],"clarify")
+        self.assertFalse(stale["sources"])
+        self.assertNotIn("18 %",stale["answer"])

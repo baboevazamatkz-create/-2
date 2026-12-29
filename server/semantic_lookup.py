@@ -184,6 +184,33 @@ def overlaps(a, b):
     return a[0] < b[1] and b[0] < a[1]
 
 
+# Natural role questions with a bounded introductory phrase. Cover the
+# generic object of the supplying verb, but never consume the work/material
+# after the explicit relation delimiter. Exact existing entity and source
+# policies still decide the answer; this is a routing hint, not a fact.
+SUPPLIER_PREFIX = re.compile(
+    r"^\s*(?:кто|какая\s+(?:организация|компания|фирма))\s+"
+    r"(?:поставлял[аи]?|поставил[аи]?|доставлял[аи]?|доставил[аи]?|снабжал[аи]?|снабдил[аи]?|обеспечивал[аи]?)"
+    r"(?:\s+(?:материал\w*|детал\w*|комплектующ\w*|оборудован\w*|издели\w*|ресурс\w*))?"
+    r"(?=\s+(?:для|на|по)\s+)",re.I)
+SUPPLIER_PASSIVE = re.compile(
+    r"^\s*кем\s+(?:поставлены|поставлялись|доставлены|доставлялись)\s+"
+    r"(?:материал\w*|детал\w*|комплектующ\w*|оборудован\w*|издели\w*|ресурс\w*)"
+    r"(?=\s+(?:для|на|по)\s+)",re.I)
+
+
+def natural_mentions(query, hints):
+    for pattern in (SUPPLIER_PREFIX,SUPPLIER_PASSIVE):
+        m=pattern.match(query)
+        if m and not any(overlaps(m.span(),h.anchor) for h in hints):
+            # "Обеспечивал" alone can mean supervision or personnel, not supply.
+            if re.search(r"\bобеспечива",m[0],re.I) and not re.search(
+                    r"\b(?:материал\w*|детал\w*|комплектующ\w*|оборудован\w*|издели\w*|ресурс\w*)",m[0],re.I):
+                continue
+            return [Mention("Поставщик",m.span())]
+    return []
+
+
 def mentions(query, hints):
     words = list(matching.WORD.finditer(query))
     folded_words = [folded(w[0]) for w in words]
@@ -213,6 +240,10 @@ def mentions(query, hints):
         key, anchor = next(iter(best))
         result.append(Mention(key, anchor))
         at += n
+    natural=natural_mentions(query,hints)
+    if natural:
+        result=[m for m in result if not any(overlaps(m.anchor,n.anchor) for n in natural)]
+        result=natural+result
     return result
 
 

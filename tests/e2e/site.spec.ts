@@ -60,7 +60,7 @@ test('Письмо, проверка, обновление черновика и
   await page.getByLabel('Поручение',{exact:true}).click()
   await btn(page, 'Составить письмо').click()
   await openChatDraft(page)
-  await expect(page.locator('.paper')).toContainText('⟦Основание⟧')
+  await expect(page.getByText('Основание', {exact:true}).first()).toBeVisible()
   await page.keyboard.press('Escape')
   await page.locator('nav').getByText('Три базы').click()
   await page.getByText('Уведомление по объекту.docx').click()

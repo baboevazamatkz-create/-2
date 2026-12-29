@@ -396,11 +396,8 @@ def assemble(p, order):
         )
     own = graph.blocks.get(p.get("own"), {})
     permits = (
-        graph.authority(kind, own.get("kind", "Генподрядчик"))
-        if kind == "offer"
-        else []
-        if kind == "correspondence" or layout_only
-        else graph.authority(kind)
+        [] if kind == "correspondence" or (layout_only and kind != "offer")
+        else graph.authority(kind, own.get("kind", "Генподрядчик"), own_only=bool(own))
     )
     choice = order.get("authority")
     authorities = [r for r in permits if not choice or decisions.mandate(r) == choice]
@@ -526,7 +523,8 @@ def assemble(p, order):
             matches = [
                 r
                 for r in graph.rows("design")
-                if r.valid()
+                if r.doc["scope"] == "project"
+                and r.valid()
                 and r.one("Работы")
                 and work_match(row_name(r), order["query"])
                 and re.search(r"(?i)\bна\s+", order["query"])
@@ -566,9 +564,12 @@ def assemble(p, order):
                 vals = graph.participants("Застройщик")
             return vals
         if key in ("Период", "Основание", "Новый срок", "Работы") and kind == "letter":
-            other = [f for r in graph.rows("record", "other") for f in r.get(key)]
-            if other:
-                return other
+            # Circumstances of this notification must come from the current
+            # project, never an example in a knowledge library or another
+            # participant's organization-base file.
+            other = [f for r in graph.rows("record", "other")
+                     if r.doc["scope"] == "project" and r.valid() for f in r.get(key)]
+            return other or graph.contractual(key)
         if key == "Аванс":
             return graph.contractual(key)
         if key in ("Генподрядчик", "Объект") and not graph.blocked:
@@ -795,9 +796,16 @@ def assemble(p, order):
                        "представители, реквизиты и полномочия не предполагаются.")
     mapped_plan_values = (
         mapped_plan.resolve(graph, template, fields, mapped_suggestions, jobs)
-        if not error and template and template.get("derivedTable") else {}
+        if not error and template and template.get("derivedTable") else
+        mapped_plan.resolve_direct(graph, template, kind, fields, jobs, chosen_record=order["record"])
+        if not error and kind in {"aosr", "act"} else {}
     )
-    if mapped_plan_values:
+    if mapped_plan_values and order.get("executionJournalProof"):
+        from .execution_advisory import attach as attach_execution_advisory
+        mapped_plan_values=attach_execution_advisory(mapped_plan_values,order["executionJournalProof"],graph)
+    if mapped_plan_values and mapped_plan_values.get("direct"):
+        warning.extend(mapped_plan_values["notes"])
+    elif mapped_plan_values:
         warning.append("Предмет поручения и проектные сведения — только подготовка черновика. "
                        "Фактическое выполнение, объём, даты, материалы и соответствие не подтверждены. "
                        "Сведения без безопасного места в форме доступны в приложении Word и реестре.")
@@ -806,11 +814,13 @@ def assemble(p, order):
         warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
         [
+            MAPPED_MISSING_POLICY,
             kind,
             graph.site,
             graph.company,
             fields,
             template_id,
+            "clean-blank-fields-and-source-provenance-v2",
             template and template["revision"],
             *([template["orderDerived"]["fingerprint"]] if template and template.get("derivedOrder") else []),
             *([template["tableDerived"]["fingerprint"], template["tableDerived"].get("fieldMap", []), MAPPED_MISSING_POLICY] if template and template.get("derivedTable") else []),
@@ -843,22 +853,24 @@ def assemble(p, order):
     blocked = bool(error or graph.blocked)
     if blocked or order.get("paused"):
         artifact = {}
-    displayed = {**fields, **{key: {"value": draft_suggestions.in_cell_value(value)}
+    displayed = {**fields, **{key: {"value": value["value"]}
                                for key, value in mapped_suggestions.items() if value.get("inCell")}}
-    displayed.update({k: {'value': mapped_participants.display_value(v)} for k, v in participant_values.get('slots', {}).items()})
+    displayed.update({k: {'value': v["value"]} for k, v in participant_values.get('slots', {}).items()})
     if kind=="correspondence" and template and template.get("derivedLayout"):
         displayed = {k:(v or {"value":""}) for k,v in displayed.items()}
     if recipient.get("provisional") and not fields.get("Адресат"):
-        displayed["Адресат"]={"value":letter_addressee.display(recipient["provisional"])}
+        displayed["Адресат"]={"value":letter_addressee.word_value(recipient["provisional"])}
     if executive.get("provisional", {}).get("inCell") and not fields.get("Подписант"):
-        from . import letter_pending_executive
-        displayed["Подписант"]={"value":letter_pending_executive.display(executive["provisional"])}
-    displayed.update({k: {'value': mapped_plan.display_value(v)} for k, v in mapped_plan_values.get('slots', {}).items()})
-    body = error if shared_invalid else fill(text, displayed)
+        displayed["Подписант"]={"value":executive["provisional"]["value"]}
+    displayed.update({k: {'value': v["value"]} for k, v in mapped_plan_values.get('slots', {}).items()})
+    # Even a legacy partial/builtin preview uses empty missing fields.
+    # Pending source values remain separately attributed in its advisory
+    # registry and, when enabled, the verified Word appendix.
+    body = error if shared_invalid else fill(text, displayed, blank_missing=True)
     if not body:
         body = error
     return {
-        **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt"}},
+        **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt","executionJournalProof"}},
         **({"autoDraft": {**order["autoDraft"], "provenance": letter_drafting.provenance(order["autoDraft"])}}
            if kind == "correspondence" and order.get("autoDraft") and not auto_invalid else {}),
         **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),

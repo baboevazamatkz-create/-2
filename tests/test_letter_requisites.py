@@ -226,7 +226,7 @@ class LetterRequisites(unittest.TestCase):
         self.assertNotIn("00000000000000000001",json.dumps(data))
         self.assertNotIn("СТАРОЕ ИМЯ",json.dumps(data))
         self.assertIsNone(d["fields"]["Адресат"])
-        expected=letter_addressee.display(candidate)
+        expected=letter_addressee.word_value(candidate)
         word=self.assert_slot(c,p,d,"Адресат",expected)
         self.assertNotIn(OWN["ИНН"]," ".join(forms.content(x) for x in helpers.contents(word)))
         with ZipFile(io.BytesIO(c.get(p+"/orders/"+d["id"]+"/package").raise_for_status().content)) as z:
@@ -261,7 +261,7 @@ class LetterRequisites(unittest.TestCase):
             self.assertEqual(data["wordAddress"],"Почтовый адрес")
             self.assertTrue(all(f["side"]=="right" for f in data["proof"]["fields"].values()))
             self.assertEqual(worker.call_count,2)
-            self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Северный Мост» (Подрядчик по договору) · Почтовый адрес: "+RECIPIENT["Почтовый адрес"])
+            self.assert_slot(c,p,d,"Адресат","ООО «Северный Мост» · Почтовый адрес: "+RECIPIENT["Почтовый адрес"])
             self.assertEqual(worker.call_count,2)
 
     def test_repeated_requisites_disagreement_leaves_name_only_draft(self):
@@ -286,7 +286,7 @@ class LetterRequisites(unittest.TestCase):
             self.assertTrue(calls[0])
             self.assertNotIn("requisites",d["letterAddressee"])
             self.assertNotIn("letterRequisiteProof",d)
-            self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Северный Мост» (Подрядчик по договору)")
+            self.assert_slot(c,p,d,"Адресат","ООО «Северный Мост»")
 
 
     def test_confirmed_native_role_requisites_do_not_copy_bank_account(self):
@@ -362,7 +362,7 @@ class LetterRequisites(unittest.TestCase):
         d=self.ask(c,p,"Составь письмо заказчику о допуске")
         self.assertEqual(d["letterAddressee"]["provisional"]["value"],"ООО «Северный Мост»")
         self.assertNotIn("requisites",d["letterAddressee"])
-        self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Северный Мост» (Подрядчик по договору)")
+        self.assert_slot(c,p,d,"Адресат","ООО «Северный Мост»")
         with ZipFile(io.BytesIO(c.get(p+"/orders/"+d["id"]+"/package").raise_for_status().content)) as z:
             meta=json.loads(z.read("manifest.json"))
             self.assertNotIn("requisites",meta["letterAddressee"])

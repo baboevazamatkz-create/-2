@@ -59,7 +59,7 @@ class VisibleWordSuggestions(unittest.TestCase):
         text="\n".join(p.text for p in word.paragraphs)
         self.assertIn("Д-ВИДИМЫЙ-42",text)
         self.assertIn("НЕ ПРОВЕРЕНО",text)
-        self.assertIn("⟦Договор⟧",text)
+        self.assertNotIn("⟦Договор⟧",text)
         self.assertNotIn("231000",text)
         self.assertNotIn("НЕ ПОДСТАВЛЯТЬ",text)
         self.assertEqual(self.c.get(self.p+"/docs/"+d["id"]).json()["status"],"review")

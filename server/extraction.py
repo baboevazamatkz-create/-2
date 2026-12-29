@@ -155,7 +155,7 @@ PDF_RETRY_SECONDS = 90
 PDF_RETRY_WORKER_SECONDS = 45
 PDF_INCOMPLETE_MARKERS = (
     "не выполнено OCR", "OCR не завершено", "не распознан",
-    "графика не прочитана", "OCR ограничено",
+    "графика не прочитана", "OCR ограничено", "низкая уверенность OCR",
 )
 PDF_PAGE_KEYS = ("lines", "facts", "items", "uncertain")
 # Aggregate bounds are distinct from the smaller isolated-worker budgets.
@@ -289,7 +289,7 @@ class Reader:
                 self.fact(m[1], m[2], loc)
             else:
                 m = re.search(
-                    r"(?i)\b(договор|опора|приказ|сертификат)(?:\s+подряда)?\s*№\s*([\w./-]+)",
+                    r"(?i)\b(договор|опора|приказ|сертификат)(?:\s+подряда|(?<=сертификат)\s+(?:качества|соответствия))?\s*№\s*([\w./-]+)",
                     text,
                 )
                 if m and text.count("|") < 2:
@@ -322,10 +322,14 @@ class Reader:
         header = {}
         columns = {}
         pair_group = ""
+        ambiguous_context = []
         for n, row in enumerate(rows, 1):
             if n > 5000:
                 raise ValueError("Разделите таблицу на части до 5000 строк.")
-            values = [cell(v) for v in row]
+            # A cell may contain explicit line breaks (Excel wrap text or quoted
+            # CSV). Preserve one searchable physical row with the same locator
+            # as every typed field, the review form and the specification.
+            values = [" ".join(cell(v).split()) for v in row]
             ref = f"{prefix} · строка {n}"
             if estimate_scan is not None and estimate_scan.handled_row == n:
                 # Keep each visible physical estimate row one source link.
@@ -334,6 +338,7 @@ class Reader:
                 self.line(ref, " | ".join(" ".join(v.split()) for v in values).strip(" |"),
                           extract_pairs=False)
                 columns, header, currency, pair_group = {}, {}, {}, ""
+                ambiguous_context = []
                 continue
             labels = [v.lower().strip(" .:") for v in values]
             keys = {i: k for i, k in enumerate(labels) if k in ALIASES}
@@ -361,6 +366,7 @@ class Reader:
             # look like key/value cells, so only reset for multiple explicit pairs.
             if explicit and (not columns or len(explicit) >= 2):
                 columns, header, currency = {}, {}, {}
+                ambiguous_context = []
                 anchors = [v for k, v in explicit if ALIASES[k] == "Работы"]
                 if anchors:
                     pair_group = ref if len(anchors) == 1 else ""
@@ -372,8 +378,65 @@ class Reader:
                     self.fact(key, value, ref, pair_group)
                 continue
             pair_group = ""
+            # Generic tables have only one canonical quantity slot, without
+            # an independent plan/actual/payment role for each cell. A header
+            # containing different quantities, or a single qualified amount,
+            # cannot be reduced to the last matching column or presented as an
+            # unqualified actual quantity. Preserve the literal row + its
+            # column context for search; specialized estimate scanning (above)
+            # handles its independently identified layout.
+            explicit_work = [i for i, label in enumerate(labels) if ALIASES.get(label) == "Работы"]
+            name_columns = explicit_work or [
+                i for i, label in enumerate(labels)
+                if re.match(r"^(наименование|материал|позиция|работа|название|ресурс|товар|описание)", label)
+            ]
+            unit_columns = [
+                i for i, label in enumerate(labels)
+                if re.fullmatch(r"ед(иница)?\.?\s*(изм(ерения)?)?|единицы измерения", label)
+            ]
+            qty_columns = [
+                i for i, label in enumerate(labels)
+                if re.search(r"(?<!\w)(?:кол-?во|количество|объ[её]м|расход)(?!\w)", label)
+            ]
+            # Common neutral aliases may carry a unit suffix, but never a
+            # qualifier such as «по плану», «выполнено», «к оплате» or
+            # «проектный». Distinct columns remain raw, not typed claims.
+            def neutral_quantity(label):
+                return ALIASES.get(label) == "Объём" or bool(re.fullmatch(
+                    r"(?:кол-?во|количество|объ[её]м|расход)(?: (?:работ|материалов|единиц))?"
+                    r"(?:[, (]+(?:м[²³23]?|м[. ]?п[.]?|шт[.]?|кг|т|л|компл[.]?)[)]?)?",
+                    label,
+                ))
+            ambiguous_header = bool(name_columns and qty_columns and (
+                len(name_columns) != 1 or len(unit_columns) > 1 or len(qty_columns) != 1
+                or not neutral_quantity(labels[qty_columns[0]])
+            ))
+            if ambiguous_header:
+                skip = set(qty_columns)
+                if len(name_columns) != 1:
+                    skip.update(name_columns)
+                if len(unit_columns) > 1:
+                    skip.update(unit_columns)
+                columns = {
+                    i: k for i, k in keys.items()
+                    if i not in skip and ALIASES.get(k) != "Объём"
+                }
+                if len(name_columns) == 1:
+                    columns[name_columns[0]] = "работы"
+                if len(unit_columns) == 1:
+                    columns[unit_columns[0]] = "единица"
+                header = {}
+                currency = {i: m[1] for i, m in money.items() if m}
+                ambiguous_context = [
+                    dict(ref=f"{ref} · ячейка {i + 1}", text=value, relation="column-header")
+                    for i, value in enumerate(values) if value and len(value) <= 100
+                ][:12]
+                self.line(ref, " | ".join(values).strip(" |"), extract_pairs=False)
+                self.warnings.add(prefix + " · различающиеся или уточнённые столбцы количества: единый объём не выделен; смотрите оригинал.")
+                continue
             if any(money.values()):
                 currency = {i: m[1] for i, m in money.items() if m}
+            before = len(self.lines)
             self.line(
                 ref,
                 " | ".join(values).strip(" |"),
@@ -397,9 +460,9 @@ class Reader:
             ):
                 header = {}
                 columns = keys
+                ambiguous_context = []
                 continue
             found = {}
-            explicit_work = [i for i, label in enumerate(labels) if ALIASES.get(label) == "Работы"]
             for i, label in enumerate(labels):
                 if ALIASES.get(label) == "Работы" or not explicit_work and re.match(
                     "^(наименование|материал|позиция|работа|название|ресурс|товар|описание)",
@@ -416,12 +479,15 @@ class Reader:
                 "qty" in found or any(ALIASES[k] == "Сумма" for k in keys.values())
             ):
                 columns = {**keys, found["name"]: "работы"}
+                ambiguous_context = []
                 if "qty" in found:
                     columns[found["qty"]] = "объем"
                 if "unit" in found:
                     columns[found["unit"]] = "единица"
                 header = found if len(found) == 3 else {}
                 continue
+            if ambiguous_context and len(self.lines) > before:
+                self.lines[-1]["context"] = ambiguous_context[:]
             if columns:
                 for i, k in columns.items():
                     if i < len(values):
@@ -443,60 +509,104 @@ class Reader:
         if len(self.items) > 1000:
             raise ValueError("Разделите ведомость на части до 1000 позиций.")
 
-    def image(self, image, ref, first=1):
+    def image(self, image, ref, first=1, *, layout_retry=False):
         self.ocr = True
         remaining = self.ocr_deadline - time.monotonic()
         if self.ocr_calls >= 12 or remaining < 2:
             self.ocr_budget_hit = True
             self.warnings.add(ref + " · не выполнено OCR: исчерпан лимит распознавания страницы")
             return 0
-        self.ocr_calls += 1
         if image.width * image.height > 22_000_000:
             raise ValueError("Слишком большое изображение")
         image.thumbnail((2700, 2700))
-        out = io.BytesIO()
-        image.convert("RGB").save(out, format="PNG")
+        from .ocr_orientation import (
+            orientation_candidates, recognition_quality, weak_recognition,
+            needs_orientation_retry, better_recognition, needs_layout_retry,
+            better_layout_recognition,
+        )
         cmd = [
-            "tesseract",
-            "stdin",
-            "stdout",
-            "--tessdata-dir",
-            str(DATA),
-            "-l",
-            "rus",
-            "--psm",
-            "6",
-            "-c",
-            "tessedit_create_tsv=1",
+            "tesseract", "stdin", "stdout", "--tessdata-dir", str(DATA),
+            "-l", "rus", "--psm", "6", "-c", "tessedit_create_tsv=1",
         ]
         if not (DATA / "rus.traineddata").is_file():
-            self.warnings.add(ref + " · OCR не завершено: не установлен русский язык OCR")
+            self.warnings.add(ref + " · OCR не завершено: не установлены русские данные OCR")
             return 0
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=out.getvalue(),
-                capture_output=True,
-                timeout=min(18, remaining),
-                check=True,
-                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
-            )
-        except (subprocess.SubprocessError, OSError):
-            self.warnings.add(ref + " · OCR не завершено: проверьте оригинал")
-            return 0
-        # TSV confidence describes recognition, not factual correctness.
-        groups = {}
-        for row in proc.stdout.decode().splitlines()[1:]:
-            parts = row.split("\t", 11)
-            if len(parts) != 12 or parts[0] != "5" or not parts[11].strip():
-                continue
-            groups.setdefault(tuple(parts[1:5]), []).append(
-                (parts[11], float(parts[10]))
-            )
+        # Multiple candidate orientations share the old per-image time cap and
+        # each attempt is charged to the existing worker OCR call budget.
+        image_deadline = min(self.ocr_deadline, time.monotonic() + 18)
+        groups, quality, chosen_angle = {}, (0., 0., 0), 0
+        for attempt, angle in enumerate(orientation_candidates(image)):
+            remaining = image_deadline - time.monotonic()
+            if self.ocr_calls >= 12 or remaining < 2:
+                break
+            if attempt and not needs_orientation_retry(quality):
+                break
+            # Third orientation is only a last chance for truly weak OCR.
+            if attempt >= 2 and not weak_recognition(quality):
+                break
+            oriented = image.rotate(angle, expand=True) if angle else image
+            out = io.BytesIO()
+            oriented.convert("RGB").save(out, format="PNG")
+            remaining = image_deadline - time.monotonic()
+            if remaining <= 1:
+                break
+            self.ocr_calls += 1
+            try:
+                proc = subprocess.run(
+                    cmd, input=out.getvalue(), capture_output=True,
+                    timeout=remaining, check=True,
+                    env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+                )
+            except (subprocess.SubprocessError, OSError):
+                if not groups:
+                    self.warnings.add(ref + " · OCR не завершено: проверьте оригинал")
+                break
+            candidate = {}
+            # TSV confidence describes recognition, not factual correctness.
+            for row in proc.stdout.decode().splitlines()[1:]:
+                parts = row.split("\t", 11)
+                if len(parts) != 12 or parts[0] != "5" or not parts[11].strip():
+                    continue
+                candidate.setdefault(tuple(parts[1:5]), []).append((parts[11], float(parts[10])))
+            candidate_quality = recognition_quality(candidate)
+            if not attempt or better_recognition(candidate_quality, quality):
+                groups, quality, chosen_angle = candidate, candidate_quality, angle
+        # The default single-block mode can merge logos and headings in
+        # standalone document scans. Try automatic page segmentation once,
+        # on the chosen orientation, within the same deadline and call budget.
+        # Never mix two competing OCR layouts or create more confident facts
+        # from a cropped fragment. PDF/table-region paths remain unchanged.
+        remaining = image_deadline - time.monotonic()
+        if layout_retry and needs_layout_retry(quality) and self.ocr_calls < 12 and remaining >= 3:
+            oriented = image.rotate(chosen_angle, expand=True) if chosen_angle else image
+            out = io.BytesIO()
+            oriented.convert("RGB").save(out, format="PNG")
+            remaining = image_deadline - time.monotonic()
+            if remaining >= 2:
+                self.ocr_calls += 1
+                try:
+                    alternative = cmd.copy()
+                    alternative[alternative.index("--psm") + 1] = "3"
+                    proc = subprocess.run(alternative, input=out.getvalue(), capture_output=True,
+                                          timeout=remaining, check=True,
+                                          env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+                    candidate = {}
+                    for row in proc.stdout.decode().splitlines()[1:]:
+                        parts = row.split("\t", 11)
+                        if len(parts) == 12 and parts[0] == "5" and parts[11].strip():
+                            candidate.setdefault(tuple(parts[1:5]), []).append((parts[11], float(parts[10])))
+                    candidate_quality = recognition_quality(candidate)
+                    if better_layout_recognition(candidate_quality, quality):
+                        groups, quality = candidate, candidate_quality
+                except (subprocess.SubprocessError, OSError, ValueError):
+                    pass  # The first complete recognition remains usable.
+        weak = weak_recognition(quality)
+        if weak:
+            self.warnings.add(ref + " · низкая уверенность OCR: текст прочитан ненадёжно, сверьте оригинал")
         for n, words in enumerate(groups.values(), first):
             loc = f"{ref} · {n}"
-            self.line(loc, " ".join(word for word, _ in words))
-            if min(conf for _, conf in words) < 75:
+            self.line(loc, " ".join(word for word, _ in words), extract_pairs=not weak)
+            if weak or min(conf for _, conf in words) < 75:
                 self.uncertain.append(loc)
         return len(groups)
 
@@ -511,20 +621,32 @@ class Reader:
         # pdfplumber positions reflect page rotation. Render the same physical page.
         ox, oy = sheet.bbox[:2]
         regions = []
+        small = []
         for item in sheet.images:
             x0, y0, x1, y1 = item["x0"], item["top"], item["x1"], item["bottom"]
             x0, y0 = max(ox, x0), max(oy, y0)
             x1, y1 = min(ox+w, x1), min(oy+h, y1)
-            area = max(0, x1-x0) * max(0, y1-y0)
-            if area >= .08*w*h:
-                regions.append((area, (x0,y0,x1,y1)))
+            width, height = max(0, x1-x0), max(0, y1-y0)
+            area = width * height
+            bounds = (x0,y0,x1,y1)
+            # A short raster schedule, stamp or drawing legend need not cover
+            # 8% of the page to contain readable words. At the bounded render
+            # scale a normally printed line in an 80 x 18 pt region is worth
+            # attempting. Tiny graphics that may still contain words are
+            # reported as unread, never counted as fully read text.
+            if area >= .08*w*h or (width >= 80 and height >= 18):
+                regions.append((area, bounds))
+            elif width >= 20 and height >= 10:
+                small.append(bounds)
         if not regions:
-            self.warnings.add(ref + " · проверьте графику рядом с текстом")
+            self.warnings.add(ref + (" · графика не прочитана: область слишком мала для OCR" if small
+                                    else " · проверьте графику рядом с текстом"))
             return
         if len(regions) > 4:
             self.warnings.add(ref + " · OCR ограничено четырьмя крупными областями")
         rendered = None
         seen = []
+        covered = []
         number = len(text.splitlines()) + 1
         for area, bounds in sorted(regions, reverse=True)[:4]:
             x0,y0,x1,y1 = bounds
@@ -535,7 +657,7 @@ class Reader:
             # text layer for the scan. Never create competing OCR facts from it.
             if any(x0 <= (c["x0"]+c["x1"])/2 <= x1 and y0 <= (c["top"]+c["bottom"])/2 <= y1
                    for c in sheet.chars if c.get("text", "").strip()):
-                self.warnings.add(ref + " · графика пересекается с текстовым слоем: сверьте оригинал")
+                self.warnings.add(ref + " · графика не прочитана: область пересекается с текстовым слоем")
                 continue
             if rendered is None:
                 rendered = page.render(scale=min(2.6, 2600/max(w,h))).to_pil().copy()
@@ -546,7 +668,11 @@ class Reader:
             if not count:
                 self.warnings.add(ref + " · текст графической области не распознан")
             else:
+                covered.append(bounds)
                 self.warnings.add(ref + " · смешанная страница: текст и OCR графики, сверьте оригинал")
+        if any(not any(x0 >= a and y0 >= b and x1 <= c and y1 <= d for a,b,c,d in covered)
+               for x0,y0,x1,y1 in small):
+            self.warnings.add(ref + " · графика не прочитана: мелкая область вне распознанных частей")
 
     def read(self, ext, data, first_page=1, last_page=None):
         stream = io.BytesIO(data)
@@ -946,7 +1072,7 @@ class Reader:
             image = Image.open(stream)
             if image.width * image.height > 22_000_000:
                 raise ValueError("Слишком большое изображение")
-            self.image(ImageOps.exif_transpose(image), "Скан")
+            self.image(ImageOps.exif_transpose(image), "Скан", layout_retry=True)
         else:
             try:
                 value = data.decode("utf-8-sig")

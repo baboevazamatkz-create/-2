@@ -40,7 +40,7 @@ def requested_phrase(query, title):
                 or ("аоср" in norm(title) or "скрытых работ" in norm(title))
                 and re.fullmatch(r"аоср|акт(?: освидетельствования)? скрытых работ", prefix)):
             continue
-        phrase = re.split(r"\s+по\s+(?:объекту|образцу|бланку|форме|шаблону|имеющимся)\b|\s+с пропусками\b",
+        phrase = re.split(r"\s+по\s+(?:объекту|образцу|бланку|форме|шаблону|имеющимся|журналу\s+(?:кс[- ]?6а?|(?:уч[её]та\s+)?выполненных работ))\b|\s+с пропусками\b" if ("аоср" in norm(title) or "скрытых работ" in norm(title)) else r"\s+по\s+(?:объекту|образцу|бланку|форме|шаблону|имеющимся)\b|\s+с пропусками\b",
                           original_tail[m.end():], maxsplit=1, flags=re.I)[0].strip(" ,.;")
         if mapped_provisional.terms(phrase) != wanted:
             continue
@@ -340,6 +340,8 @@ def _verify_native(doc, raw):
 
 
 def display_value(item):
+    if item.get("sourceType") == "execution":
+        return "Строка журнала для сверки: " + item["value"]
     if item.get("sourceType") == "cover":
         return "[ТИТУЛ РД · сверить] " + item["value"] + ("; адрес не подтверждён" if item.get("partialAddress") else "")
     if item.get("sourceType") == "contract":
@@ -351,11 +353,8 @@ def display_value(item):
 
 
 def _fits(hint, item, metrics):
-    # Use the same conservative geometry bound as other mapped proposals,
-    # additionally account for the longer plan-specific marker.
-    marker = "[НЕ ПРОВЕРЕНО] "
-    padded = dict(item, value=" " * max(0, len(display_value(item)) - len(marker) - len(item["value"])) + item["value"])
-    return mapped_provisional.fits(hint, padded, metrics)
+    # Printed values are clean; check their actual footprint, not UI labels.
+    return mapped_provisional.fits(hint, item, metrics)
 
 
 # Primary task descriptions have a narrow grammatical form. A caption
@@ -451,6 +450,60 @@ def appendix_lines(plan):
     return plan.get("appendix", [])
 
 
+def resolve_direct(graph, template, kind, fields, jobs, *, chosen_record=""):
+    """Carry an exact user subject into a native typed draft, never into Evidence.
+
+    A direct marker reveals a field name, not the meaning of any nearby
+    caption. Only a single explicitly labelled primary work field in the
+    main Word body can receive the request; other slots stay blank.
+    """
+    if (kind not in {"aosr", "act"} or not template or template.get("derivedTable")
+            or template.get("derivedOrder") or template.get("formProfile")
+            or graph.blocked or graph.conflicts or jobs or chosen_record
+            or fields.get("Работы") or template.get("warnings")):
+        return {}
+    titles = ["АОСР"] if kind == "aosr" else ["Акт монтажа опоры", "Акт"]
+    phrases = {phrase for title in titles if (phrase := requested_phrase(graph.query, title))}
+    if len(phrases) != 1:
+        return {}
+    phrase = next(iter(phrases))
+    # A joint/alternative list, embedded command, or assertion is not a
+    # single unambiguous user work subject for one act.
+    if re.search(r"\b(?:и|или|либо|затем|также|плюс|отдельно|составь|подготовь|сделай|укажи|напиши|"
+                 r"выполнил\w*|проведен\w*|завершил\w*)\b|[;,/+]", norm(phrase)):
+        return {}
+    if kind == "act" and not re.search(r"\bопор\w*\b", norm(phrase)):
+        # The legacy typed act is specifically a support-installation act.
+        return {}
+    item = dict(key="Работы", value=phrase, basisType="request", doc="request",
+                name="Поручение", ref="Предмет поручения", references=[])
+    targets = [slot for slot in template.get("slots", []) if slot.get("key") == "Работы"]
+    slots = {}
+    if len(targets) == 1:
+        target = targets[0]
+        # The actual visible source line, not a reviewed alias, proves the
+        # slot label. A placeholder in a signature, subsequent-work sentence,
+        # header or mixed assertion cannot receive this advisory.
+        source_lines = [line["text"] for line in template.get("lines", [])
+                        if line.get("ref") == target.get("ref")]
+        raw = target.get("raw", "")
+        if raw and len(source_lines) == 1 and target.get("part") == "word/document.xml":
+            line = norm(source_lines[0]).strip()
+            suffix = norm(raw)
+            if line.endswith(suffix):
+                label = _label_text(line[:-len(suffix)]).strip("–-")
+                if label in {"работы", "работа"} or PRIMARY_WORK.fullmatch(label):
+                    if not SECONDARY_WORK.search(label):
+                        slots["Работы"] = dict(item, value="По поручению: " + phrase,
+                                              outputSlot=target, inCell=True)
+    # Even when no safe cell exists, all export readers see the same explicit
+    # advisory separately. This is not a proof of work or a planned quantity.
+    return dict(direct=True, context=[item], slots=slots,
+                notes=["Предмет взят из поручения; выполнение работ не подтверждено."],
+                appendix=["Предмет поручения: " + phrase,
+                          "Фактическое выполнение, объём, даты и подписи не подтверждены поручением."])
+
+
 def resolve(graph, template, fields, earlier, jobs):
     """Source trace remains useful even for forms without a safe planned cell."""
     if graph.blocked or graph.conflicts or jobs or not template.get("tableDerived"):
@@ -542,7 +595,7 @@ def resolve(graph, template, fields, earlier, jobs):
             candidates = [h for h in hints if mapped_cover.allowed_hint(h,item)]
             hint = candidates[0] if len(candidates)==1 else None
             if (hint and not fields.get(hint["field"]) and hint["field"] not in earlier and hint["field"] not in slots
-                    and mapped_cover.fits(hint,display_value(item),template["tableDerived"].get("fieldFit",{}).get(hint["field"],{}))):
+                    and mapped_cover.fits(hint,item["value"],template["tableDerived"].get("fieldFit",{}).get(hint["field"],{}))):
                 slots[hint["field"]] = dict(item,valueCoordinate=hint["valueCoordinate"],outputSlot=hint["outputSlot"],inCell=True)
             continue
         hint = _slot(hints, item["key"], fields, earlier)
@@ -555,9 +608,12 @@ def resolve(graph, template, fields, earlier, jobs):
         if (item["key"], item["value"], item["basisType"]) in placed:
             continue
         if item["basisType"] == "request":
-            appendix.append("Предмет поручения / НЕ ПОДТВЕРЖДЕНО: " + item["value"])
+            appendix.append("Предмет поручения: " + item["value"])
         else:
-            appendix.append(item["key"] + " · " + display_value(item)
+            label = item["key"]
+            if not item.get("sourceType") and label != "Работы проекта":
+                label += " по проекту"
+            appendix.append(label + ": " + item["value"]
                             + " · основание: " + (item["name"] if acceptable(item["name"]) else "см. реестр источников")
                             + ", " + item["ref"])
     for item in context:
@@ -581,10 +637,30 @@ def verify(con, p, draft):
     if not plan:
         return
     graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
+    from . import execution_advisory
+    proof=plan.get("executionProof")
+    if proof:
+        require(execution_advisory.verify(con,graph,proof),
+                "Исходная запись журнала изменилась. Обновите черновик.",409)
+    if plan.get("direct"):
+        from .orchestrator import select_form
+
+        selected, _, error, _ = select_form(graph, draft)
+        require(not error and selected and selected["id"] == draft["activeTemplate"],
+                "Предмет поручения не связан с действующим бланком.", 409)
+        fresh = resolve_direct(graph, selected, draft["type"], draft["fields"],
+                               graph.jobs(draft["type"]), chosen_record=draft.get("record", ""))
+        if proof:
+            fresh=execution_advisory.attach(fresh,proof,graph)
+        require(plan == fresh, "Предмет поручения или бланк изменились. Обновите черновик.", 409)
+        shared_library.source_bytes(con, p, selected)
+        return
     selected = next(iter(table_sample.derived_layouts(graph, draft["activeTemplate"])), None)
     require(draft["type"] == "custom" and draft.get("layoutOnly") and selected, "План не связан с бланком.", 409)
     fresh = resolve(graph, selected, draft["fields"], draft.get("mappedProvisionalSuggestions", {}),
                     mapped_fields.jobs_for(graph, draft["title"]))
+    if proof:
+        fresh=execution_advisory.attach(fresh,proof,graph)
     require(plan == fresh, "Проектное основание изменилось. Обновите черновик.", 409)
     if plan.get("contractProof"):
         letter_addressee.verify(con,p,plan["contractProof"])
@@ -602,6 +678,9 @@ def verify(con, p, draft):
         require(doc and not doc.get("shared") and doc["revision"] == item["revision"]
                 and doc["digest"] == item["sourceDigest"] and doc["status"] == item["sourceState"],
                 "Проектный источник изменился.", 409)
+        if item.get("proofPolicy") == execution_advisory.POLICY:
+            require(proof and item in proof["references"],"Источник журнала не подтверждён",409)
+            continue  # Exact native proof was independently re-read above.
         if item.get("proofPolicy") == estimate_grid.POLICY:
             if doc["id"] not in native_checked:
                 _verify_native(doc, shared_library.source_bytes(con, p, doc))

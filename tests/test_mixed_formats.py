@@ -263,7 +263,7 @@ class MixedFormats(unittest.TestCase):
         raw = c.get(url + "/word").raise_for_status().content
         self.assertEqual(sha256(raw).hexdigest(), draft["artifact"]["sha256"])
         cells = [row.cells[1].text for row in Document(BytesIO(raw)).tables[0].rows]
-        self.assertEqual(cells, [work, "12.05.2025", cert, rule, "⟦Протокол⟧"])
+        self.assertEqual(cells, [work, "12.05.2025", cert, rule, ""])
         with ZipFile(
             BytesIO(c.get(url + "/package").raise_for_status().content)
         ) as archive:

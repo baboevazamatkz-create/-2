@@ -67,6 +67,23 @@ class Selection(unittest.TestCase):
         g.query='Прочитай таблицу на странице 7';self.assertEqual(tp.select(g).state,'ambiguous')
         g.query='Объём материалов Q8 из Рабочий А.pdf';self.assertEqual(tp.select(g).targets[0].page,5)
 
+    def test_explicit_physical_page_can_be_read_without_proving_missing_mark(self):
+        a=doc('A',[(3,'Спецификация Х81'),(5,'Рисунок нечитабельный')],name='Узел А.pdf')
+        b=doc('B',[(5,'План Х810')],name='Узел Б.pdf')
+        q='Сколько песка для узла Х82 на странице 5 файла «Узел А.pdf»?'
+        selection=tp.select(graph(q,(a,b)))
+        self.assertEqual(selection.state,'selected')
+        self.assertEqual((selection.targets[0].doc,selection.targets[0].page),('A',5))
+        self.assertFalse(selection.targets[0].mark_match)
+        self.assertIn('не найдена в основном OCR',selection.reason)
+        answer,sources=tp.render(selection,q,stub_inspection(b'raw',5))
+        self.assertIn('не подтверждена',answer)
+        self.assertNotIn('Совпадение марки',answer)
+        self.assertTrue(all(s['doc']=='A' and s['provisional'] and s['visualInspection'] for s in sources))
+        self.assertEqual(tp.select(graph('Сколько песка для узла Х82 на странице 5?',(a,b))).state,'ambiguous')
+        self.assertEqual(tp.select(graph('Сколько песка для узла Х82?',(a,))).state,'missing')
+        self.assertEqual(tp.select(graph('Сколько песка для узла Х82 на странице 41 файла «Узел А.pdf»?',(a,b))).state,'missing')
+
     def test_material_class_units_multiple_members_and_bounded_scan(self):
         self.assertEqual(tp.mark_tokens('Объем бетона класса В25, м3'),[])
         self.assertEqual(tp.mark_tokens('Объём материала марки конструкции В25'),['в25'])
@@ -193,6 +210,16 @@ class API(unittest.TestCase):
             m=self.command('Сколько материала марки K8 по чертежу?').raise_for_status().json()['result']
         worker.assert_not_called();self.assertIn('нескольких',a['answer']);self.assertIn('не найдена',m['answer'])
         self.assertEqual(a['kind'],'clarify');self.assertEqual(len(a['sources']),2);self.assertEqual(m['sources'],[])
+
+    def test_named_physical_page_with_missing_mark_reads_only_that_page(self):
+        from server import pdf_tables
+        with patch.object(pdf_tables,'inspect',side_effect=stub_inspection) as worker:
+            r=self.command('Сколько материала марки K8 на странице 2 файла «Рабочая документация.pdf»?').raise_for_status().json()['result']
+        worker.assert_called_once_with(self.raw,2)
+        self.assertIn('не подтверждена',r['answer'])
+        self.assertNotIn('Совпадение марки',r['answer'])
+        self.assertIsNone(r['context']);self.assertTrue(all(s['provisional'] and s['visualInspection'] for s in r['sources']))
+        self.assertEqual(self.c.get(self.url).raise_for_status().json(),self.doc)
 
     def test_confirmed_source_still_visual_provisional(self):
         from server import pdf_tables

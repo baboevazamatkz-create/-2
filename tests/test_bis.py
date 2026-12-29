@@ -436,7 +436,8 @@ class Safety(unittest.TestCase):
         self.assertEqual(
             Document(io.BytesIO(data)).tables[0].cell(0, 0).text, "Причал 8"
         )
-        self.assertIn(
+        self.assertIn("Дата работ",a["missing"])
+        self.assertNotIn(
             "⟦Дата работ⟧",
             Document(io.BytesIO(data)).sections[0].footer.paragraphs[0].text,
         )

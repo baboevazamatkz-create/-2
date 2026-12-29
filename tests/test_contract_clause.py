@@ -97,6 +97,16 @@ class ContractClause(unittest.TestCase):
                   "Когда стороны договора должны оплатить аванс?"):
             self.assertIsNone(information_readout(graph([source()],q)))
 
+    def test_malformed_ocr_number_and_competing_amount_are_not_salvaged(self):
+        bad=source()
+        bad["lines"][4]["text"]="3.1. Цена договора составляет 12 34 567 рублей."
+        bad["lines"][5]["text"]="Окончание пункта."
+        self.assertIsNone(total_readout(graph([bad])))
+        bad=source()
+        bad["lines"][4]["text"]="3.1. Цена договора составляет 1 000 рублей, включая НДС 200 рублей; 300 рублей."
+        bad["lines"][5]["text"]="Окончание пункта."
+        self.assertIsNone(total_readout(graph([bad])))
+
     def test_requisites_dont_assign_flattened_ocr_digits(self):
         answer,refs=information_readout(graph([source()],"Какие реквизиты сторон договора?"))
         self.assertIn("странице 2",answer)

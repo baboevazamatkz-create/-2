@@ -31,6 +31,7 @@ class ScopeReference:
     sites: frozenset[str]
     companies: frozenset[str]
     unknown: bool
+    unknown_site: bool = False
 
     def matches(self, task):
         return (
@@ -57,13 +58,14 @@ def referenced_scope(blocks, query):
                 return True
         return False
 
+    unknown_site = unknown("по объекту|на объекте", sites.values())
     return ScopeReference(
         frozenset(k for k, name in sites.items() if mentioned(name, text)),
         frozenset(k for k, name in companies.items() if mentioned(name, text)),
-        unknown("по объекту|на объекте", sites.values())
-        or unknown(
+        unknown_site or unknown(
             "от генподрядчика|для генподрядчика|у генподрядчика", companies.values()
         ),
+        unknown_site,
     )
 
 
@@ -374,9 +376,15 @@ class Evidence:
         ):
             self.issues.append("Указанный генподрядчик не связан с объектом")
         self.blocked = bool(self.issues)
-        if not block and referenced_scope(p["blocks"], query).unknown:
+        scope = referenced_scope(p["blocks"], query)
+        if (not block and scope.unknown) or (
+            block and (scope.unknown_site or scope.sites and scope.sites != {block})
+        ):
+            # Selecting a card cannot silently replace a different object
+            # explicitly named in the order. Keep all factual fields blocked
+            # until the query and selected site describe the same context.
             self.blocked = True
-            self.issues.append("Проверьте название объекта или генподрядчика в проекте")
+            self.issues.append("Объект в поручении и выбранная карточка не совпадают либо название неизвестно")
         approved = {d["id"] for d in confirmed(p)}
         for d in p["docs"]:
             attached = set(d["blocks"])
@@ -496,7 +504,7 @@ class Evidence:
             return [f for r in clauses for f in r.get(key)]
         return [f for r in self.contracts for f in r.get(key)]
 
-    def authority(self, kind, role="Генподрядчик"):
+    def authority(self, kind, role="Генподрядчик", *, own_only=False):
         allowed = []
         if kind == "custom":
             # No reviewed mandate vocabulary for an arbitrary uploaded document.
@@ -532,7 +540,10 @@ class Evidence:
                     "Технический заказчик",
                     "Застройщик",
                     "Подрядчик",
+                    "Субподрядчик",
+                    "Поставщик",
                     "Проектировщик",
+                    "Технадзор",
                 )
                 if r.get(k)
             }
@@ -562,6 +573,15 @@ class Evidence:
             company = r.one(role)
             if parties and not company:
                 continue
+            if own_only:
+                own = self.blocks.get(self.p.get("own"))
+                attached_participants = {b["id"] for b in self.blocks.values()
+                                         if b["type"] == "organization" and b["id"] in r.doc["blocks"]}
+                if (not own or own["kind"] != role
+                        or attached_participants and attached_participants != {own["id"]}
+                        or company and norm(company) != norm(own["name"])
+                        or not attached_participants and not company):
+                    continue
             if cards and company and norm(company) != norm(cards[0]["name"]):
                 continue
             if (

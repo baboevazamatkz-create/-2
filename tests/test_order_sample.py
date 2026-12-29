@@ -5,7 +5,8 @@ from zipfile import ZipFile
 from hashlib import sha256
 
 from docx import Document
-from docx.shared import Inches
+from docx.enum.table import WD_ROW_HEIGHT_RULE
+from docx.shared import Inches, Pt
 from PIL import Image
 
 from test_shared_library import session, project
@@ -81,6 +82,74 @@ class Orders(unittest.TestCase):
             self.assertEqual(c.get(p+"/orders/"+old_id+"/word").raise_for_status().content,old_data)
         initial=c.get(p+"/docs/"+own["id"]+"/file").raise_for_status().content
         self.assertEqual(sha256(initial).digest(),sha256(raw).digest())
+
+    def test_multiline_order_preserves_each_literal_directive(self):
+        c=session();p=project(c,"Независимый приказ")
+        own=self.upload(c,p,"Приказ старой смены.docx",sample("НЕ-КОПИРОВАТЬ"))
+        topic="о передаче инструментов"
+        body="1. Принять комплект ключей.\n2. Сверить остаток кабеля.\n3. Не передавать оборудование без описи."
+        r=self.ask(c,p,"Составь приказ "+topic+":\n"+body)
+        self.assertEqual(r["result"]["kind"],"draft",r["result"])
+        d=r["project"]["drafts"][0]
+        self.assertEqual(d["activeTemplate"],own["id"])
+        self.assertEqual(d["fields"]["Тема приказа"]["value"],topic)
+        self.assertEqual(d["fields"]["Текст приказа"]["value"],body)
+        output=c.get(p+"/orders/"+d["id"]+"/word").raise_for_status().content
+        text="\n".join(p.text for p in Document(io.BytesIO(output)).paragraphs)
+        self.assertIn(body,text)
+        self.assertNotIn("НЕ-КОПИРОВАТЬ",text)
+        package=c.get(p+"/orders/"+d["id"]+"/package").raise_for_status().content
+        with ZipFile(io.BytesIO(package)) as z:
+            self.assertEqual(z.read("draft.docx"),output)
+
+    def test_explicit_multiline_windows_text_and_reject_controls(self):
+        from server.order_sample import request_parts
+        self.assertEqual(request_parts("Составь приказ с текстом:\r\nПроверить лестницы.\r\nНе использовать поврежденные."),
+                         ("","Проверить лестницы.\nНе использовать поврежденные."))
+        self.assertEqual(request_parts("Составь приказ о графике:\x00исполнить"),("",""))
+        self.assertEqual(request_parts("Составь приказ о графике: {{Номер}}"),("",""))
+
+    def test_table_wrapped_order_heading_and_directive_are_not_ignored(self):
+        c=session();p=project(c,"Независимый приказ")
+        d=Document()
+        t=d.add_table(rows=5,cols=2)
+        t.cell(0,0).merge(t.cell(0,1)).text="ПРИКАЗ"
+        t.cell(1,0).text="10.03.2020";t.cell(1,1).text="№ 654"
+        t.cell(2,0).merge(t.cell(2,1)).text="О прежней смене"
+        t.cell(3,0).merge(t.cell(3,1)).text="ПРИКАЗЫВАЮ:"
+        t.cell(4,0).merge(t.cell(4,1)).text="Прежнее поручение МАРКЕР-СТАРЫЙ"
+        t.rows[4].height=Pt(12);t.rows[4].height_rule=WD_ROW_HEIGHT_RULE.EXACTLY
+        d.add_paragraph("Генеральный директор Старый Подписант")
+        b=io.BytesIO();d.save(b);raw=b.getvalue()
+        own=self.upload(c,p,"Приказ в таблице.docx",raw)
+        body="Выдать комплект новой смене.\nПроверить каски перед выдачей."
+        r=self.ask(c,p,"Составь приказ о выдаче касок: "+body)
+        self.assertEqual(r["result"]["kind"],"draft",r["result"])
+        draft=r["project"]["drafts"][-1]
+        self.assertEqual(draft["activeTemplate"],own["id"])
+        self.assertEqual(draft["fields"]["Текст приказа"]["value"],body)
+        result=c.get(p+"/orders/"+draft["id"]+"/word")
+        self.assertEqual(result.status_code,200)
+        out=Document(io.BytesIO(result.content))
+        self.assertEqual(len(out.tables),1)
+        self.assertEqual((len(out.tables[0].rows),len(out.tables[0].columns)),(5,2))
+        for index in (0,2,3,4):
+            self.assertEqual(out.tables[0].cell(index,0)._tc,out.tables[0].cell(index,1)._tc)
+        self.assertNotEqual(out.tables[0].cell(1,0)._tc,out.tables[0].cell(1,1)._tc)
+        self.assertEqual(out.tables[0].cell(4,0).text,body)
+        self.assertEqual(out.tables[0].rows[4].height_rule,WD_ROW_HEIGHT_RULE.AT_LEAST)
+        text="\n".join([p.text for p in out.paragraphs]+[cell.text for row in out.tables[0].rows for cell in row.cells])
+        self.assertIn("Выдать комплект новой смене.",text)
+        self.assertNotIn("МАРКЕР-СТАРЫЙ",text)
+        self.assertNotIn("654",text)
+        with ZipFile(io.BytesIO(result.content)) as z:
+            xml="".join(z.read(k).decode() for k in z.namelist() if k.endswith(".xml"))
+            for old in ("10.03.2020","МАРКЕР-СТАРЫЙ","О прежней смене","Старый Подписант"):
+                self.assertNotIn(old,xml)
+        self.assertEqual(c.get(p+"/docs/"+own["id"]+"/file").content,raw)
+        self.upload(c,p,"Приказ другой формы.docx",sample("ДРУГОЙ-СТАРЫЙ"))
+        ambiguous=self.ask(c,p,"Составь приказ о выдаче фонарей: Выдать фонари.")
+        self.assertEqual(ambiguous["result"]["kind"],"clarify",ambiguous["result"])
 
     def test_topic_only_missing_body_and_no_cross_scope(self):
         c=session();p=project(c,"Стенд")

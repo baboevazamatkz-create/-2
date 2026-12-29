@@ -138,7 +138,7 @@ def suggestions(graph, missing, options, *, excluded=(), candidate_filter=None):
 
 
 def notes(values):
-    return [f'{LABEL}: {key} = {s["value"]} · {s["name"]}, {s["ref"]}, редакция {s["revision"]}'
+    return [f'{key}: {s["value"]} · {s["name"]}, {s["ref"]}, редакция {s["revision"]}'
             for key, s in values.items()]
 
 

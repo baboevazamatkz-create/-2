@@ -1966,3 +1966,8 @@ main{position:relative}
 .upload-job-label strong{font-variant-numeric:tabular-nums;color:var(--blue)}
 .upload-job-detail progress{width:100%;height:8px;display:block;accent-color:var(--blue)}
 .split.source-only{grid-template-columns:minmax(0,1fr)}
+
+.chat-details { width:100%; min-width:0; font-size:12px; color:var(--muted,#65758b) }
+.chat-details summary { cursor:pointer; padding:3px 0; }
+.chat-details[open] .chat-sources { margin-top:6px }
+.chat-full-answer { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0; color:var(--text,#253047) }

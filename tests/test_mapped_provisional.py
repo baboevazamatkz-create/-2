@@ -66,7 +66,7 @@ class MappedPending(unittest.TestCase):
                 self.assertEqual(proposed["valueCoordinate"],hint["valueCoordinate"])
                 self.assertTrue(proposed["provisional"])
                 self.assertTrue(proposed["inCell"],proposed)
-                self.assertIn("[НЕ ПРОВЕРЕНО] "+expected[hint["field"]][0],
+                self.assertIn(expected[hint["field"]][0],
                               forms.content(ps[hint["outputSlot"]["paragraph"]-1]))
             for forbidden in ("04.12.2026","НЕПРОВЕРЕННОЕ ИМЯ","СТАРЫЕ ДАННЫЕ"):
                 self.assertNotIn(forbidden,text)
@@ -143,7 +143,7 @@ class MappedPending(unittest.TestCase):
             ps=list(forms.xml(z.read("word/document.xml")).iter(forms.W+"p"))
             para=forms.content(ps[hint["outputSlot"]["paragraph"]-1])
             self.assertNotIn("Светильник с удлинённым",para)
-            self.assertIn("[уточнить]",para)
+            self.assertNotIn("[уточнить]",para)
             self.assertNotIn("⟦",para)
             self.assertIn("Материал",draft["missing"])
         with ZipFile(io.BytesIO(self.c.get(url+"/package").raise_for_status().content)) as z:

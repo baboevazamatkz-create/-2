@@ -53,3 +53,20 @@ text. Other letter requests still require exact user-text anchors. Provisional
 search requires literal target coverage for explicitly named construction
 operations; a similar action on another member should never be suggested even
 when an embedding score is high.
+
+## Transport and structured-response holdouts
+
+The Chat, Anthropic Messages and Responses adapter families accept completed
+assistant text, including compatible text blocks and non-answer reasoning
+blocks. An explicit truncated, incomplete, refused or tool-bearing result is
+not a usable text plan even when it contains well-formed JSON. Malformed,
+ambiguous, deeply nested, non-finite or non-UTF-8 model data is rejected by
+the boundary rather than raising an unhandled command error. Endpoints that
+omit terminal metadata remain supported. Failed provider attempts are metered
+once and use the deterministic fallback; there is no silent provider or local
+LLM retry.
+
+The adversarial HTTP fixtures exercise all three families with local fake
+transports, synthetic sources and no real credentials. These tests demonstrate
+protocol-level parity and safe failure behavior, not availability of every live
+model or every provider-specific parameter.

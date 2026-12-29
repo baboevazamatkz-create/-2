@@ -93,7 +93,7 @@ class DerivedGrounding(unittest.TestCase):
                     self.assertIn(expected[h["field"]][0], forms.content(ps[h["outputSlot"]["paragraph"]-1]))
             for old in ("СТАРЫЕ ДАННЫЕ", "НЕ-БРАТЬ", "02.12.2026"):
                 self.assertNotIn(old,text)
-            self.assertGreaterEqual(text.count("[уточнить]"),3)
+            self.assertNotIn("[уточнить]",text)
             self.assertNotIn("⟦",text)
             self.assertIn("Дата работ",draft["missing"])
             self.assertIn("Подписант",draft["missing"])
@@ -175,7 +175,7 @@ class DerivedGrounding(unittest.TestCase):
         with ZipFile(io.BytesIO(word)) as z:
             ps=list(forms.xml(z.read("word/document.xml")).iter(forms.W+"p"))
             text=" ".join(forms.content(p) for p in ps)
-            self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),"[уточнить]")
+            self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),"")
             self.assertIn(label,text)
             self.assertNotIn(hint["field"],text)
             self.assertNotIn("СТАРОЕ ИМЯ",text)

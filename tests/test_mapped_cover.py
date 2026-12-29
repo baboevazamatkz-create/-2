@@ -53,9 +53,10 @@ class MappedCover(unittest.TestCase):
             visible="\n".join(forms.content(x) for x in ps)
             for k,v in plan["slots"].items():
                 target=next(h for h in draft["formFieldMap"] if h["field"]==k)
-                self.assertIn(mapped_plan.display_value(v),forms.content(ps[target["outputSlot"]["paragraph"]-1]))
+                self.assertIn(v["value"],forms.content(ps[target["outputSlot"]["paragraph"]-1]))
             self.assertNotIn(OLD,visible)
-            self.assertIn("адрес не подтверждён",visible)
+            self.assertTrue(items["Объект"]["partialAddress"])
+            self.assertNotIn("адрес не подтверждён",visible)
             self.assertNotIn("Дата начала работ: 202",visible)
         # A second plausible cover is a veto, not a ranked name guess.
         upload(c,p,"Рабочая документация вторая.pdf",pdf(["Рабочая документация","Строительство станции Сапфир","АС-801"]),"project","site","design")
@@ -64,6 +65,13 @@ class MappedCover(unittest.TestCase):
         self.assertNotIn("Объект",{v["key"] for v in draft["mappedPlan"]["context"]})
 
 class CoverPlacement(unittest.TestCase):
+    def test_explicit_rd_code_only(self):
+        item={"key":"Обозначение РД","value":"АС-707","sourceType":"cover"}
+        hint={"label":"Шифр рабочей документации","placement":"right","outputSlot":{"id":"a"}}
+        self.assertTrue(mapped_cover.allowed_hint(hint,item))
+        self.assertFalse(mapped_cover.allowed_hint(dict(hint,label="Исполнительный чертёж"),item))
+        self.assertFalse(mapped_cover.allowed_hint(dict(hint,sourceRole="actual"),item))
+
     def test_marked_expandable_and_fixed_row(self):
         item={"key":"Объект","partialAddress":True,"value":"Строительство учебного объекта","sourceType":"cover","basisType":"plan"}
         h={"label":CAPTION,"placement":"caption_above","outputSlot":{"id":"slot"}}

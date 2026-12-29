@@ -119,7 +119,7 @@ class TestWorkspace(unittest.TestCase):
 
     def test_order_recomputed_no_stale_unconfirmed_data(self):
         draft = self.order()
-        self.assertIn("⟦Основание⟧", draft["body"])
+        self.assertIn("Основание", draft["missing"])
         self.assertNotIn("согласования новой", draft["body"])
         doc = next(d for d in self.p["docs"] if "Уведомление" in d["name"])
         path = self.path + "/docs/" + doc["id"]
@@ -129,7 +129,7 @@ class TestWorkspace(unittest.TestCase):
         self.assertEqual(self.c.post(path + "/review", json=data).status_code, 409)
         updated = self.p["drafts"][0]
         self.assertIn("тестовая причина", updated["body"])
-        self.assertIn("⟦Период⟧", updated["body"])
+        self.assertIn("Период", updated["missing"])
         self.assertEqual(updated["fields"]["Основание"]["doc"], doc["id"])
         out = self.c.get(self.path + "/orders/" + draft["id"] + "/word")
         docx = Document(io.BytesIO(out.content))

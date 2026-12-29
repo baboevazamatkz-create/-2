@@ -1,7 +1,6 @@
 """The command boundary is shared by the canvas and task view. Only allowlisted
 read-only queries and local drafts are routable. Model output is never executable."""
 
-import json
 import re
 from dataclasses import dataclass
 from time import monotonic
@@ -23,6 +22,7 @@ from . import (
     semantic_lookup,
     source_lookup,
 )
+from .model_json import loads as load_model_json
 from .evidence import Evidence, current_document, norm, referenced_scope, unique
 from .orchestrator import TITLES, Order, assemble, save_order, select_form
 from .projects import Key, Model, now, require
@@ -48,6 +48,8 @@ class Result(Model):
     method: str = "локально"
     formSuggestion: form_intent.Suggestion | None = None
     context: str | None = None
+    summary: str | None = None
+    expanded: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,9 @@ def classify(query):
         r"\b(удали\w*|разошли|подпиши\w*|утверд\w*|оплати\w*|отправ\w*|опубликуй\w*)\b",
         text,
     ):
+        from .contract_terms import read_only_obligation_question
+        if read_only_obligation_question(query):
+            return "search"
         return "restricted"
     # Classify an explicit *deliverable*, not an incidental word in its subject.
     # A report about letters is not an outgoing letter; a register of acts
@@ -182,7 +187,7 @@ def classify(query):
             if "приостанов" in tail:
                 return "letter"
             return "correspondence"
-        if re.match(r"(?:коммерческ\w*\s+предложени\w*|кп)\b", tail):
+        if re.match(r"(?:(?:наш[аеуы]?|сво[еюи]|собственн\w*)\s+)?(?:коммерческ\w*\s+предложени\w*|кп)\b", tail):
             return "offer"
         if re.match(r"(?:аоср\b|акт\w*\s+(?:освидетельствован\w*\s+)?скрыт\w*\s+работ)", tail):
             return "aosr"
@@ -191,6 +196,12 @@ def classify(query):
         if re.match(r"спецификац\w*\b", tail):
             return "spec"
         if re.match(r"(?:комплект|архив|пакет|zip)\b", tail) and re.search("собер", text):
+            # "Собери форму Комплект ПТО" or an explicitly named sample
+            # creates a document, unlike an unqualified "Собери комплект ПТО".
+            if matching.form_reference(query) or re.match(
+                r"(?:пожалуйста[, ]+)?собер(?:и|ите)\s+(?:форму|бланк|шаблон)\b", text
+            ):
+                return "search"
             return "package"
         if re.match(r"(?:из того|по имеющимся|с пропусками|как есть|пустым)\b", tail) or re.search(
             r"с пропусками|неполны|остальное.*допиш|без дат",tail
@@ -201,6 +212,9 @@ def classify(query):
             return "checklist"
         # Keep the model available for selecting an approved custom form.
         # No generic fixed-document choice from words in the work description.
+        return "search"
+    from .contract_terms import read_only_contract_question
+    if read_only_contract_question(query):
         return "search"
     if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
         return "advance"
@@ -294,6 +308,13 @@ def classify(query):
 
 def interpret(query, proposal=None):
     target = classify(query)
+    if target == "cost":
+        from .supplier_quote import gate as quote_gate
+        if quote_gate(query): return "search", "контекст и предметные признаки"
+    if target == "cost":
+        from .completion_cost import gate as completion_cost_gate
+        if completion_cost_gate(query):
+            return "search", "контекст и предметные признаки"
     if target and target != "purpose":
         return target, "контекст и предметные признаки"
     # A letter with an unclear purpose may only lead to a letter proposal.
@@ -333,8 +354,8 @@ def interpret(query, proposal=None):
 
 def parse_proposal(raw):
     try:
-        data = json.loads(raw)
-    except (ValueError, TypeError):
+        data = load_model_json(raw)
+    except (ValueError, TypeError, RecursionError):
         return None
     if (
         not isinstance(data, dict)
@@ -534,6 +555,10 @@ CONTRACT_KINDS = {"contract", "subcontract", "amendment"}
 
 
 def contractual_timing(con, graph):
+    from .contract_terms import readout
+    literal = readout(graph)
+    if literal is not None:
+        return Result(intent="search", method="Локально · положения договора", **literal)
     query = norm(graph.query)
     if not (CONTRACT_WORD.search(query) and TIMING_WORD.search(query) and OBLIGATION_WORD.search(query)):
         return None
@@ -571,15 +596,37 @@ def contractual_timing(con, graph):
 
 
 def search_result(con, graph, principal, model_proposal=()):
+    from .supplier_quote import readout as quote_readout
+    quote = quote_readout(con, graph)
+    if quote is not None:
+        return Result(intent="search", method="Локально · предложение поставщика", **quote)
+    from .completion_cost import readout as completion_cost_readout
+    completion = completion_cost_readout(con, graph)
+    if completion is not None:
+        return Result(intent="search", method="Локально · стоимость по акту/справке", **completion)
     from .contract_clause import total_readout, information_readout
     literal = total_readout(graph) or information_readout(graph, con)
     if literal is not None:
         answer, sources = literal
         return Result(kind="answer", intent="search", answer=answer, sources=sources,
                       method="Локально · положения договора")
+    from .execution_grid import readout
+    execution = readout(con, graph)
+    if execution is not None:
+        return Result(intent="search", method="Локально · журнал выполненных работ", **execution)
     contract_result = contractual_timing(con, graph)
     if contract_result is not None:
         return contract_result
+    from .certificate_clause import lookup as certificate_number
+    certificate = certificate_number(graph)
+    if certificate is not None:
+        kind,answer,sources=certificate
+        return Result(kind=kind,intent="search",answer=answer,sources=sources,method="Локально · номер сертификата")
+    from .drawing_cover import lookup as cover_code
+    drawing = cover_code(graph)
+    if drawing is not None:
+        kind,answer,sources=drawing
+        return Result(kind=kind,intent="search",answer=answer,sources=sources,method="Локально · шифр титульного листа")
     lookup = source_lookup.parse(graph.query)
     # A direct certificate-ID or explicit dimensional document request is a
     # literal source lookup, not an inferred work/material/party relationship.
@@ -634,7 +681,7 @@ def search_result(con, graph, principal, model_proposal=()):
                           answer=provisional.render(pending), sources=pending,
                           method=provisional.METHOD)
     return Result(
-        kind="answer",
+        kind="clarify" if answer == rag.IDENTITY_UNKNOWN else "answer",
         intent="search",
         answer=answer,
         sources=sources,
@@ -659,7 +706,13 @@ def execute(
     require(not cmd.task or active, "Неизвестное поручение", 404)
     if cmd.task:
         p["activeTask"] = cmd.task
-    if table_template:
+    if intent in {"package", "download"}:
+        # Local delivery is a follow-up to the active, scoped artifact.
+        # A similarly named native form must never redirect it into a new
+        # document, even when the user says "собери комплект".
+        require(not (table_template or confirmed_form),
+                "Для выгрузки выберите существующее поручение, а не новый бланк.", 409)
+    elif table_template:
         intent, method = "custom", "Производная разметка заполненной формы · только черновик"
     elif confirmed_form:
         intent, method = "custom", "Явно подтверждённая форма и карта полей"
@@ -864,6 +917,11 @@ def execute(
                     con, p, q, [d for d in graph.docs if d["scope"] == "project"]
                 )
                 answer, sources = quantities.cost(graph, hits)
+                from .contract_clause import total_requested
+                if any(source.get("unresolvedPrice") for source in sources) or (
+                    total_requested(q) and not sources
+                ):
+                    result_kind = "clarify"
                 result = Result(
                     kind=result_kind,
                     intent=intent,
@@ -876,7 +934,12 @@ def execute(
         else:
             result = question(graph, intent, linked)
             result.method = method
+        # Total/contract-ID questions already use only scoped contract
+        # clauses. The generic pending retrieval would otherwise quote an
+        # unrelated contract when the requested number was not found.
+        from .contract_clause import total_requested
         if (intent in ("advance", "cost") and not result.sources
+                and not (intent == "cost" and total_requested(q))
                 and not graph.blocked and not graph.conflicts):
             pending = provisional.retrieve(graph)
             if pending:

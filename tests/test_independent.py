@@ -236,8 +236,8 @@ class Acceptance(unittest.TestCase):
                 "12.05.2025",
                 self.cert,
                 "выдержка 37 минут",
-                "⟦Протокол⟧",
-                "⟦Сумма⟧",
+                "",
+                "",
             ],
         )
         package = self.c.get(
@@ -576,7 +576,7 @@ class Acceptance(unittest.TestCase):
         self.assertIn("Подписант", draft["missing"])
         doc = Document(BytesIO(self.download(draft)))
         self.assertEqual(doc.sections[0].footer.paragraphs[0].text, "СОБСТВЕННАЯ ФОРМА")
-        self.assertIn("⟦Подписант⟧", "\n".join(p.text for p in doc.paragraphs))
+        self.assertNotIn("⟦Подписант⟧", "\n".join(p.text for p in doc.paragraphs))
         self.assertTrue(all(value is None for value in draft["fields"].values()))
         # Two own forms with equal titles are not guessed.
         self.upload("Форма 17.docx", template("ВТОРАЯ СОБСТВЕННАЯ"), "organization")
@@ -599,7 +599,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(d["activeTemplate"], form["id"])
         self.assertTrue(d["layoutOnly"])
         self.assertTrue(all(v is None for v in d["fields"].values()))
-        self.assertIn("⟦Работы⟧", "\n".join(p.text for p in Document(BytesIO(self.download(d))).paragraphs))
+        self.assertNotIn("⟦Работы⟧", "\n".join(p.text for p in Document(BytesIO(self.download(d))).paragraphs))
         package = self.c.get(self.url + "/orders/" + d["id"] + "/package").raise_for_status()
         with ZipFile(BytesIO(package.content)) as z:
             manifest = json.loads(z.read("manifest.json"))

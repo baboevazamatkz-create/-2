@@ -192,7 +192,7 @@ class LetterRecipient(unittest.TestCase):
         self.assertEqual(candidate["doc"],contract["id"])
         self.assertEqual(candidate["sourceDigest"],sha256(pdf).hexdigest())
         self.assertTrue(candidate["ref"].startswith("Стр. 1"))
-        word=self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Северный Мост» (Подрядчик по договору)")
+        word=self.assert_slot(c,p,d,"Адресат","ООО «Северный Мост»")
         text="\n".join(forms.content(para) for para in contents(word))
         self.assertIn("Общество с ограниченной ответственностью «Линия Света»",text)
         self.assertIn("ООО «Линия Света»",text)

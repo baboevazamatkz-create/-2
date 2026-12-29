@@ -78,11 +78,11 @@ class ImageBrand(unittest.TestCase):
             self.assertEqual(own["proof"]["originalImageDigest"],sha256(main).hexdigest())
             self.assertEqual(own["doc"],form["id"])
             self.assertEqual(d["letterAddressee"]["ownImageProof"],own)
-            word=self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Северный Мост» (Подрядчик по договору)")
+            word=self.assert_slot(c,p,d,"Адресат","ООО «Северный Мост»")
             self.assertGreaterEqual(sum(call.args[0]=="png" for call in worker.call_args_list),2)
         with ZipFile(io.BytesIO(word)) as z:
             header=" ".join(forms.content(para) for n in z.namelist() if n.startswith("word/header") and n.endswith(".xml") for para in forms.xml(z.read(n)).iter(forms.W+"p"))
-            self.assertIn("[НЕ ПРОВЕРЕНО] Принадлежность шапки и адресат — OCR",header)
+            self.assertNotIn("[НЕ ПРОВЕРЕНО]",header)
             imgs=[sha256(z.read(n)).hexdigest() for n in z.namelist() if n.startswith("word/media/")]
             self.assertEqual(len(imgs),1)
             self.assertNotIn(sha256(decoy).hexdigest(),imgs)
@@ -141,7 +141,7 @@ class ImageBrand(unittest.TestCase):
         a=d["letterAddressee"]["provisional"]
         self.assertEqual(a["proofKind"],"reviewed-contract")
         self.assertEqual(a["value"],"ООО «Пробная Сфера»")
-        self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Пробная Сфера» (Подрядчик по договору)")
+        self.assert_slot(c,p,d,"Адресат","ООО «Пробная Сфера»")
 
     def test_independent_image_reproof_mismatch_blocks_word(self):
         if not helpers.extraction_ready():
@@ -185,4 +185,4 @@ class ImageBrand(unittest.TestCase):
             self.assertEqual(d["letterAddressee"]["diagnostic"]["brandImage"],"ocr-worker-failed")
         fresh=self.ask(c,p,"Составь письмо на заказчика о другом допуске")
         self.assertEqual(fresh["letterAddressee"]["provisional"]["value"],"ООО «Учебная Сфера»")
-        self.assert_slot(c,p,fresh,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Учебная Сфера» (Подрядчик по договору)")
+        self.assert_slot(c,p,fresh,"Адресат","ООО «Учебная Сфера»")

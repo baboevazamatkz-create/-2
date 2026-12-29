@@ -116,18 +116,30 @@ function Sidebar({onCollapse}:{onCollapse:()=>void}) {
     </aside>
   )
 }
-function App({ initial }: { initial: State }) {
+function App({ initial, historyOwner }: { initial: State; historyOwner: string }) {
   const [state, setState] = useState(initial)
   const [page, setPage] = useState<Page>('canvas')
   const [layers, setLayers] = useState<Layer[]>([])
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(0)
-  const chatKey = 'bis.chat.v1'
+  // Loopback single-owner browser history survives closing the tab. Account
+  // mode still uses sessionStorage, never persistent cross-login history.
+  const chatKey = 'bis.chat.v2'
+  const chatStorage = historyOwner && !accountMode && ['127.0.0.1','localhost','[::1]'].includes(location.hostname)
+    ? localStorage : sessionStorage
+  const chatSession = useRef(sessionKey())
   const [chats, setChats] = useState<Record<string, ChatTurn[]>>(() => {
     try {
-      const saved = JSON.parse(sessionStorage.getItem(chatKey) || '{}')
+      const stored = JSON.parse(chatStorage.getItem(chatKey) || 'null')
+      // A pre-update history in the same session may be migrated only for
+      // project IDs actually returned by the authenticated server.
+      const saved = stored?.owner === historyOwner ? stored.turns : !stored
+        ? JSON.parse(sessionStorage.getItem('bis.chat.v1') || '{}') : {}
+      const allowed = new Set(initial.projects.map(item=>item.id))
+      allowed.add(initial.project.id)
+      if (hasSharedSources(initial)) allowed.delete(initial.project.id)
       return saved && typeof saved === 'object' && !Array.isArray(saved)
-        ? Object.fromEntries(Object.entries(saved).filter(([,turns]) => Array.isArray(turns)) ) as Record<string, ChatTurn[]> : {}
+        ? Object.fromEntries(Object.entries(saved).filter(([id,turns]) => allowed.has(id) && Array.isArray(turns))) as Record<string, ChatTurn[]> : {}
     } catch { return {} }
   })
   const chatRunning = useRef(false)
@@ -136,12 +148,19 @@ function App({ initial }: { initial: State }) {
   const privateChatProjects = useRef(new Set<string>())
   useEffect(() => {
     if (hasSharedSources(state)) privateChatProjects.current.add(state.project.id)
-    // History is local to this tab, bounded, and not persisted for shared-source projects.
+    if (sessionKey() !== chatSession.current) {
+      setChats({})
+      return
+    }
     try {
-      sessionStorage.setItem(chatKey, JSON.stringify(Object.fromEntries(Object.entries(chats)
-        .filter(([project]) => !privateChatProjects.current.has(project))
-        .slice(-12).map(([project, turns]) => [project, turns.slice(-30).map(t => t.pending
-          ? {...t, pending:false, error:'Ответ не получен. Проверьте список поручений перед повторной отправкой.'} : t)]))))
+      const allowed = new Set(state.projects.map(item=>item.id))
+      allowed.add(state.project.id)
+      const turns = Object.fromEntries(Object.entries(chats)
+        .filter(([project]) => allowed.has(project) && !privateChatProjects.current.has(project))
+        .slice(-12).map(([project, items]) => [project, items.slice(-30).map(t => t.pending
+          ? {...t, pending:false, error:'Ответ не получен. Проверьте список поручений перед повторной отправкой.'} : t)]))
+      chatStorage.setItem(chatKey, JSON.stringify({owner:historyOwner,turns}))
+      sessionStorage.removeItem('bis.chat.v1')
     } catch { /* A full/disabled browser store does not prevent in-memory chat. */ }
   }, [chats, state])
   const [toggle, setToggle] = useState(false)
@@ -430,7 +449,7 @@ function LoginScreen({ notice = '' }: { notice?: string }) {
       try {
         const state = await loginAccount(username, password)
         setPassword('')
-        root.render(<App initial={state} />)
+        await renderApp(state)
       } catch (e) {
         setError((e as Error).message); setPassword('')
       } finally { setPending(false) }
@@ -446,12 +465,24 @@ function LoginScreen({ notice = '' }: { notice?: string }) {
   </div>
 }
 const root = createRoot(document.getElementById('root')!)
-function showLogin(notice = '') { try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ } root.render(<LoginScreen key={notice} notice={notice} />) }
+async function renderApp(initial: State) {
+  // The persistent tag contains no bearer token or token prefix.
+  const issued = sessionKey()
+  let historyOwner = ''
+  try {
+    if (issued && crypto.subtle) {
+      const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(issued))
+      historyOwner = Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')
+    }
+  } catch { /* Fall back to same-tab storage on an insecure origin. */ }
+  if (sessionKey() === issued) root.render(<App initial={initial} historyOwner={historyOwner} />)
+}
+function showLogin(notice = '') { try { sessionStorage.removeItem('bis.chat.v1'); sessionStorage.removeItem('bis.chat.v2') } catch { /* storage unavailable */ } root.render(<LoginScreen key={notice} notice={notice} />) }
 window.addEventListener('bis-auth-expired', () => showLogin('Сессия истекла или отозвана. Войдите заново.'))
 if (accountMode && !accountSession()) showLogin()
 else {
   root.render(<div className="loading"><img src="/logo.svg" />Открываем проект…</div>)
-  start().then(s => root.render(<App initial={s} />)).catch((e: Error) => {
+  start().then(renderApp).catch((e: Error) => {
     if (accountMode && !accountSession()) showLogin('Войдите заново.')
     else root.render(<div className="loading">{e.message}<button className="btn" onClick={() => location.reload()}>Повторить</button></div>)
   })

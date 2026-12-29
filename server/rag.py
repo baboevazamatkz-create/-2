@@ -16,6 +16,36 @@ from .quantities import member, row_name
 
 MODEL = "multilingual-e5-small-761b726d/v1"
 UNKNOWN = "В подтверждённых документах трёх баз ответа не нашёл."
+IDENTITY_UNKNOWN = "Не найдено подтверждение, кто именно. Найдены только сведения о работах или характеристиках."
+# An entity/work label may be an excellent retrieval match but not identify
+# a person or company performing an action. Only guard explicitly classified
+# lines; free prose can contain a valid identity without a named schema field.
+SUBJECT_FIELDS = {
+    "Работы", "Материал", "Конструкция", "Участок", "Оси", "Отметка",
+    "Объём", "Единица", "Фундамент", "Опора", "Объект", "Дата работ",
+    "Чертёж", "Лист", "Редакция", "Партия",
+}
+
+
+def subject_only_hits(hits, docs):
+    by_id = {d["id"]: d for d in docs}
+    for hit in hits:
+        facts = [f for f in by_id.get(hit["doc"], {}).get("facts", [])
+                 if f.get("ref") == hit["ref"] and f.get("state") == "confirmed"]
+        if not facts or any(f.get("key") not in SUBJECT_FIELDS for f in facts):
+            return False
+        # A free-form line associated with a factual value can still carry
+        # the answer. Require an exact standalone key/value fragment.
+        text = norm(hit["text"])
+        if len(facts) != 1 or not any(
+            text == norm(str(label) + ": " + str(value))
+            for label in (facts[0].get("source_key"), facts[0].get("key"))
+            for value in (facts[0].get("raw"), facts[0].get("value"))
+            if label and value
+        ):
+            return False
+    return bool(hits)
+
 # Striped locks bound memory, and serialize writers for the same project.
 locks = [Lock() for _ in range(16)]
 shared_locks = [Lock() for _ in range(16)]
@@ -470,6 +500,8 @@ def answer(con, graph):
         hits = [h for h in hits if any(w in norm(h["text"]) for w in roots)]
     if not hits:
         return unknown, []
+    if re.match(r"(?:кто|какая организация|какое предприятие|какая компания)\b", q) and subject_only_hits(hits, docs):
+        return IDENTITY_UNKNOWN, hits[:3]
     text = hits[0]["text"]
     quote = text[:550].rstrip(".") + ("…" if len(text) > 550 else "")
     if hits[0]["ref"].endswith(MANUAL_REFERENCE):

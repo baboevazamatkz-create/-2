@@ -6,13 +6,13 @@ Extract only a clearly stated contract total and cite every contributing line.
 import re
 from fastapi import HTTPException
 
-from .documents import design_cover
+from .documents import design_cover, is_original_fact
 from .evidence import current_document, norm, ref
 
 KINDS = {"contract", "subcontract"}
 _MONEY = r"(?<![\w.,-])(?P<amount>\d{1,3}(?:\s\d{3})+|\d+)(?P<dec>[,.]\d{1,2})?(?:\s*\([^()\d]{2,200}\))?\s*(?P<currency>руб(?:л(?:ь|я|ей))?\.?|тенге|тг\.?|₽|₸|RUB|KZT|USD|доллар(?:а|ов)?)(?!\w)"
 _PRICE = r"(?:цен[ауые]|сумм[ауые]|стоимост[ьи])"
-_CONTRACT = r"(?:(?:настоящего|данного|этого)\s+)?(?:договор[ауе]?(?:\s+субподряд[а]?)?|контракт[ауе]?)"
+_CONTRACT = r"(?:(?:настоящего|данного|этого)\s+)?(?:договор[ауе]?(?:\s+(?:субподряд[а]?|генподряд[а]?|(?:генерального\s+|строительного\s+)?подряд[а]?|поставки|оказания\s+услуг|на\s+выполнение\s+работ|на\s+строительство))?|контракт[ауе]?)"
 # Explicit total, not a work-line budget, advance, penalty, or unit price.
 _TOTAL = re.compile(
     r"^(?:(?:какая|какова|какую|какой|сколько|укажи(?:те)?|назови(?:те)?|покажи(?:те)?|скажи(?:те)?|узнать)\s+)?"
@@ -35,9 +35,94 @@ _LINE_REF = re.compile(r"^Строка (\d+)$")
 _NEW_CLAUSE = re.compile(r"^\d{1,3}(?:\.\d{1,3})+\.?\s+\D")
 
 
-def total_requested(query):
+# An explicit contract identifier narrows a total query rather than turning it
+# into a work-line search or choosing the only currently reviewed contract.
+_ID = r"[\w][\w./–—-]{0,79}"
+_ID_SUFFIX = re.compile(r"\s+(?P<label>№\s*|номер\s+)?(?P<id>"+_ID+r")\s*[?!]*$", re.I)
+_HEADER_ID = re.compile(
+    r"^\s*(?:договор(?:\s+(?:субподряда|генподряда|(?:генерального\s+|строительного\s+)?подряда|поставки|оказания\s+услуг|на\s+выполнение\s+работ|на\s+строительство))?|контракт)"
+    r"\s*(?:№|номер)\s*(?P<id>"+_ID+r")(?=\s|$|[,;])", re.I
+)
+_AMENDMENT_ID = re.compile(
+    r"\bк\s+(?:договору|контракту)(?:\s+(?:субподряда|генподряда|(?:генерального\s+|строительного\s+)?подряда|поставки|оказания\s+услуг|на\s+выполнение\s+работ|на\s+строительство))?"
+    r"\s*(?:№|номер)\s*(?P<id>"+_ID+r")(?=\s|$|[,;])", re.I
+)
+_PRICE_CHANGE = re.compile(r"\b(?:цен(?:а|ы|е|у|ой|ою)|стоимост\w*|сумм(?:а|ы|е|у|ой|ою)|ндс|смет\w*|объ[её]м\w*)\b", re.I)
+
+
+def _identifier(value):
+    return norm(value).replace("–", "-").replace("—", "-").rstrip(".")
+
+
+def total_query(query):
     text = norm(query)
-    return bool(_TOTAL.fullmatch(text) or _HOW_MUCH.fullmatch(text))
+    if _TOTAL.fullmatch(text) or _HOW_MUCH.fullmatch(text):
+        return True, ""
+    match = _ID_SUFFIX.search(text)
+    if match and (match["label"] or any(ch.isdigit() for ch in match["id"])):
+        prefix = text[:match.start()]
+        if _TOTAL.fullmatch(prefix) or _HOW_MUCH.fullmatch(prefix):
+            return True, _identifier(match["id"])
+    return False, ""
+
+
+def total_requested(query):
+    return total_query(query)[0]
+
+
+def contract_numbers(doc):
+    # These identities only scope a source. Pending text is not a verified
+    # price or party, and conflicting identities never resolve a contract.
+    out = {_identifier(f["value"]) for f in doc.get("facts", [])
+           if f["key"] == "Договор" and f["value"].strip() and f.get("state") != "rejected"}
+    rx = _AMENDMENT_ID if doc["kind"] == "amendment" else _HEADER_ID
+    for row in doc.get("lines", [])[:12]:
+        out.update(_identifier(m["id"]) for m in rx.finditer(row["text"]))
+    return out - {""}
+
+
+def contract_selection(graph):
+    docs = getattr(graph, "docs", []) + getattr(graph, "pending", [])
+    replaced = {d.get("replaces") for d in getattr(graph, "p", {}).get("docs", [])}
+    docs = [d for d in docs if d["scope"] == "project" and d["kind"] in KINDS and d["id"] not in replaced]
+    _, requested = total_query(graph.query)
+    if re.search(r"\bсубподряд\w*\b", norm(graph.query)):
+        docs = [d for d in docs if d["kind"] == "subcontract"]
+    if requested:
+        return [d for d in docs if contract_numbers(d) == {requested}]
+    primary = [d for d in docs if d["kind"] == "contract"]
+    return primary or docs
+
+
+def relevant_amendments(graph, contract_ids):
+    # A known *different* contract may be excluded. An absent, competing
+    # or unreadable reference cannot establish that an amendment is unrelated.
+    replaced = {d.get("replaces") for d in getattr(graph, "p", {}).get("docs", [])}
+    return [d for d in getattr(graph, "docs", []) + getattr(graph, "pending", [])
+            if d["scope"] == "project" and d["kind"] == "amendment" and d["id"] not in replaced
+            and (not contract_ids or len(contract_numbers(d)) != 1 or bool(contract_numbers(d) & contract_ids))]
+
+
+def price_related_amendment(doc):
+    coverage = doc.get("pdf_coverage") or {}
+    return bool(doc.get("warnings") or coverage.get("incomplete")
+                or (coverage.get("total") and coverage.get("completed") != coverage["total"])
+                or any(f["key"] in {"Сумма", "Объём"} for f in doc.get("facts", []))
+                or any(_PRICE_CHANGE.search(r["text"]) for r in doc.get("lines", [])))
+
+
+def amendment_readout(doc):
+    # A literal clause is shown explicitly as an unresolved amendment, never
+    # as the current price. Cite its exact location and status for the UI.
+    rows = [r for r in doc.get("lines", []) if _PRICE_CHANGE.search(r["text"])][:2] or doc.get("lines", [])[:1]
+    preliminary = doc.get("ocr") or doc["status"] != "confirmed"
+    message = "Дополнительное соглашение может изменить цену. Действующую сумму пока нельзя определить."
+    if rows:
+        message += "\n" + "\n".join("«"+r["text"]+"» — "+r["ref"] for r in rows)
+    sources = [dict(**ref(doc, r["ref"]), text=r["text"], unresolvedPrice=True, **(
+        {"provisional": True, "sourceStatus": doc["status"],
+         "warning": "Применимость изменения цены не установлена."} if preliminary else {})) for r in rows]
+    return message, sources
 
 
 def _consecutive(a, b):
@@ -84,9 +169,11 @@ def _candidates(doc):
             continue
         m = money[0]
         prefix = clause[head.end():m.start()]
-        if len(prefix)>260 or _EXCLUSIONS.search(prefix) or not _DECLARATIVE.search(prefix):
+        if (len(prefix)>260 or _EXCLUSIONS.search(prefix) or not _DECLARATIVE.search(prefix)
+                # Do not salvage a trailing subgroup of a malformed OCR number.
+                or re.search(r"\d\s+$", prefix)):
             continue
-        if len(money)>1 and not all(_VAT.search(clause[m.end():other.start()]) for other in money[1:]):
+        if len(money)>2 or (len(money)==2 and not _VAT.search(clause[m.end():money[1].start()])):
             continue
         amount = m["amount"] + (m["dec"] or "") + " " + m["currency"]
         # Preserve the actual source until the end of the price sentence or
@@ -101,29 +188,27 @@ def _candidates(doc):
             if offset < last:
                 used.append(r)
             offset += len(r["text"])+1
-        found.append((amount, used, bool(vat)))
+        found.append((amount, used, bool(vat or _VAT.search(prefix))))
     return found
 
 
-def _single_contract(graph):
-    if graph.blocked or graph.conflicts:
+def _single_contract(graph, *, price=False):
+    if graph.blocked:
         return None
-    docs = getattr(graph, "docs", []) + getattr(graph, "pending", [])
-    replaced = {d.get("replaces") for d in getattr(graph, "p", {}).get("docs", [])}
-    docs = [d for d in docs if d["scope"]=="project" and d["kind"] in KINDS | {"amendment"}
-            and d["id"] not in replaced and not d.get("shared")]
-    # An additional agreement may change the amount/roles; do not choose a
-    # raw clause over an amendment. In a project with a main contract and
-    # subcontracts the generic contract question refers to its primary contract.
-    if any(d["kind"]=="amendment" for d in docs):
+    docs = contract_selection(graph)
+    # Explicit contract ID disambiguates a generic multiple-contract issue,
+    # but never overrides conflicting parties or another scope conflict.
+    _, number = total_query(graph.query)
+    if graph.conflicts and not (number and len(docs)==1 and
+            graph.conflicts == ["Несколько договоров. Уточните номер в поручении."]):
         return None
-    if re.search(r"\bсубподряд\w*\b",norm(graph.query)):
-        docs = [d for d in docs if d["kind"]=="subcontract"]
-    elif any(d["kind"]=="contract" for d in docs):
-        docs = [d for d in docs if d["kind"]=="contract"]
-    if len(docs)!=1 or docs[0]["kind"] not in KINDS:
+    if len(docs)!=1 or docs[0].get("shared"):
         return None
     doc = docs[0]
+    numbers = contract_numbers(doc)
+    if any(not price or a["status"] != "confirmed" or len(contract_numbers(a)) != 1
+           or price_related_amendment(a) for a in relevant_amendments(graph, numbers)):
+        return None
     if design_cover(doc) or not current_document(graph.p["id"],doc):
         return None
     coverage = doc.get("pdf_coverage") or {}
@@ -134,14 +219,51 @@ def _single_contract(graph):
     return doc
 
 
+def _structured_pending_amount(doc):
+    """A small, native contract card can carry a literal unreviewed total.
+
+    An unqualified “Сумма:” in a large contract, table or OCR stream could
+    belong to an advance, penalty or work row. Only accept it in a simple
+    key-value card with a unique contract reference and total, not prose.
+    """
+    if doc["status"] != "review" or doc.get("ocr") or len(doc.get("lines", [])) > 14:
+        return None
+    if len(contract_numbers(doc)) != 1:
+        return None
+    rows = [r for r in doc["lines"] if r["text"].strip()]
+    if not rows or not all(re.fullmatch(
+        r"(?:договор|сумма|заказчик|генподрядчик|субподрядчик|подрядчик|объект|статус)\s*:\s*.+",
+        row["text"].strip(), re.I
+    ) for row in rows):
+        return None
+    amounts = [(i, f) for i, f in enumerate(doc.get("facts", [])) if f["key"] == "Сумма"]
+    if len(amounts) != 1:
+        return None
+    index, fact = amounts[0]
+    if fact.get("group") or fact.get("state") == "rejected" or not is_original_fact(doc, index, fact):
+        return None
+    money = _AMOUNT.fullmatch(fact["value"].strip())
+    if not money:
+        return None
+    matching = [r for r in rows if r["ref"] == fact["ref"] and
+                re.fullmatch(r"Сумма\s*:\s*"+re.escape(fact["value"])+r"\s*", r["text"], re.I)]
+    if len(matching) != 1:
+        return None
+    amount = money["amount"] + (money["dec"] or "") + " " + money["currency"]
+    return amount, matching, False
+
+
+
 def total_readout(graph):
     """Literal quoted total, only when a unique complete project contract supports it."""
     if not total_requested(graph.query):
         return None
-    doc = _single_contract(graph)
+    doc = _single_contract(graph, price=True)
     if not doc:
         return None
     candidates = _candidates(doc)
+    if not candidates and (structured := _structured_pending_amount(doc)):
+        candidates = [structured]
     # Multiple monetary statements may express different effective prices or
     # tax treatment. The ordinary typed-record resolver handles such cases.
     if len(candidates)!=1:

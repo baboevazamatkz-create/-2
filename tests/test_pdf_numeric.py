@@ -38,6 +38,33 @@ class NumericSelection(unittest.TestCase):
         self.assertEqual(pn.compare_spelling('4,2'),pn.compare_spelling('4.2'))
         self.assertNotEqual(pn.compare_spelling('731'),pn.compare_spelling('73,1'))
 
+    def test_matching_neighbor_regions_share_bounded_numeric_reread_budget(self):
+        # Same product in two specifications, unrelated raw numeric columns.
+        # Global confidence ranking previously exhausted all checks on the
+        # first one merely because its OCR had more suspicious words.
+        def region(n, values, confidence, y):
+            ref=f"Стр. 4 · визуальная область {n}"
+            words=[dict(text='Песок',bbox=[10,y,70,y+10],confidence=92,status='unverified')]
+            for j,value in enumerate(values):
+                x=80+30*j
+                words.append(dict(text=value,bbox=[x,y,x+20,y+10],confidence=confidence,status='unverified'))
+            return dict(ref=ref,status='unverified',mode='region',rows=[
+                dict(ref=ref+' · OCR-строка 2',text='Песок '+' '.join(values),bbox=[10,y,240,y+10],
+                     status='unverified',words=words)])
+        z=dict(status='unverified',tables=[region(1,['G42','17,2','36,8','9,5'],14,20),region(2,['0,71'],81,60)])
+        cs={c['id']:c for c in pn.candidates(z)}
+        ids=pn.selected_ids(z,{'песок'},suspicious_only=False)
+        self.assertEqual(len(ids),pn.MAX_WORDS)
+        reread=[cs[i] for i in ids]
+        self.assertEqual([e['table_ref'] for e in reread[:2]], [z['tables'][0]['ref'],z['tables'][1]['ref']])
+        self.assertIn('0,71',[e['text'] for e in reread])
+        self.assertEqual({e['table_ref'] for e in reread}, {t['ref'] for t in z['tables']})
+        # Ordinary suspicious-only inspection must not spend a check on a
+        # high-confidence neighbor just to balance regions.
+        self.assertTrue(all(cs[i]['table_ref']==z['tables'][0]['ref']
+                            for i in pn.selected_ids(z,{'песок'})))
+        self.assertEqual(pn.selected_ids(z,{'щебень'},suspicious_only=False),[])
+
     def test_forged_token_stale_digest_oversize_no_worker(self):
         raw=b'PDF synthetic bytes';z=fixture(raw);ids=[c['id'] for c in pn.candidates(z)]
         with patch.object(pn.subprocess,'run') as worker:

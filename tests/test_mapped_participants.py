@@ -79,7 +79,7 @@ class MappedParticipants(unittest.TestCase):
             hint=next(h for h in d["formFieldMap"] if h["field"]==key)
             self.assertEqual(item["formalRole"],hint["canonical"])
             self.assertEqual(hint["participantRoles"],[item["formalRole"]])
-            self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),mapped_participants.display_value(item))
+            self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),item["value"])
             self.assertIsNone(d["fields"][key])
         appendix=value.get("appendix",[])
         if appendix:
@@ -127,7 +127,7 @@ class MappedParticipants(unittest.TestCase):
         value=d["mappedParticipants"]
         self.assertEqual(value["slots"],{})
         self.assertEqual(len(value["appendix"]),2)
-        self.assertTrue(all("НЕ ПРОВЕРЕНО" in x and "по договору" in x for x in value["appendix"]))
+        self.assertTrue(all("НЕ ПРОВЕРЕНО" not in x and "по договору" in x for x in value["appendix"]))
         ps,text=self.assert_word(d)
         for hint in d["formFieldMap"]:
             target=forms.content(ps[hint["outputSlot"]["paragraph"]-1])

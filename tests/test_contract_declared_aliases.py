@@ -91,7 +91,7 @@ class ExplicitAliases(unittest.TestCase):
         self.assertIsNone(d["fields"]["Адресат"])
         self.assertEqual(candidate["sourceDigest"],sha256(pdf).hexdigest())
         self.assertEqual(candidate["ownImageProof"]["proof"]["short"],"ООО «Южная Линия»")
-        self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] "+value+" (Подрядчик по договору)")
+        self.assert_slot(c,p,d,"Адресат",value)
         with ZipFile(io.BytesIO(c.get(p+"/orders/"+d["id"]+"/package").raise_for_status().content)) as z:
             m=json.loads(z.read("manifest.json"))
             self.assertEqual(m["letterAddressee"]["provisional"],candidate)

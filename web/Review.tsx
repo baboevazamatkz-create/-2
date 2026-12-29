@@ -653,7 +653,7 @@ export function DraftView({ id }: { id: string }) {
           {!!Object.keys(d.provisionalSuggestions || {}).length && !d.partial && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>void update({partial:true})}>Добавить предварительные значения в приложение к черновику</button>}
           {missing > 0 && (
             <div className="notice">
-              Проверьте документы или выберите источник для выделенных полей. Пропуски сохранятся в черновике.
+              Недостающие сведения оставлены пустыми. Источники и предварительные данные доступны здесь; подпись и выполнение работ не подтверждаются.
             </div>
           )}
           {d.pending?.map((doc) => (
@@ -829,7 +829,7 @@ export function DraftView({ id }: { id: string }) {
               <strong>{item.key}: {item.value}</strong>
               {item.basisType === 'request' ? <small>Из поручения, не факт выполнения</small> :
                 <button className="source" onClick={() => open({type:'document',id:item.doc,ref:item.ref})}>
-                  {item.sourceType==='contract' ? 'ДОГОВОР · не проверено' : item.sourceType==='cover' ? 'ТИТУЛ РД · сверить' : 'ПРОЕКТ · не факт'} · {item.name} · {item.ref}
+                  {item.sourceType==='contract' ? 'ДОГОВОР · не проверено' : item.sourceType==='cover' ? 'ТИТУЛ РД · сверить' : item.sourceType==='execution' ? 'ЖУРНАЛ · сверить' : 'ПРОЕКТ · не факт'} · {item.name} · {item.ref}
                 </button>}
             </div>)}
           </div>}

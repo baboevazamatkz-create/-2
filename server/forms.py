@@ -418,7 +418,7 @@ def signature(root):
 
 
 MAPPED_MISSING_MARKER = "[уточнить]"
-MAPPED_MISSING_POLICY = "mapped-word-plain-missing-v1"
+MAPPED_MISSING_POLICY = "native-word-clean-draft-v2"
 MAPPED_STATIC_OLD_MARKER = "⟦Уточнить значение⟧"
 
 
@@ -426,7 +426,7 @@ def render(template, fields, slots, *, compact_missing=(), blank_missing=(), map
     # Keep precise field identifiers in the draft/manifest, never print them
     # inside a mapped specimen's physical caption or unresolved value cell.
     if mapped_missing:
-        compact_missing = set(compact_missing) | {s["key"] for s in slots if s["key"]}
+        blank_missing = set(blank_missing) | {s["key"] for s in slots if s["key"]}
     out = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(template)) as src,
@@ -453,7 +453,7 @@ def render(template, fields, slots, *, compact_missing=(), blank_missing=(), map
                         text = content(paragraph)
                         positions = [m.start() for m in re.finditer(re.escape(MAPPED_STATIC_OLD_MARKER), text)]
                         for start in reversed(positions):
-                            replace(paragraph, start, MAPPED_STATIC_OLD_MARKER, MAPPED_MISSING_MARKER)
+                            replace(paragraph, start, MAPPED_STATIC_OLD_MARKER, "")
                         if positions:
                             parts.add(name)
                 if name not in parts:

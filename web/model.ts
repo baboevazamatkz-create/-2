@@ -145,7 +145,7 @@ export type FormFieldHint = {
   choices: { id: string; key: string; participant: string | null; sourceRole: string }[];
 }
 type PreliminaryParty = Source & {key: string; value: string; formalRole: string; ownParty: boolean; inCell?: boolean}
-type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan'; sourceType?: 'cover' | 'contract'; partialAddress?: boolean; diagramRole?: string; formalRole?: string; doc: string; name: string; ref: string }
+type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan' | 'execution-advisory'; sourceType?: 'cover' | 'contract' | 'execution'; partialAddress?: boolean; diagramRole?: string; formalRole?: string; doc: string; name: string; ref: string }
 export type Draft = Order & {
   formFieldMap?: FormFieldHint[]
   autoDraft?: {method: string; provenance?: string; edited?: boolean; neutral?: boolean; literal?: boolean; grounded?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
@@ -206,6 +206,8 @@ export type Project = {
 export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
   context?: string | null
+  summary?: string | null
+  expanded?: boolean
   formSuggestion?: (FormChoice & { title: string; query: string }) | null
   kind: 'draft' | 'answer' | 'download' | 'search' | 'spec' | 'package' | 'clarify'
   intent: string
@@ -407,13 +409,24 @@ const auth = accountMode
 const authStore = accountMode ? sessionStorage : localStorage
 export const sessionKey = () => authStore.getItem(auth)
 export const accountSession = () => accountMode && Boolean(authStore.getItem(auth))
+function clearChatHistory() {
+  try {
+    sessionStorage.removeItem('bis.chat.v1')
+    sessionStorage.removeItem('bis.chat.v2')
+    if (!accountMode) localStorage.removeItem('bis.chat.v2')
+  } catch { /* storage unavailable */ }
+}
 export function clearAccountSession() {
-  if (accountMode) authStore.removeItem(auth)
+  if (accountMode) {
+    authStore.removeItem(auth)
+    clearChatHistory()
+  }
 }
 export async function loginAccount(username: string, password: string): Promise<State> {
   if (!accountMode) throw new Error('Режим аккаунтов не включён')
   const { token, expires, ...state } = await request('/auth/login', 'POST', { username, password })
   if (typeof token !== 'string' || !expires) throw new Error('Не удалось получить сессию')
+  clearChatHistory()
   authStore.setItem(auth, token)
   return state
 }
@@ -430,7 +443,7 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
   if (!res.ok) {
     if (res.status === 401 && authStore.getItem(auth) === token) {
       authStore.removeItem(auth)
-      try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
+      clearChatHistory()
       if (accountMode && path !== '/auth/login') window.dispatchEvent(new Event('bis-auth-expired'))
     }
     const body = await res.json().catch(() => null)
@@ -459,7 +472,7 @@ export function uploadRequest(path: string, data: FormData, onProgress: (percent
       }
       if (xhr.status === 401 && authStore.getItem(auth) === token) {
         authStore.removeItem(auth)
-        try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
+        clearChatHistory()
         if (accountMode) window.dispatchEvent(new Event('bis-auth-expired'))
       }
       const detail = xhr.response?.detail
@@ -474,7 +487,7 @@ export async function start(): Promise<State> {
   if (authStore.getItem(auth)) return request('/workspace')
   if (accountMode) throw new Error('Войдите в аккаунт')
   const { token, ...state } = await request('/session', 'POST')
-  try { sessionStorage.removeItem('bis.chat.v1') } catch { /* storage unavailable */ }
+  clearChatHistory()
   authStore.setItem(auth, token)
   return state
 }
