@@ -148,7 +148,7 @@ type PreliminaryParty = Source & {key: string; value: string; formalRole: string
 type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan'; doc: string; name: string; ref: string }
 export type Draft = Order & {
   formFieldMap?: FormFieldHint[]
-  autoDraft?: {method: string; edited?: boolean; neutral?: boolean; literal?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
+  autoDraft?: {method: string; provenance?: string; edited?: boolean; neutral?: boolean; literal?: boolean; grounded?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
   autoDraftInvalid?: boolean
   requirements: (Source & { value: string })[]
   conflicts: string[]

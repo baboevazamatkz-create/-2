@@ -157,6 +157,9 @@ class LetterDrafting(unittest.TestCase):
         ):
             d = self.draft(self.command(SOURCE_QUERY))
         self.assertEqual(d["autoDraft"]["sources"][0]["doc"], confirmed["id"])
+        self.assertEqual(d["autoDraft"]["provenance"], "local_model")
+        self.assertIn("локальной моделью", d["fields"]["Текст письма"]["ref"])
+        self.assertNotIn("внешней моделью", d["body"])
         self.assertIn(QUOTE, d["correspondenceText"])
         self.assertNotIn("PRIVATE-CANARY", d["correspondenceText"])
         url = self.p + "/orders/" + d["id"]
@@ -171,6 +174,9 @@ class LetterDrafting(unittest.TestCase):
             "partial":True, "correspondenceText":d["correspondenceText"]+"\nПросим также сообщить порядок доступа.",
         }).raise_for_status().json()["project"]["drafts"][0]
         self.assertTrue(edited["autoDraft"]["edited"])
+        self.assertEqual(edited["autoDraft"]["provenance"], "edited")
+        self.assertIn("изменён пользователем", edited["fields"]["Текст письма"]["ref"])
+        self.assertNotIn("предложен локальной моделью", " ".join(edited["warnings"]))
         self.assertEqual(edited["autoDraft"]["sources"],d["autoDraft"]["sources"])
         self.assertTrue(edited["artifact"],edited["warnings"])
         reviewed = self.c.get(self.p + "/docs/" + confirmed["id"]).raise_for_status().json()
@@ -549,6 +555,7 @@ class LetterDrafting(unittest.TestCase):
         complete.assert_not_called()
         print(f"Exact two-source grounded API elapsed: {time.monotonic()-started:.2f}s",flush=True)
         self.assertEqual(d["autoDraft"]["method"],ld.GROUNDED_METHOD)
+        self.assertEqual(d["autoDraft"]["provenance"], "grounded")
         self.assertTrue(d["autoDraft"]["grounded"])
         self.assertEqual({item["doc"] for item in d["autoDraft"]["sources"]},{d1["id"],d2["id"]})
         self.assertFalse(d["autoDraft"]["omittedTerms"])

@@ -18,6 +18,24 @@ GROUNDED_METHOD = "Локальный черновик · точные прос�
 COMPACT_METHOD = "Локальная Qwen3-4B · структура просьб и точные выдержки"
 NEUTRAL_METHOD = "Локальный нейтральный черновик · точная тема поручения"
 LITERAL_METHOD = "Локальный черновик · дословная просьба пользователя"
+
+
+def provenance(meta):
+    """Derive display provenance from the verified method, never model text."""
+    if not meta:
+        return "user"
+    if meta.get("edited"):
+        return "edited"
+    return {
+        METHOD: "local_model",
+        COMPACT_METHOD: "local_model",
+        EXTERNAL_METHOD: "external_model",
+        GROUNDED_METHOD: "grounded",
+        NEUTRAL_METHOD: "neutral",
+        LITERAL_METHOD: "literal",
+    }.get(meta.get("method"), "automatic")
+
+
 MAX_REQUESTS = 3
 MAX_SOURCES = 3
 MAX_CITATION = 240

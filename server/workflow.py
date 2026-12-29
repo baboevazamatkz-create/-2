@@ -783,7 +783,7 @@ def execute(
                 if meta.get("omittedTerms"):
                     result.answer += " Часть поручения могла не войти в текст: " + ", ".join(meta["omittedTerms"]) + "."
             elif not form_error:
-                result.answer = "Локальная модель не смогла безопасно составить текст по поручению. Уточните цель письма или заполните черновик вручную."
+                result.answer = "Не удалось безопасно составить текст по поручению. Уточните цель письма или заполните черновик вручную."
     elif intent in FOLLOW:
         if not active:
             return Result(

@@ -289,17 +289,25 @@ def issue_date(query, created):
     return "", "Уточните явно заданную дату письма"
 
 
-def assertion(value, automatic=False, edited=False, neutral=False, literal=False, grounded=False):
-    label = (
-        "Текст изменён пользователем после автоматического предложения" if edited else
-        "Нейтральный текст составлен по точной теме поручения" if neutral else
-        "Текст составлен из дословной просьбы пользователя" if literal else
-        "Текст составлен из точных просьб и найденных выдержек" if grounded else
-        "Текст автоматически предложен локальной моделью" if automatic else
-        "Текст принят пользователем"
+def assertion(value, automatic=False, edited=False, neutral=False, literal=False,
+              grounded=False, provenance=None):
+    # Older callers without a method can only claim automatic text, not a
+    # model identity. The assembly path passes the verified method category.
+    origin = provenance or (
+        "edited" if edited else "neutral" if neutral else "literal" if literal else
+        "grounded" if grounded else "automatic" if automatic else "user"
     )
+    label = {
+        "edited": "Текст изменён пользователем после автоматического предложения",
+        "neutral": "Нейтральный текст составлен по точной теме поручения",
+        "literal": "Текст составлен из дословной просьбы пользователя",
+        "grounded": "Текст составлен из точных просьб и найденных выдержек",
+        "local_model": "Текст автоматически предложен локальной моделью",
+        "external_model": "Текст автоматически предложен внешней моделью",
+        "user": "Текст принят пользователем",
+    }.get(origin, "Текст составлен автоматически")
     marker = ("ЧЕРНОВИК · " + label.lower() + ", факты не подтверждены, не подписано"
-              if automatic else MARKER)
+              if origin != "user" else MARKER)
     return {
         "id": "request",
         "doc": "request",

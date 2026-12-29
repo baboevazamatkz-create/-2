@@ -631,10 +631,7 @@ def assemble(p, order):
             auto_invalid = True
             value = ""
         body_value = correspondence.assertion(
-            value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited")),
-            neutral=bool(automatic_meta and automatic_meta.get("neutral")),
-            literal=bool(automatic_meta and automatic_meta.get("literal")),
-            grounded=bool(automatic_meta and automatic_meta.get("grounded"))
+            value, provenance=letter_drafting.provenance(automatic_meta)
         ) if value else None
         fields[correspondence.BODY] = body_value
         values[correspondence.BODY] = [body_value] if body_value else []
@@ -736,14 +733,16 @@ def assemble(p, order):
         elif template and template["status"] == "review":
             warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
-            (("Нейтральный текст составлен по теме поручения; нет подтверждения фактов или конкретного решения. "
-              if order["autoDraft"].get("neutral") else
-              "Текст составлен из дословной просьбы пользователя, без подстановки фактов. "
-              if order["autoDraft"].get("literal") else
-              "Текст составлен из точных просьб и найденных выдержек; применимость оснований требует сверки. "
-              if order["autoDraft"].get("grounded") else
-              "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ")
-             if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
+            {
+                "edited": "Текст изменён пользователем после автоматического предложения; факты не подтверждены. ",
+                "neutral": "Нейтральный текст составлен по теме поручения; нет подтверждения фактов или конкретного решения. ",
+                "literal": "Текст составлен из дословной просьбы пользователя, без подстановки фактов. ",
+                "grounded": "Текст составлен из точных просьб и найденных выдержек; применимость оснований требует сверки. ",
+                "local_model": "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ",
+                "external_model": "Текст предложен внешней моделью, проверена допустимость формулировки; факты не подтверждены. ",
+                "user": "Текст письма предоставлен пользователем, не подтверждён источниками. ",
+            }.get(letter_drafting.provenance(order.get("autoDraft")),
+                  "Текст составлен автоматически, но факты не подтверждены. ")
             + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
         )
     if kind == "correspondence" and order.get("autoDraft") and order["autoDraft"].get("omittedTerms"):
@@ -860,6 +859,8 @@ def assemble(p, order):
         body = error
     return {
         **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt"}},
+        **({"autoDraft": {**order["autoDraft"], "provenance": letter_drafting.provenance(order["autoDraft"])}}
+           if kind == "correspondence" and order.get("autoDraft") and not auto_invalid else {}),
         **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),
         "artifact": artifact,
         "basis": basis,

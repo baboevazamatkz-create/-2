@@ -2,11 +2,13 @@
 
 Only fictional fixtures and MockTransport; no API calls or model installation.
 """
+import io
 import json
 import unittest
 from unittest.mock import patch
 
 import httpx
+from docx import Document
 
 import test_local_intent as fixture
 from test_letter_drafting import QUERY
@@ -121,6 +123,15 @@ class ExternalCommand(unittest.TestCase):
         self.assertEqual(draft["activeTemplate"], form["id"])
         self.assertIn("согласовать режим доступа", draft["correspondenceText"])
         self.assertIn("Внешняя модель", draft["autoDraft"]["method"])
+        self.assertEqual(draft["autoDraft"]["provenance"], "external_model")
+        self.assertIn("внешней моделью", draft["fields"]["Текст письма"]["ref"])
+        self.assertIn("внешней моделью", " ".join(draft["warnings"]))
+        self.assertNotIn("локальной моделью", draft["body"])
+        raw = self.c.get(p + "/orders/" + draft["id"] + "/word").raise_for_status().content
+        word = "\n".join(par.text for par in Document(io.BytesIO(raw)).paragraphs)
+        self.assertIn("внешней моделью", word)
+        self.assertNotIn("локальной моделью", word)
+        self.assertIn("не подписано", word)
         self.assertNotIn(form["id"], str(self.sent))
         self.assertIsNotNone(draft.get("artifact"))
         self.assertIn("layouts", str(self.sent))
@@ -244,6 +255,14 @@ class ExternalCommand(unittest.TestCase):
         self.assertEqual(draft["activeTemplate"], form["id"])
         self.assertIn("согласовать режим доступа", draft["correspondenceText"])
         self.assertNotIn("invented", draft["correspondenceText"])
+        self.assertEqual(draft["autoDraft"]["provenance"], "literal")
+        self.assertIn("дословной просьбы", draft["fields"]["Текст письма"]["ref"])
+        self.assertNotIn("моделью", draft["fields"]["Текст письма"]["ref"])
+        raw = self.c.get(p + "/orders/" + draft["id"] + "/word").raise_for_status().content
+        word = "\n".join(par.text for par in Document(io.BytesIO(raw)).paragraphs)
+        self.assertIn("дословной просьбы", word)
+        self.assertNotIn("предложен внешней моделью", word)
+        self.assertNotIn("предложен локальной моделью", word)
 
 
     def test_external_validated_field_does_not_show_other_work_as_provisional(self):
