@@ -120,6 +120,7 @@ test('После проверки реквизитов схема заполня
   await expect(page.getByRole('dialog')).toContainText('Связать организации')
   await page.getByTitle('Отклонить поле').last().click()
   await btn(page, 'Подтвердить данные').click()
+  await btn(page, 'Схема проекта').click()
   await expect(page.locator('.card')).toHaveCount(3)
   await expect(page.locator('.react-flow__edge')).toHaveCount(2)
   await expect(page.locator('.canvas')).toContainText('Тестовая компания')

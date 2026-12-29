@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 test('own project shortcuts ask for task details; do not create a fabricated work topic', async ({page}) => {
   await page.goto('/')
   await page.locator('.switch').click()
-  await page.getByRole('button',{name:'Новый проект'}).click()
+  await page.getByRole('button',{name:'Новый проект',exact:true}).click()
   await page.getByLabel('Название проекта').fill('Проверка новых обращений')
   await page.getByRole('button',{name:'Создать проект'}).click()
   await expect(page.locator('.switch')).toContainText('Проверка новых обращений')
