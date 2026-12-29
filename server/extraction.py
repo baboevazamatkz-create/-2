@@ -155,7 +155,7 @@ PDF_RETRY_SECONDS = 90
 PDF_RETRY_WORKER_SECONDS = 45
 PDF_INCOMPLETE_MARKERS = (
     "не выполнено OCR", "OCR не завершено", "не распознан",
-    "графика не прочитана", "OCR ограничено",
+    "графика не прочитана", "OCR ограничено", "низкая уверенность OCR",
 )
 PDF_PAGE_KEYS = ("lines", "facts", "items", "uncertain")
 # Aggregate bounds are distinct from the smaller isolated-worker budgets.
@@ -289,7 +289,7 @@ class Reader:
                 self.fact(m[1], m[2], loc)
             else:
                 m = re.search(
-                    r"(?i)\b(договор|опора|приказ|сертификат)(?:\s+подряда)?\s*№\s*([\w./-]+)",
+                    r"(?i)\b(договор|опора|приказ|сертификат)(?:\s+подряда|(?<=сертификат)\s+(?:качества|соответствия))?\s*№\s*([\w./-]+)",
                     text,
                 )
                 if m and text.count("|") < 2:
@@ -516,53 +516,67 @@ class Reader:
             self.ocr_budget_hit = True
             self.warnings.add(ref + " · не выполнено OCR: исчерпан лимит распознавания страницы")
             return 0
-        self.ocr_calls += 1
         if image.width * image.height > 22_000_000:
             raise ValueError("Слишком большое изображение")
         image.thumbnail((2700, 2700))
-        out = io.BytesIO()
-        image.convert("RGB").save(out, format="PNG")
+        from .ocr_orientation import (
+            orientation_candidates, recognition_quality, weak_recognition,
+            needs_orientation_retry, better_recognition,
+        )
         cmd = [
-            "tesseract",
-            "stdin",
-            "stdout",
-            "--tessdata-dir",
-            str(DATA),
-            "-l",
-            "rus",
-            "--psm",
-            "6",
-            "-c",
-            "tessedit_create_tsv=1",
+            "tesseract", "stdin", "stdout", "--tessdata-dir", str(DATA),
+            "-l", "rus", "--psm", "6", "-c", "tessedit_create_tsv=1",
         ]
         if not (DATA / "rus.traineddata").is_file():
-            self.warnings.add(ref + " · OCR не завершено: не установлен русский язык OCR")
+            self.warnings.add(ref + " · OCR не завершено: не установлены русские данные OCR")
             return 0
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=out.getvalue(),
-                capture_output=True,
-                timeout=min(18, remaining),
-                check=True,
-                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
-            )
-        except (subprocess.SubprocessError, OSError):
-            self.warnings.add(ref + " · OCR не завершено: проверьте оригинал")
-            return 0
-        # TSV confidence describes recognition, not factual correctness.
-        groups = {}
-        for row in proc.stdout.decode().splitlines()[1:]:
-            parts = row.split("\t", 11)
-            if len(parts) != 12 or parts[0] != "5" or not parts[11].strip():
-                continue
-            groups.setdefault(tuple(parts[1:5]), []).append(
-                (parts[11], float(parts[10]))
-            )
+        # Multiple candidate orientations share the old per-image time cap and
+        # each attempt is charged to the existing worker OCR call budget.
+        image_deadline = min(self.ocr_deadline, time.monotonic() + 18)
+        groups, quality = {}, (0., 0., 0)
+        for attempt, angle in enumerate(orientation_candidates(image)):
+            remaining = image_deadline - time.monotonic()
+            if self.ocr_calls >= 12 or remaining < 2:
+                break
+            if attempt and not needs_orientation_retry(quality):
+                break
+            # Third orientation is only a last chance for truly weak OCR.
+            if attempt >= 2 and not weak_recognition(quality):
+                break
+            oriented = image.rotate(angle, expand=True) if angle else image
+            out = io.BytesIO()
+            oriented.convert("RGB").save(out, format="PNG")
+            remaining = image_deadline - time.monotonic()
+            if remaining <= 1:
+                break
+            self.ocr_calls += 1
+            try:
+                proc = subprocess.run(
+                    cmd, input=out.getvalue(), capture_output=True,
+                    timeout=remaining, check=True,
+                    env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+                )
+            except (subprocess.SubprocessError, OSError):
+                if not groups:
+                    self.warnings.add(ref + " · OCR не завершено: проверьте оригинал")
+                break
+            candidate = {}
+            # TSV confidence describes recognition, not factual correctness.
+            for row in proc.stdout.decode().splitlines()[1:]:
+                parts = row.split("\t", 11)
+                if len(parts) != 12 or parts[0] != "5" or not parts[11].strip():
+                    continue
+                candidate.setdefault(tuple(parts[1:5]), []).append((parts[11], float(parts[10])))
+            candidate_quality = recognition_quality(candidate)
+            if not attempt or better_recognition(candidate_quality, quality):
+                groups, quality = candidate, candidate_quality
+        weak = weak_recognition(quality)
+        if weak:
+            self.warnings.add(ref + " · низкая уверенность OCR: текст прочитан ненадёжно, сверьте оригинал")
         for n, words in enumerate(groups.values(), first):
             loc = f"{ref} · {n}"
-            self.line(loc, " ".join(word for word, _ in words))
-            if min(conf for _, conf in words) < 75:
+            self.line(loc, " ".join(word for word, _ in words), extract_pairs=not weak)
+            if weak or min(conf for _, conf in words) < 75:
                 self.uncertain.append(loc)
         return len(groups)
 
