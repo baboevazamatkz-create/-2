@@ -251,7 +251,7 @@ def visible_draft_mark(z):
     return False
 
 
-def mark_document_draft(data):
+def mark_document_draft(data, *, provenance=""):
     """Keep existing letterhead graphics, while every issued file is an unsigned draft."""
     document = Document(io.BytesIO(data))
     seen = set()
@@ -266,16 +266,22 @@ def mark_document_draft(data):
             if part in seen:
                 continue
             seen.add(part)
-            if any(re.match(r"^\s*черновик(?:\s*[·:—-]|\s*$)", line.text, re.I)
-                   for line in header.paragraphs):
-                continue
-            first = header.paragraphs[0] if header.paragraphs else None
-            # Never replace an existing graphics-only or branded paragraph.
-            line = first if first is not None and not first.runs and not first.text.strip() else header.add_paragraph()
-            run = line.add_run("ЧЕРНОВИК · для проверки")
-            run.bold = True
-            run.font.size = Pt(8)
-            run.font.color.rgb = RGBColor(90,90,90)
+            if not any(re.match(r"^\s*черновик(?:\s*[·:—-]|\s*$)", line.text, re.I)
+                       for line in header.paragraphs):
+                first = header.paragraphs[0] if header.paragraphs else None
+                # Never replace an existing graphics-only or branded paragraph.
+                line = first if first is not None and not first.runs and not first.text.strip() else header.add_paragraph()
+                run = line.add_run("ЧЕРНОВИК · для проверки")
+                run.bold = True
+                run.font.size = Pt(8)
+                run.font.color.rgb = RGBColor(90,90,90)
+            # The single draft label applies to the complete document.
+            # Distinguish image-based identity from native-card person
+            # proof without repeating a [НЕ ПРОВЕРЕНО] marker in each field.
+            if provenance and not any(line.text == provenance for line in header.paragraphs):
+                run = header.add_paragraph().add_run(provenance)
+                run.font.size = Pt(8)
+                run.font.color.rgb = RGBColor(90,90,90)
     marked = io.BytesIO()
     document.save(marked)
     result = marked.getvalue()
@@ -402,7 +408,14 @@ def render(con, p, draft):
             mapped_missing=(draft["type"] == "custom" and bool(source.get("tableDerived"))),
             blank_missing={s["key"] for s in slots if s["key"]},
         )
-    data = mark_document_draft(data)
+    own_image = bool(draft.get("letterAddressee", {}).get("ownImageProof"))
+    executive_image = (draft.get("letterExecutive", {}).get("provisional", {})
+                       .get("ownIdentity", {}).get("method") == "image-native-pair")
+    provenance = ("Принадлежность шапки и адресат — OCR" if own_image else
+                  "Принадлежность шапки — OCR" if executive_image else "")
+    if executive_image:
+        provenance += "; имя руководителя — нативная карточка"
+    data = mark_document_draft(data, provenance=provenance)
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)
         marked = Document(io.BytesIO(data))

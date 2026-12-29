@@ -817,6 +817,7 @@ def assemble(p, order):
             graph.company,
             fields,
             template_id,
+            "clean-blank-fields-and-source-provenance-v2",
             template and template["revision"],
             *([template["orderDerived"]["fingerprint"]] if template and template.get("derivedOrder") else []),
             *([template["tableDerived"]["fingerprint"], template["tableDerived"].get("fieldMap", []), MAPPED_MISSING_POLICY] if template and template.get("derivedTable") else []),
@@ -859,7 +860,10 @@ def assemble(p, order):
     if executive.get("provisional", {}).get("inCell") and not fields.get("Подписант"):
         displayed["Подписант"]={"value":executive["provisional"]["value"]}
     displayed.update({k: {'value': v["value"]} for k, v in mapped_plan_values.get('slots', {}).items()})
-    body = error if shared_invalid else fill(text, displayed, blank_missing=bool(template))
+    # Even a legacy partial/builtin preview uses empty missing fields.
+    # Pending source values remain separately attributed in its advisory
+    # registry and, when enabled, the verified Word appendix.
+    body = error if shared_invalid else fill(text, displayed, blank_missing=True)
     if not body:
         body = error
     return {

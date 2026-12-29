@@ -76,13 +76,16 @@ class NativeFormHoldout(unittest.TestCase):
         section.first_page_header.paragraphs[0].text='Фирменный первый лист'
         section.even_page_header.paragraphs[0].text='Фирменный чётный лист'
         b=io.BytesIO(); d.save(b)
-        result=mark_document_draft(b.getvalue())
-        out=Document(io.BytesIO(mark_document_draft(result)))
+        provenance='Принадлежность шапки — OCR; имя руководителя — нативная карточка'
+        result=mark_document_draft(b.getvalue(),provenance=provenance)
+        out=Document(io.BytesIO(mark_document_draft(result,provenance=provenance)))
         sec=out.sections[0]
         for h, label in [(sec.header,'Фирменный колонтитул Маяк'),(sec.first_page_header,'Фирменный первый лист'),(sec.even_page_header,'Фирменный чётный лист')]:
             lines=[p.text for p in h.paragraphs]
             self.assertIn(label,lines)
             self.assertEqual(lines.count('ЧЕРНОВИК · для проверки'),1)
+            self.assertEqual(lines.count(provenance),1)
+            self.assertNotIn('[НЕ ПРОВЕРЕНО]','\n'.join(lines))
 
 if __name__=='__main__':
     unittest.main()
