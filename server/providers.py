@@ -113,7 +113,10 @@ def unpack(protocol, data):
             if block["type"] != kind or not isinstance(block["text"], str):
                 raise ValueError("non-text content")
             parts.append(block["text"])
-        return "\n".join(parts)
+        # Content parts are ordered pieces of the same assistant text. A
+        # separator could corrupt a JSON key, quoted string or numeric token
+        # that a compatible endpoint split across its response parts.
+        return "".join(parts)
 
     if protocol == "anthropic":
         complete(data.get("stop_reason"), {"end_turn", "stop_sequence"})

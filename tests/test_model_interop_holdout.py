@@ -110,13 +110,21 @@ class ModelInterop(unittest.TestCase):
         for protocol in ("chat", "anthropic", "responses"):
             key = self.connector(protocol)
             response = self.envelope(protocol, self.proposal)
+            # A compatible response may split text mid-JSON token. Preserve
+            # the exact visible text across content parts, without adding a
+            # newline or adopting reasoning blocks.
+            first, second = self.proposal[:5], self.proposal[5:]
             if protocol == "chat":
                 response["choices"][0]["message"]["content"] = [
-                    {"type": "text", "text": self.proposal}
+                    {"type": "text", "text": first}, {"type": "text", "text": second}
                 ]
             elif protocol == "anthropic":
-                response["content"].insert(0, {"type": "thinking", "thinking": "not a proposition"})
+                response["content"] = [{"type": "thinking", "thinking": "not a proposition"},
+                                       {"type": "text", "text": first}, {"type": "text", "text": second}]
             else:
+                response["output"][0]["content"] = [
+                    {"type": "output_text", "text": first}, {"type": "output_text", "text": second}
+                ]
                 response["output"].insert(0, {"type": "reasoning", "summary": []})
             with self.subTest(protocol=protocol), self.transport(protocol, response):
                 result = self.command(key).raise_for_status().json()
