@@ -71,6 +71,7 @@ class ContractTermsScans(unittest.TestCase):
 
     def test_actual_question_and_cost_are_not_contract_terms(self):
         for q in ("Когда фактически выполнены работы по договору?",
+                  "Когда производится оплата при выставлении счета позднее установленного срока?",
                   "Сколько стоили работы по договору?",
                   "Какая общая цена по договору?",
                   "Составь письмо о сроках выполнения работ по договору"):
@@ -150,6 +151,116 @@ class ContractTermsScans(unittest.TestCase):
         self.assertNotIn("0,02%",r["answer"])
         self.assertNotIn("3%",r["answer"])
         self.assertEqual({s["doc"] for s in r["sources"]},{"scan"})
+
+
+class DirectContractClauseHoldouts(unittest.TestCase):
+    def test_schedule_anchor_beats_cross_reference_remedy_and_other_duties(self):
+        d=scanned("Договор строительного подряда № СЛ-22",
+                  "2.1.1. Начало выполнения работ: с даты подписания договора;",
+                  "2.1.2. Окончание выполнения работ: 9 недель с момента подписания договора.",
+                  "4.3. До даты окончания выполнения работ, указанной в пункте 2.1.2, подрядчик обязан",
+                  "вернуть временные пропуска не позднее 4 календарных дней после завершения работ.",
+                  "5.4. Нарушение начального и конечного сроков выполнения работ более чем на 43 дня",
+                  "дает заказчику право отказаться от договора.",
+                  "6.2. По окончании выполнения работ подрядчик в течение 5 рабочих дней передает документы.",
+                  "6.3. Подрядчик обязан согласовать оборудование за 15 дней до начала работ.")
+        for q,want,refs in (
+            ("Когда начало работ по договору?","с даты подписания договора",["Стр. 1 · 2"]),
+            ("Когда окончание работ по договору?","9 недель",["Стр. 1 · 3"]),
+            ("Какой срок выполнения работ по договору?","9 недель",["Стр. 1 · 3"]),
+        ):
+            r=readout(graph([d],q))
+            self.assertEqual(r["kind"],"answer",r)
+            self.assertIn(want,r["answer"])
+            self.assertEqual([s["ref"] for s in r["sources"]],refs)
+            self.assertNotIn("43 дня",r["answer"])
+            self.assertNotIn("пропуска",r["answer"])
+
+    def test_distinct_direct_work_deadlines_remain_ambiguous(self):
+        d=scanned("Договор подряда № ЦО-13",
+                  "2.1. Окончание работ: 12.05.2029.",
+                  "2.2. Работы должны быть завершены не позднее 19.06.2029.",
+                  "2.3. По завершении работ подрядчик обязан передать ключи в течение 3 дней.")
+        r=readout(graph([d],"Когда окончание работ по договору?"))
+        self.assertEqual(r["kind"],"clarify",r)
+        self.assertIn("12.05.2029",r["answer"])
+        self.assertIn("19.06.2029",r["answer"])
+        self.assertNotIn("3 дней",r["answer"])
+
+    def test_performed_work_payment_not_actual_fact_and_exact_clause_conditions(self):
+        d=scanned("Договор строительного подряда № РО-49",
+                  "3.2.1. Расчет за фактически выполненные работы производится в течение 21 (двадцати одного) рабочих дней с даты",
+                  "подписания акта приемки оборудования и отчета монтажной организации,",
+                  "предъявления счета и исполнительной схемы на основании счета, выставленного",
+                  "исполнителем.",
+                  "3.2.2. Непредвиденные работы оплачиваются за фактически выполненные работы. Объем работ,",
+                  "выполняемый исполнителем, должен предварительно согласовываться за 8 календарных дней до поставки.",
+                  "3.3. Аванс перечисляется в течение 4 банковских дней.")
+        r=readout(graph([d],"В какой срок оплачиваются фактически выполненные работы по договору?"))
+        self.assertEqual(r["kind"],"answer",r)
+        self.assertIn("21 (двадцати одного) рабочих дней",r["answer"])
+        self.assertIn("исполнительной схемы",r["answer"])
+        self.assertNotIn("8 календарных",r["answer"])
+        self.assertNotIn("4 банковских",r["answer"])
+        self.assertEqual([s["ref"] for s in r["sources"]],[f"Стр. 1 · {i}" for i in range(2,6)])
+        self.assertIsNone(request("Когда фактически оплачены работы по договору?"))
+        self.assertIsNone(request("Когда оплачены работы по договору?"))
+        self.assertEqual(request("Когда должны быть завершены работы по договору?")["topic"],"end")
+
+    def test_other_sentence_date_cannot_supply_payment_deadline(self):
+        d=scanned("Договор подряда № АС-42",
+                  "4.1. Оплата производится по счету № 17. Выполнение работ завершится 11.06.2029.")
+        r=readout(graph([d],"Какой срок оплаты по договору?"))
+        self.assertEqual(r["kind"],"clarify",r)
+        self.assertFalse(r["sources"])
+
+    def test_guarantee_provision_distinct_from_clause_number_validity_and_replacement(self):
+        d=scanned("Договор строительного подряда № АП-47",
+                  "5.6.27. Предоставить заказчику банковские гарантии в соответствии с разделом 9 договора.",
+                  "3.4. Подрядчик обязан в течение 18 (восемнадцати) календарных дней с даты, следующей за датой начала",
+                  "выполнения работ, указанной в пункте 2.1.1 договора, предоставить заказчику банковскую гарантию надлежащего",
+                  "исполнения договора.",
+                  "6.8. Срок действия банковской гарантии — 40 календарных дней после завершения работ.",
+                  "6.9. Подрядчик обязан предоставить новую банковскую гарантию в течение 6 рабочих дней.")
+        r=readout(graph([d],"В какой срок по договору необходимо предоставить банковскую гарантию?"))
+        self.assertEqual(r["kind"],"answer",r)
+        self.assertIn("18 (восемнадцати) календарных дней",r["answer"])
+        self.assertNotIn("5.6.27",r["answer"])
+        self.assertNotIn("40 календарных",r["answer"])
+        self.assertNotIn("6 рабочих",r["answer"])
+        self.assertEqual([s["ref"] for s in r["sources"]],[f"Стр. 1 · {i}" for i in (3,4,5)])
+
+    def test_arbitrary_named_obligation_does_not_fall_back_to_work_deadline(self):
+        d=scanned("Договор подряда № МХ-63",
+                  "2.1. Окончание работ: 12.10.2029.",
+                  "5.1. Подрядчик обязан представить заказчику исполнительную документацию в течение 7 рабочих дней после приемки работ.",
+                  "5.2. Подрядчик должен предоставить паспорт оборудования в течение 3 календарных дней.")
+        r=readout(graph([d],"В какой срок по договору необходимо предоставить исполнительную документацию?"))
+        self.assertEqual(r["kind"],"answer",r)
+        self.assertIn("7 рабочих дней",r["answer"])
+        self.assertNotIn("12.10.2029",r["answer"])
+        self.assertNotIn("3 календарных",r["answer"])
+        r=readout(graph([d],"В какой срок по договору нужно предоставить протокол замеров?"))
+        self.assertEqual(r["kind"],"clarify",r)
+        self.assertFalse(r["sources"])
+
+    def test_generic_penalty_multiple_parenthetical_rates_and_fixed_fine(self):
+        d=scanned("Договор поставки № ПЛ-52",
+                  "7.1. За просрочку оплаты заказчик уплачивает неустойку в размере",
+                  "0,08 (ноль целых восемь сотых) процента от просроченной суммы за каждый день просрочки.",
+                  "7.2. Поставщик обязан уплатить пеню в размере 0,16 (ноль целых шестнадцать сотых) процента",
+                  "от стоимости поставки за каждый день просрочки.",
+                  "7.3. Поставщик уплачивает штраф в размере",
+                  "23 000 (двадцати трех тысяч) рублей за нарушение упаковки.")
+        r=readout(graph([d],"Какой размер неустойки по договору?"))
+        self.assertEqual(r["kind"],"clarify",r)
+        for value in ("0,08","0,16","23 000"):
+            self.assertIn(value,r["answer"])
+        r=readout(graph([d],"Какая неустойка за просрочку оплаты по договору?"))
+        self.assertEqual(r["kind"],"answer",r)
+        self.assertIn("0,08",r["answer"])
+        self.assertNotIn("0,16",r["answer"])
+        self.assertNotIn("23 000",r["answer"])
 
 
 class ContractTermsHttp(unittest.TestCase):
