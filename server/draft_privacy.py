@@ -443,6 +443,34 @@ _TYPED_DATE_PREFIX = re.compile(
 )
 
 
+def _empty_compound_typed_value(original):
+    """Recognise only a chain of empty markers with literal matching labels.
+
+    Removing every marker first turns a compact clean line such as
+    'Материал: {{Материал}} · партия {{Партия}}' into 'Материал: · партия'.
+    Never suppress a real value before, between or after markers: intervening
+    text must be punctuation or an exact known label for the *next* slot.
+    """
+    from .extraction import ALIASES
+
+    parts = re.split(r"[:=]", original, maxsplit=1)
+    if len(parts) != 2:
+        return False
+    value = parts[1]
+    markers = list(forms.SLOT.finditer(value))
+    if not markers or re.search(r"\w", value[:markers[0].start()]):
+        return False
+    for previous, marker in zip(markers, markers[1:]):
+        fragment = value[previous.end():marker.start()].strip(" 	.·;,:–—-№/()")
+        if not re.search(r"\w", fragment):
+            continue
+        target = (marker[1] or marker[2] or "").strip().lower()
+        label = ALIASES.get(fragment.lower())
+        if not label or ALIASES.get(target) != label:
+            return False
+    return not re.search(r"\w", value[markers[-1].end():])
+
+
 def verify_direct_typed(raw):
     """A confirmed source is still not proof of a new act/offer's actuals.
 
@@ -456,7 +484,8 @@ def verify_direct_typed(raw):
                 continue
             root = forms.xml(z.read(part))
             for p in root.iter(W + "p"):
-                line = forms.SLOT.sub("", forms.content(p)).strip()
+                original = forms.content(p)
+                line = forms.SLOT.sub("", original).strip()
                 if not line:
                     continue
                 # Static column captions and normative references remain
@@ -468,7 +497,7 @@ def verify_direct_typed(raw):
                 literal |= bool(_TYPED_DATE_PREFIX.search(line) and _LITERAL_DATE.search(line))
                 if _TYPED_VALUE.match(line):
                     value = re.split(r"[:=]", line, maxsplit=1)[-1]
-                    literal |= bool(re.search(r"[\w]", value))
+                    literal |= bool(re.search(r"[\w]", value) and not _empty_compound_typed_value(original))
                 # Distinct label/value cells that contain a measurement
                 # must not bypass the check by their physical separation.
                 if re.search(r"\d", line):
