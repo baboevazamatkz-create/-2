@@ -582,6 +582,11 @@ def search_result(con, graph, principal, model_proposal=()):
     contract_result = contractual_timing(con, graph)
     if contract_result is not None:
         return contract_result
+    from .certificate_clause import lookup as certificate_number
+    certificate = certificate_number(graph)
+    if certificate is not None:
+        kind,answer,sources=certificate
+        return Result(kind=kind,intent="search",answer=answer,sources=sources,method="Локально · номер сертификата")
     lookup = source_lookup.parse(graph.query)
     # A direct certificate-ID or explicit dimensional document request is a
     # literal source lookup, not an inferred work/material/party relationship.
