@@ -828,7 +828,7 @@ export function DraftView({ id }: { id: string }) {
               <strong>{item.key}: {item.value}</strong>
               {item.basisType === 'request' ? <small>Из поручения, не факт выполнения</small> :
                 <button className="source" onClick={() => open({type:'document',id:item.doc,ref:item.ref})}>
-                  ПРОЕКТ · {item.name} · {item.ref}
+                  {item.sourceType==='contract' ? 'ДОГОВОР · не проверено' : item.sourceType==='cover' ? 'ТИТУЛ РД · сверить' : 'ПРОЕКТ · не факт'} · {item.name} · {item.ref}
                 </button>}
             </div>)}
           </div>}
@@ -888,8 +888,8 @@ export function DraftView({ id }: { id: string }) {
                 <button className="source" onClick={()=>open({type:'document',id:d.mappedParticipants!.slots![k].doc,ref:d.mappedParticipants!.slots![k].ref})}>{d.mappedParticipants.slots[k].name} · {d.mappedParticipants.slots[k].ref}</button>
               </div>}
               {!v && d.mappedPlan?.slots?.[k] && <div className="notice">
-                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : 'ПРОЕКТ · не факт'}</b>
-                <span>{d.mappedPlan.slots[k].value}</span>
+                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : d.mappedPlan.slots[k].sourceType === 'cover' ? 'ТИТУЛ РД · сверить' : 'ПРОЕКТ · не факт'}</b>
+                <span>{d.mappedPlan.slots[k].value}{d.mappedPlan.slots[k].partialAddress && '; адрес не подтверждён'}</span>
               </div>}
               {v?.confirmed && (
                 <small>
