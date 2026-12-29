@@ -168,7 +168,7 @@ def select_form(graph, order):
             len(orgs) != 1 or (graph.p.get("own") or graph.company) not in orgs
         ):
             continue
-        if kind == "offer" and not correspondence.own_scope_document(graph,d):
+        if kind == "offer" and not correspondence.own_layout_document(graph,d):
             # Never infer the vendor/other participant's commercial form
             # from an organization-scope tag alone.
             continue
@@ -186,7 +186,7 @@ def select_form(graph, order):
         # Multiple incompatible own blanks retain the same rank and clarify;
         # an explicitly selected file is resolved by ID below as before.
         if kind == "aosr":
-            own_blank = (correspondence.own_scope_document(graph,d)
+            own_blank = (correspondence.own_layout_document(graph,d)
                          and d["status"] == "confirmed" and not d.get("facts")
                          and bool(d.get("slots")) and not d.get("warnings")
                          and all(s.get("key") and s.get("raw","").startswith(("{{","[[","_"))
@@ -194,7 +194,7 @@ def select_form(graph, order):
                          and table_sample._plausible(d,order["query"]))
             priority=(priority[0],0 if own_blank else priority[1]+1)
         org_priority = 0 if (
-            correspondence.own_scope_document(graph, d) or (
+            correspondence.own_layout_document(graph, d) or (
                 d["scope"] == "organization"
                 and (graph.p.get("own") or graph.company) in d["blocks"]
             )

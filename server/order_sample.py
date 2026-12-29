@@ -74,7 +74,7 @@ def candidates(graph):
     out=[]
     for d in graph.p["docs"]:
         if (d["id"] in replaced or d.get("shared") or d["status"] not in {"review","confirmed"}
-                or not correspondence.own_scope_document(graph,d) or not d["name"].lower().endswith(".docx")):
+                or not correspondence.own_specimen_document(graph,d) or not d["name"].lower().endswith(".docx")):
             continue
         rows=[r["text"] for r in (d.get("layout") or d.get("lines",[]))[:220]]
         plausible=any(ORDER_TITLE.match(t) or DIRECTIVE.fullmatch(t) for t in rows)

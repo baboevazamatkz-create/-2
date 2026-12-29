@@ -713,8 +713,16 @@ def execute(
             )
     result = Result(intent=intent, kind="draft", method=method)
     if intent in TITLES:
+        stale_letter = False
+        if (intent == "correspondence" and letter_attempted and active and not cmd.task
+                and active["type"] == intent and norm(active["query"]) == norm(q)
+                and active.get("autoDraft") and not active.get("paused")):
+            current_graph = Evidence(p, q, active["block"], active.get("organization", ""))
+            current_form, _, current_error, _ = select_form(current_graph, active)
+            stale_letter = bool(current_error or not letter_drafting.current(
+                current_graph, current_form, active.get("correspondenceText", ""), active["autoDraft"]))
         if (
-            not active
+            not active or stale_letter
             or active["type"] != intent
             or norm(active["query"]) != norm(q)
             or ((confirmed_form or correspondence_template or table_template) and active.get("template") != (confirmed_form or correspondence_template or table_template))

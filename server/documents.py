@@ -46,7 +46,8 @@ def ordinary_stationery(d):
     if not d["name"].lower().endswith(".docx") or d.get("scope") != "organization":
         return False
     rows = d.get("layout", [])
-    body = [r["text"].strip() for r in rows if r["ref"].startswith("Абзац") and r["text"].strip()]
+    body = [r["text"].strip() for r in rows if r["ref"].startswith("Абзац") and " · ячейка" not in r["ref"] and r["text"].strip()]
+    cells = [r["text"].strip() for r in rows if " · ячейка" in r["ref"] and r["text"].strip()]
     frame = [r["text"].strip() for r in rows if "колонтитул" in r["ref"].lower() and r["text"].strip()]
     if re.search(r"\b(?:приказ|доверенност|договор|акт|протокол|график|смет|сертификат|паспорт|ведомост|входящ|образец|архивн)\w*", d["name"], re.I):
         return False
@@ -54,14 +55,22 @@ def ordinary_stationery(d):
     # previous letter, contract, order or act. Fixed form labels and standard
     # placeholders are allowed; arbitrary prose is not.
     label = re.compile(
-        r"^(?:исходящая корреспонденция|бланк(?: письма)?|письмо|"
+        r"^(?:исходящая корреспонденция|(?:фирменный )?бланк(?: письма)?|письмо|"
         r"(?:исх(?:одящий)?\.?|вх\.?|номер|№|дата|адресат|кому|от кого|"
         r"тема|подпись|подписант|исполнитель|контакт(?:ы)?|тел(?:ефон)?\.?|"
         r"руководитель|директор|генеральный директор)\s*[:№._—– -]*"
         r"(?:\{\{[^{}]+\}\}|\[\[[^\[\]]+\]\]|_+|[ .№—–-]*)?)$",
         re.I,
     )
-    if any(not label.fullmatch(t) and not re.fullmatch(r"\{\{[^{}]+\}\}|\[\[[^\[\]]+\]\]|_+", t) for t in body):
+    def fixed(t):
+        return label.fullmatch(t) or re.fullmatch(r"\{\{[^{}]+\}\}|\[\[[^\[\]]+\]\]|_+", t)
+    if any(not fixed(t) for t in body):
+        return False
+    # A compact static form designation in a table is layout, not prose.
+    # Require uppercase words joined by hyphens; arbitrary dates, names,
+    # signatures, amounts and narrative text are not accepted as such codes.
+    code = re.compile(r"[A-ZА-ЯЁ]{2,16}(?:-[A-ZА-ЯЁ]{2,16}){1,4}-[0-9]{4,12}")
+    if any(not fixed(t) and not (code.fullmatch(t) and {"FORM", "БЛАНК", "ФОРМА", "ШАБЛОН"}.intersection(t.split("-"))) for t in cells):
         return False
     slots = d.get("slots", [])
     explicit = [s for s in slots if s["key"] == "Текст письма"]

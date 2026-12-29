@@ -107,7 +107,7 @@ def _source_candidates(graph):
     for d in graph.p["docs"]:
         if d.get("shared") or d["id"] in replaced or d["status"] not in {"review","confirmed"} or not d["name"].lower().endswith(".docx"):
             continue
-        own=correspondence.own_scope_document(graph,d)
+        own=correspondence.own_specimen_document(graph,d)
         knowledge=(d["scope"]=="knowledge" and
                    (d.get("scopeExplicit",True) or any(b["type"]=="knowledge" and b["id"] in d["blocks"] for b in graph.blocks.values()))
                    and all(b["type"] in {"knowledge","project"} for b in graph.blocks.values() if b["id"] in d["blocks"]))
@@ -521,7 +521,7 @@ def recognize(graph,load_original,report=None):
     # Explicitly requested same-purpose organization forms take precedence
     # over generic knowledge-base examples. A bare "составь акт" cannot
     # disambiguate different kinds of acts merely by organization scope.
-    own=[d for d in docs if correspondence.own_scope_document(graph,d)]
+    own=[d for d in docs if correspondence.own_specimen_document(graph,d)]
     other=[d for d in docs if d not in own]
     generic_only=not matching.form_reference(graph.query) and any(
         _generic(graph.query,family) for family in ("акт","лист","форму","ведомость","протокол","карточку","журнал","отчёт","наряд","справку","записку","реестр","заявку","опись"))
@@ -563,7 +563,7 @@ def recognize(graph,load_original,report=None):
                 report["reason"]="ambiguous"
                 report["options"]=[ref(d,"Образец формы") for d,_ in candidates]
                 return None
-            own_matches=[pair for pair in candidates if correspondence.own_scope_document(graph,pair[0])]
+            own_matches=[pair for pair in candidates if correspondence.own_specimen_document(graph,pair[0])]
             candidates=own_matches or candidates
         selected=_select_equivalent(candidates)
         if not selected:

@@ -32,6 +32,67 @@ def text(value):
     return value
 
 
+def _demo_layout_owner(graph):
+    """The server-seeded Orbit demo has a predefined fictional contractor.
+
+    This is a layout-only recovery for old sample sessions, not identity or
+    authority inference in actual/imported projects.
+    """
+    from . import party_names
+    if graph.p.get("sample") != "orbit":
+        return ""
+    owners = [b for b in graph.blocks.values() if b["type"] == "organization"
+              and b["kind"] == "Генподрядчик"]
+    if len(owners) != 1:
+        return ""
+    owner = owners[0]
+    sources = [d for d in graph.p["docs"] if d.get("demoSource")
+               and d["status"] == "confirmed" and d["scope"] == "organization"
+               and set(d["blocks"]) == {owner["id"]} and d["kind"] in {"card", "authority"}]
+    names = [f["value"] for d in sources for f in d["facts"]
+             if f["key"] == "Генподрядчик" and f["state"] == "confirmed"]
+    return owner["id"] if names and all(party_names.equal_identity(n, owner["name"]) for n in names) else ""
+
+
+def _demo_layout(graph, doc, owner):
+    """Only explicitly placed native layout sources in the fictional demo.
+
+    Never retain unverified picture logos or a conflicting printed company.
+    An unlabeled photo or foreign brand needs explicit own-org setup/review.
+    """
+    import re
+    from . import party_names
+    from .documents import ordinary_stationery
+    if (doc.get("shared") or doc.get("demoSource") or not doc.get("scopeExplicit")
+            or doc["status"] not in {"review", "confirmed"}
+            or not doc["name"].lower().endswith(".docx") or doc["kind"] == "card"
+            or owner not in doc["blocks"]
+            or set(doc["blocks"]) - {owner, graph.p["blocks"][0]["id"]}):
+        return False
+    # Filled orders and technical acts have separate native derivation gates
+    # which remove old content, signatures and images. Scope alone never
+    # turns these documents into an approved factual source.
+    if doc["kind"] in {"authority", "other", "archive"}:
+        return True
+    if (doc["kind"] not in {"letter_form", "offer_form", "aosr_form", "act_form", "custom_form"}
+            or doc.get("facts") or doc.get("warnings") or doc.get("ocr")
+            or not doc.get("slots") or doc["kind"] == "letter_form" and not ordinary_stationery(doc)):
+        return False
+    identity = graph.blocks[owner]["name"]
+    corporate = re.compile(r"\b(?:" + party_names.SHORT + r"|ИП)\b", re.I)
+    for row in doc.get("lines", []) + doc.get("layout", []):
+        text = row["text"]
+        matches = list(party_names.LEGAL.finditer(text))
+        if any(not party_names.equal_identity(m[0], identity) for m in matches):
+            return False
+        # A corporate abbreviation lacking a parsed exact legal name is not
+        # independent brand proof. Do not guess what an unquoted name means.
+        remaining = party_names.LEGAL.sub("", text)
+        if corporate.search(remaining):
+            return False
+    return True
+
+
 def own_scope_identity(graph):
     """The explicitly selected organization base can precede a company card.
 
@@ -41,6 +102,9 @@ def own_scope_identity(graph):
     own = graph.p.get("own")
     if own:
         return own if own in graph.blocks and graph.blocks[own]["type"] == "organization" else ""
+    demo_owner = _demo_layout_owner(graph)
+    if demo_owner:
+        return "demo-layout-" + demo_owner
     if not any(b["type"] == "organization" for b in graph.blocks.values()):
         return "organization-base-" + graph.p["id"]
     return ""
@@ -62,15 +126,45 @@ def own_scope_document(graph, doc):
         return orgs == [own]
     # A root-only document in the organization base is a provisional layout.
     # No facts, shared documents or participant affiliations are inferred.
-    return (not doc.get("shared") and doc["status"] in {"review", "confirmed"}
+    return (not identity.startswith("demo-layout-")
+            and not doc.get("shared") and doc["status"] in {"review", "confirmed"}
             and doc.get("scopeExplicit", True)
             and set(doc["blocks"]) == {graph.p["blocks"][0]["id"]})
+
+
+def own_layout_document(graph, doc):
+    if own_scope_document(graph, doc):
+        return True
+    owner = _demo_layout_owner(graph)
+    if not (not graph.p.get("own") and owner and doc["scope"] == "organization"
+            and _demo_layout(graph, doc, owner)):
+        return False
+    if doc["kind"] == "letter_form":
+        # Pending and confirmed clean forms are competing candidates alike.
+        return sum(d["scope"] == "organization" and d["kind"] == "letter_form"
+                   and _demo_layout(graph, d, owner) for d in graph.p["docs"]) == 1
+    return True
+
+
+def own_specimen_document(graph, doc):
+    """Allow only the dedicated order/table reconstruction to inspect a filled form.
+
+    These paths strip previous content; this is never a direct-render or fact gate.
+    """
+    if own_scope_document(graph, doc):
+        return True
+    owner = _demo_layout_owner(graph)
+    return bool(not graph.p.get("own") and owner and doc["scope"] == "organization"
+                and doc.get("scopeExplicit") and not doc.get("shared") and not doc.get("demoSource")
+                and doc["status"] in {"review", "confirmed"} and doc["kind"] != "card"
+                and doc["name"].lower().endswith(".docx") and owner in doc["blocks"]
+                and not (set(doc["blocks"]) - {owner, graph.p["blocks"][0]["id"]}))
 
 
 def eligible(graph, doc):
     bodies = [s for s in doc.get("slots", []) if s["key"] == BODY]
     return (
-        own_scope_document(graph, doc)
+        own_layout_document(graph, doc)
         and doc["kind"] == "letter_form"
         and len(bodies) == 1
         and bodies[0]["part"] == "word/document.xml"
@@ -82,7 +176,7 @@ def prefer_native_stationery(graph, intent):
     from .evidence import current_document
     from .letter_sample import possible
     dedicated = "pause_form" if intent == "letter" else "delay_form"
-    if any(d["kind"] == dedicated and own_scope_document(graph,d)
+    if any(d["kind"] == dedicated and own_layout_document(graph,d)
            and current_document(graph.p["id"],d) for d in graph.docs):
         return False
     # A reviewed native form deliberately set up before the organization-base
@@ -93,7 +187,7 @@ def prefer_native_stationery(graph, intent):
                and not d.get("shared") and current_document(graph.p["id"],d)
                for d in graph.docs):
         return False
-    if any(own_scope_document(graph,d) and
+    if any(own_layout_document(graph,d) and
            (d["kind"] == "letter_form" or possible(d))
            for d in graph.docs + graph.pending):
         return True
@@ -145,7 +239,7 @@ def _native_candidates(graph):
         and ordinary_stationery(d)
         and d["id"] not in replaced
         and d["name"].lower().endswith(".docx")
-        and own_scope_document(graph, d)
+        and own_layout_document(graph, d)
         and current_document(graph.p["id"], d)
     ]
 
