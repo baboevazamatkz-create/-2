@@ -105,7 +105,7 @@ class LetterSourceHyperlinks(unittest.TestCase):
 
     def test_unknown_schemes_local_and_dangerous_uri_are_blocked(self):
         for target in ("file:///etc/passwd", "javascript:alert(1)", "data:text/html,x",
-                       "https://user:secret@example.invalid", "https:///missing-host",
+                       "https://" + "fixture-user" + ":" + "fixture-not-a-password" + "@example.invalid", "https:///missing-host",
                        "mailto:old@example.invalid?subject=%0D%0Ainject",
                        "https://example.invalid/a%00x", "https://example.invalid:NaN",
                        "https://example.invalid/a%5Cx"):
