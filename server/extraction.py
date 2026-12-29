@@ -577,20 +577,32 @@ class Reader:
         # pdfplumber positions reflect page rotation. Render the same physical page.
         ox, oy = sheet.bbox[:2]
         regions = []
+        small = []
         for item in sheet.images:
             x0, y0, x1, y1 = item["x0"], item["top"], item["x1"], item["bottom"]
             x0, y0 = max(ox, x0), max(oy, y0)
             x1, y1 = min(ox+w, x1), min(oy+h, y1)
-            area = max(0, x1-x0) * max(0, y1-y0)
-            if area >= .08*w*h:
-                regions.append((area, (x0,y0,x1,y1)))
+            width, height = max(0, x1-x0), max(0, y1-y0)
+            area = width * height
+            bounds = (x0,y0,x1,y1)
+            # A short raster schedule, stamp or drawing legend need not cover
+            # 8% of the page to contain readable words. At the bounded render
+            # scale a normally printed line in an 80 x 18 pt region is worth
+            # attempting. Tiny graphics that may still contain words are
+            # reported as unread, never counted as fully read text.
+            if area >= .08*w*h or (width >= 80 and height >= 18):
+                regions.append((area, bounds))
+            elif width >= 20 and height >= 10:
+                small.append(bounds)
         if not regions:
-            self.warnings.add(ref + " · проверьте графику рядом с текстом")
+            self.warnings.add(ref + (" · графика не прочитана: область слишком мала для OCR" if small
+                                    else " · проверьте графику рядом с текстом"))
             return
         if len(regions) > 4:
             self.warnings.add(ref + " · OCR ограничено четырьмя крупными областями")
         rendered = None
         seen = []
+        covered = []
         number = len(text.splitlines()) + 1
         for area, bounds in sorted(regions, reverse=True)[:4]:
             x0,y0,x1,y1 = bounds
@@ -601,7 +613,7 @@ class Reader:
             # text layer for the scan. Never create competing OCR facts from it.
             if any(x0 <= (c["x0"]+c["x1"])/2 <= x1 and y0 <= (c["top"]+c["bottom"])/2 <= y1
                    for c in sheet.chars if c.get("text", "").strip()):
-                self.warnings.add(ref + " · графика пересекается с текстовым слоем: сверьте оригинал")
+                self.warnings.add(ref + " · графика не прочитана: область пересекается с текстовым слоем")
                 continue
             if rendered is None:
                 rendered = page.render(scale=min(2.6, 2600/max(w,h))).to_pil().copy()
@@ -612,7 +624,11 @@ class Reader:
             if not count:
                 self.warnings.add(ref + " · текст графической области не распознан")
             else:
+                covered.append(bounds)
                 self.warnings.add(ref + " · смешанная страница: текст и OCR графики, сверьте оригинал")
+        if any(not any(x0 >= a and y0 >= b and x1 <= c and y1 <= d for a,b,c,d in covered)
+               for x0,y0,x1,y1 in small):
+            self.warnings.add(ref + " · графика не прочитана: мелкая область вне распознанных частей")
 
     def read(self, ext, data, first_page=1, last_page=None):
         stream = io.BytesIO(data)

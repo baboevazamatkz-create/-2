@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw, ImageFont
 from server.extraction import Reader, DATA, extract
 
 
-def mixed_pdf():
+def mixed_pdf(placement="500 0 0 230 50 350", *, header_over_image=False):
     image = Image.new("RGB", (1100, 500), "white")
     font = ImageFont.truetype("arial.ttf" if sys.platform == "win32" else "DejaVuSans.ttf", 45)
     draw = ImageDraw.Draw(image)
@@ -16,7 +16,9 @@ def mixed_pdf():
     jpg = io.BytesIO()
     image.save(jpg, format="JPEG", quality=95)
     picture = jpg.getvalue()
-    stream = b"BT /F1 16 Tf 50 740 Td (Synthetic reference header) Tj ET\nq 500 0 0 230 50 350 cm /Im1 Do Q"
+    native = b"BT /F1 16 Tf 50 740 Td (Synthetic reference header) Tj ET"
+    raster = f"q {placement} cm /Im1 Do Q".encode("ascii")
+    stream = raster + b"\n" + native if header_over_image else native + b"\n" + raster
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -50,6 +52,29 @@ class MixedOCR(unittest.TestCase):
         self.assertEqual(target["state"], "pending")
         self.assertEqual(len({l["ref"] for l in result["lines"]}), len(result["lines"]))
         self.assertTrue(any("смешанная страница" in w for w in result["warnings"]))
+
+    def test_small_readable_raster_region_below_old_area_threshold(self):
+        # 220 x 100 pt is 4.5% of a letter-size sheet. The old 8% gate
+        # dropped an entire short scanned record while claiming complete PDF.
+        result = extract("small-mixed.pdf", mixed_pdf("220 0 0 100 50 350"))
+        self.assertTrue(result["ocr"])
+        party = next(f for f in result["facts"] if f["key"] == "Заказчик")
+        self.assertEqual(party["value"], "Учебный завод")
+        self.assertIn(party["ref"], {line["ref"] for line in result["lines"]})
+        self.assertEqual(result["pdf_coverage"]["incomplete"], [])
+
+    def test_overlap_and_too_small_text_regions_are_reported_incomplete(self):
+        for content in (
+            mixed_pdf("500 0 0 230 40 520", header_over_image=True),
+            mixed_pdf("50 0 0 15 50 350"),
+        ):
+            # Single reader, no expensive retry; visible native text preserved,
+            # but a skipped raster region must not count as complete coverage.
+            result = Reader().read("pdf", content)
+            self.assertTrue(any("Synthetic reference header" in l["text"] for l in result["lines"]))
+            self.assertEqual(result["pdf_coverage"]["incomplete"], [1])
+            self.assertTrue(any("графика не прочитана" in w for w in result["warnings"]))
+            self.assertFalse(any(f["key"] == "Заказчик" for f in result["facts"]))
 
     def test_api_upload_preserves_source(self):
         from test_shared_library import session, project, upload
