@@ -66,8 +66,10 @@ class DerivedTable(unittest.TestCase):
             for forbidden in (marker,"ПРЕЖНИЕ РАБОТЫ","СТАРЫЙ МАТЕРИАЛ","01.01.2020","OLD-123","Старое Имя"):
                 self.assertNotIn(forbidden,xml)
             self.assertIn(title,xml)
-            self.assertIn("⟦Объект⟧",xml)
-            self.assertIn("⟦Работы⟧",xml)
+            self.assertGreaterEqual(xml.count("[уточнить]"),2)
+            self.assertNotIn("⟦",xml)
+            self.assertIn("Объект",d["missing"])
+            self.assertIn("Работы",d["missing"])
             self.assertIn("(наименование объекта капитального строительства)",xml)
             self.assertIn("1. К освидетельствованию предъявлены следующие работы",xml)
         self.assertEqual(c.get(p+"/docs/"+src["id"]+"/file").content,raw)

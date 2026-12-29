@@ -3,6 +3,7 @@ import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-rea
 import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
+import { VisualTables } from './VisualTables'
 import { request, useApp, type Detail, type Fact, type Order, sharedOutputBlocked, readingIncomplete } from './model'
 
 function Scan({ doc, active }: { doc: Detail; active: string }) {
@@ -178,7 +179,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
     set((old) => old.map((f, j) => (j === i ? { ...f, ...patch } : f)))
   const startReading = async () => {
     if (!doc || dirty || readingBusy || jobActive) return
-    if (!window.confirm('Повторное чтение сохранит оригинал и историю, но снимет прежнее подтверждение данных и отзовёт ссылки на старую редакцию. Продолжить?')) return
+    if (!window.confirm('Повторное чтение сохранит оригинал и историю. Если появится новая редакция, прежние подтверждения данных и ссылки на старую редакцию будут отозваны. Продолжить?')) return
     setReadingBusy(true)
     try {
       const next = await request(base+'/docs/'+id+'/reread','POST',{revision:doc.revision})
@@ -262,10 +263,10 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
       </div>
       {reading && (
         <div className="notice">
-          {jobActive ? (reading.total ? `Повторное чтение: ${reading.processed} из ${reading.total} страниц. ` : 'Повторное чтение в очереди или выполняется. ') + 'Можно закрыть это окно; прежняя редакция действует до успешного завершения.'
-            : reading.state === 'completed' ? 'Повторное чтение завершено. Новые выдержки доступны; прежние подтверждения не перенесены.'
+          {jobActive ? (reading.total ? `Повторное чтение: ${reading.processed} из ${reading.total} страниц (запланировано к проверке). ` : 'Повторное чтение в очереди или выполняется. ') + 'Можно закрыть это окно; прежняя редакция действует до успешного завершения.'
+            : reading.state === 'completed' ? 'Повторное чтение завершено. ' + (reading.total ? `Проверено ${reading.processed} из ${reading.total} запланированных страниц. ` : '') + 'Новые выдержки доступны; прежние подтверждения не перенесены.'
             : reading.state === 'cancelled' ? 'Повторное чтение отменено. Прежняя редакция сохранена.'
-            : reading.error || 'Повторное чтение не завершено. Прежняя редакция сохранена.'}
+            : (reading.error || 'Повторное чтение не завершено. Прежняя редакция сохранена.') + (reading.total ? ` Проверено ${reading.processed} из ${reading.total} запланированных страниц.` : '')}
         </div>
       )}
       {nativeRevision && readingHistory.length > 0 && (
@@ -287,6 +288,7 @@ export function Review({ id, focus: citation, field }: { id: string; focus?: str
         <div className="original">
           <h3>Текст источника</h3>
           {/\.(png|jpe?g|pdf)$/i.test(doc.name) && <Scan doc={doc} active={active} />}
+          {nativeRevision && /\.pdf$/i.test(doc.name) && <VisualTables doc={doc} active={active} />}
           {doc.lines.map((l, i) => (
             <button
               key={i}
@@ -607,6 +609,7 @@ export function DraftView({ id }: { id: string }) {
             {d.autoDraft && <p role="status" className="notice">{d.autoDraft.edited
               ? 'Текст изменён после автоматического составления.'
               : d.autoDraft.neutral ? 'Нейтральный черновик составлен по точной теме, без утверждения фактов.'
+              : d.autoDraft.literal ? 'Черновик составлен из дословной просьбы пользователя, без подстановки фактов.'
                 : 'Локальная модель автоматически составила черновик по вашему поручению.'} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
             </p>}
             {!!d.autoDraft?.omittedTerms?.length && <p role="status" className="notice issue">Проверьте полноту поручения: в текст могли не войти {d.autoDraft.omittedTerms.join(', ')}.</p>}
@@ -620,7 +623,7 @@ export function DraftView({ id }: { id: string }) {
             </div>}
             {!d.correspondenceText && <p>Уточните тему и цель письма или введите текст ниже. Без проверяемой формулировки помощник не придумывает содержание.</p>}
             <button className="btn" disabled={!canSuggest} onClick={()=>void suggestWording()}>{suggesting?'Подбираем формулировку…':'Предложить нейтральную формулировку'}</button>
-            {!state.localPlannerEnabled && <small>Включите локальную модель в разделе «Три базы». Можно писать текст самостоятельно.</small>}
+            {!state.localPlannerEnabled && <small>Явную просьбу можно составить без модели. Для свободной формулировки включите локальную модель в разделе «Три базы» или введите текст самостоятельно.</small>}
             {wordingError && <p role="alert" className="notice issue">{wordingError}</p>}
             {wording && <div className="stack registry-form">
               <b>Предложение · не сохранено и не проверено как факт</b>
@@ -797,6 +800,30 @@ export function DraftView({ id }: { id: string }) {
               </select>
             </label>
           )}
+          {!!d.mappedParticipants?.context?.length && <div className="notice" data-testid="preliminary-participants">
+            <b>Стороны договора · НЕ ПРОВЕРЕНО. Не подтверждение участия в работах</b>
+            {d.mappedParticipants.context.map((item,index)=><div key={index} className="fact">
+              <strong>{item.formalRole} по договору: {item.value}</strong>
+              <small>{Object.values(d.mappedParticipants?.slots||{}).some(slot=>slot.formalRole===item.formalRole)
+                ? 'Предварительное поле Word' : 'В приложении Word, поле бланка не заполнено'}</small>
+              <button className="source" onClick={()=>open({type:'document',id:item.doc,ref:item.ref})}>
+                {item.name} · {item.ref}
+              </button>
+            </div>)}
+            {d.mappedParticipants.own && <button className="source" onClick={()=>open({type:'document',id:d.mappedParticipants!.own!.doc,ref:d.mappedParticipants!.own!.ref})}>
+              Основание своей организации: {d.mappedParticipants.own.short} · {d.mappedParticipants.own.name}
+            </button>}
+          </div>}
+          {!!d.mappedPlan?.context?.length && <div className="notice" data-testid="project-plan-context">
+            <b>Проектная подготовка · не подтверждение выполнения</b>
+            {d.mappedPlan.context.map((item, index) => <div key={index} className="fact">
+              <strong>{item.key}: {item.value}</strong>
+              {item.basisType === 'request' ? <small>Из поручения, не факт выполнения</small> :
+                <button className="source" onClick={() => open({type:'document',id:item.doc,ref:item.ref})}>
+                  ПРОЕКТ · {item.name} · {item.ref}
+                </button>}
+            </div>)}
+          </div>}
           {entries.map(([k, v]) => (
             <div key={k} className="fact">
               <b>{k}</b>
@@ -822,10 +849,39 @@ export function DraftView({ id }: { id: string }) {
                 <span>{d.provisionalSuggestions[k].value}</span>
                 <button className="source" onClick={()=>open({type:'document',id:d.provisionalSuggestions![k].doc,ref:d.provisionalSuggestions![k].ref})}>{d.provisionalSuggestions[k].name} · {d.provisionalSuggestions[k].ref}</button>
               </div>}
+              {k === 'Адресат' && !v && d.letterAddressee?.provisional && <div className="notice" data-testid="provisional-addressee">
+                <b>Вставлено в черновик · НЕ ПРОВЕРЕНО</b>
+                <span>{d.letterAddressee.provisional.value} ({d.letterAddressee.provisional.formalRole} по договору)</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.provisional!.doc,ref:d.letterAddressee!.provisional!.ref})}>{d.letterAddressee.provisional.name} · {d.letterAddressee.provisional.ref}</button>
+                {d.letterAddressee.requisites && <>
+                  <b>Реквизиты адресата · НЕ ПРОВЕРЕНО</b>
+                  {Object.entries(d.letterAddressee.requisites.proof.fields).map(([label,field]) =>
+                    <span key={label}>{label}: {field.value}{d.letterAddressee?.requisites?.wordAddress===label ? ' · в Word' : ' · в комплекте'}</span>)}
+                  <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.requisites!.doc,ref:d.letterAddressee!.requisites!.ref})}>{d.letterAddressee.requisites.name} · {d.letterAddressee.requisites.ref} · отдельная колонка</button>
+                </>}
+                {d.letterAddressee.ownImageProof && <>
+                  <span>Шапка своей организации · OCR · НЕ ПРОВЕРЕНО: {d.letterAddressee.ownImageProof.proof.short}</span>
+                  <button className="source" onClick={()=>open({type:'document',id:d.letterAddressee!.ownImageProof!.doc,ref:d.letterAddressee!.ownImageProof!.ref})}>{d.letterAddressee.ownImageProof.name} · ведущее изображение</button>
+                </>}
+              </div>}
+              {k === 'Подписант' && !v && d.letterExecutive?.provisional && <div className="notice" data-testid="provisional-executive">
+                <b>{d.letterExecutive.provisional.inCell ? "Печатное имя в черновике" : "Предложение в реестре"} · НЕ ПРОВЕРЕНО</b>
+                <span>{d.letterExecutive.provisional.value} · полномочия и подпись не подтверждены</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.letterExecutive!.provisional!.doc,ref:d.letterExecutive!.provisional!.ref})}>{d.letterExecutive.provisional.name} · {d.letterExecutive.provisional.ref}</button>
+              </div>}
               {!v && d.mappedProvisionalSuggestions?.[k] && <div className="notice" data-testid="mapped-provisional-field">
                 <b>{d.mappedProvisionalSuggestions[k].inCell ? "Вставлено в черновик" : "Отдельное предложение (ячейка остаётся пустой)"} · НЕ ПРОВЕРЕНО</b>
                 <span>{d.mappedProvisionalSuggestions[k].value}</span>
                 <button className="source" onClick={()=>open({type:'document',id:d.mappedProvisionalSuggestions![k].doc,ref:d.mappedProvisionalSuggestions![k].ref})}>{d.mappedProvisionalSuggestions[k].name} · {d.mappedProvisionalSuggestions[k].ref}</button>
+              </div>}
+              {!v && d.mappedParticipants?.slots?.[k] && <div className="notice" data-testid="preliminary-participant-field">
+                <b>В черновике · НЕ ПРОВЕРЕНО</b>
+                <span>{d.mappedParticipants.slots[k].value}</span>
+                <button className="source" onClick={()=>open({type:'document',id:d.mappedParticipants!.slots![k].doc,ref:d.mappedParticipants!.slots![k].ref})}>{d.mappedParticipants.slots[k].name} · {d.mappedParticipants.slots[k].ref}</button>
+              </div>}
+              {!v && d.mappedPlan?.slots?.[k] && <div className="notice">
+                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : 'ПРОЕКТ · не факт'}</b>
+                <span>{d.mappedPlan.slots[k].value}</span>
               </div>}
               {v?.confirmed && (
                 <small>

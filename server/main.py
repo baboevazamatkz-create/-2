@@ -40,7 +40,11 @@ from . import (
     letter_drafting,
     local_intent,
     matching,
+    mapped_participants,
     organizations,
+    pdf_tables,
+    pdf_numeric,
+    pdf_notes,
     preview,
     projections,
     provisional,
@@ -49,6 +53,7 @@ from . import (
     semantic_lookup,
     shared_library,
     table_sample,
+    technical_pages,
     voice,
     upload_progress,
     workflow,
@@ -760,6 +765,27 @@ def scan(pid: str, key: str, page: int, owner: Owner):
         )
 
 
+@app.get(BASE + "/docs/{key}/visual-tables/{page}")
+def visual_tables(pid: str, key: str, page: int, revision: str, owner: Owner):
+    # Inspection is read-only and explicitly tied to an existing source's
+    # physical page/revision. No OCR result is fed to facts, items or RAG.
+    with database() as con:
+        con.execute("BEGIN")
+        p = project(con, owner, pid)
+        doc = find(p["docs"], key)
+        require(doc["revision"] == revision, "Откройте новую редакцию источника", 409)
+        require(doc["name"].lower().endswith(".pdf"), "Нужен источник PDF", 422)
+        data = shared_library.source_bytes(con, p, doc)
+    with workers:
+        result = pdf_numeric.enhance(data,pdf_tables.inspect(data, page))
+    with database() as con:
+        con.execute("BEGIN")
+        current = find(project(con, owner, pid)["docs"], key)
+        require(current["revision"] == revision and current["digest"] == result["source_sha256"],
+                "Источник изменился; откройте новую редакцию", 409)
+    return {**result, "revision": revision}
+
+
 @app.post(BASE + "/docs/{key}/blocks")
 def place(pid: str, key: str, data: Placement, owner: Owner):
     with edit(owner, pid) as (con, p):
@@ -880,6 +906,64 @@ def set_local_setting(pid, data, owner, request, key):
     return snapshot_for(owner, p)
 
 
+def visual_technical_command(pid, data, owner, request, intent):
+    """Read one automatically targeted PDF page without a DB writer lock.
+
+    Existing questions/drafts retain the normal workflow; only an explicit
+    technical search with deterministic source/page evidence reaches OCR.
+    """
+    if (intent != "search" or not data.automatic or data.task or data.proposal or data.formChoice
+            or not technical_pages.may_request(data.query)):
+        return None
+    query=data.query.strip()
+    with database() as con:
+        con.execute("BEGIN")
+        p=project(con,owner,pid)
+        require(data.version is None or p["version"]==data.version,"Проект изменился. Обновите страницу.",409)
+        view=shared_library.project_view(con,owner,p)
+        selection=technical_pages.select(workflow.search_graph(view,query))
+        if selection is None:return None
+        basis_version=p["version"]
+        chosen=selection.targets[0] if selection.state=="selected" else None
+        raw=shared_library.source_bytes(con,p,find(p["docs"],chosen.doc)) if chosen else None
+    if chosen:
+        wanted=technical_pages.wanted_terms(query,selection)
+        note=technical_pages.note_requested(selection,query,wanted)
+        try:
+            with workers:
+                if note:
+                    # Explicit drawing-note questions need a localized line,
+                    # not an unrelated specification or page-wide quantity.
+                    inspection=pdf_notes.inspect(raw,chosen.page,technical_pages.note_terms(wanted))
+                else:
+                    inspection=pdf_tables.inspect(raw,chosen.page)
+                    inspection=pdf_numeric.enhance(raw,inspection,wanted or None,suspicious_only=not bool(wanted))
+        except HTTPException as exc:
+            if exc.status_code not in (422,503):raise
+            inspection={"page":chosen.page,"source_sha256":chosen.digest,"status":"unverified","tables":[],"notes":[],"warnings":[str(exc.detail)]}
+        if note:inspection["note_requested"]=True
+        require(inspection.get("page")==chosen.page and inspection.get("source_sha256")==chosen.digest
+                and inspection.get("status")=="unverified","Некорректный результат визуального чтения",409)
+        answer,sources=technical_pages.render(selection,query,inspection)
+    else:answer,sources=technical_pages.describe_failure(selection)
+    result=workflow.Result(kind="clarify",intent="search",answer=answer,sources=sources,method=technical_pages.METHOD)
+    with edit(owner,pid) as (con,p):
+        require(p["version"]==basis_version,"Проект изменился. Повторите поручение.",409)
+        if auth.MODE=="account":
+            token=request.headers.get("authorization","")
+            require(token.startswith("Bearer ") and auth.session_identity(token[7:])==owner,"Войдите в аккаунт",401)
+        live=shared_library.project_view(con,owner,p)
+        require(technical_pages.select(workflow.search_graph(live,query))==selection,
+                "Источники или привязки изменились. Повторите поручение.",409)
+        if chosen:
+            # Verify the exact live original again, not just document metadata.
+            shared_library.source_bytes(con,p,find(p["docs"],chosen.doc))
+        # OCR is not a confirmed fact or a contextual answer receipt, even
+        # when the source itself is already reviewed. No draft is changed.
+        p["lastCommand"]={"kind":"clarify","draft":None,"awaitingPartial":False,"version":p["version"]+1}
+    return dict(**snapshot_for(owner,p),result=result.model_dump())
+
+
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     query = data.query.strip()
@@ -901,6 +985,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                                 "awaitingPartial": False, "version": p["version"]+1}
         return dict(**snapshot_for(owner, p), result=result.model_dump())
     intent, method = workflow.interpret(data.query, data.proposal)
+    visual=visual_technical_command(pid,data,owner,request,intent)
+    if visual is not None:return visual
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
@@ -975,11 +1061,10 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
     proposal = local_intent.propose(query) if use_model and not form_candidates else []
-    letter_neutral = bool(not letter_enabled and intent == "correspondence" and data.automatic
-                          and not data.task and not data.proposal and not data.formChoice
-                          and letter_drafting.nominal_topic(query))
-    letter_plan = (letter_drafting.propose(query, letter_items) if letter_enabled else
-                   letter_drafting.neutral_plan(query) if letter_neutral else None)
+    letter_fallback = (letter_drafting.neutral_plan(query) or letter_drafting.literal_plan(query)
+                       if not letter_enabled and intent == "correspondence" and data.automatic
+                       and not data.task and not data.proposal and not data.formChoice else None)
+    letter_plan = (letter_drafting.propose(query, letter_items) if letter_enabled else letter_fallback)
     excerpt_candidates = []
     if excerpt_enabled and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
@@ -1052,6 +1137,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
         confirmed_form = ""
         correspondence_template = ""
         table_template = ""
+        table_report = {}
         if data.formChoice:
             require(
                 not data.task and not data.proposal and intent != "restricted",
@@ -1076,7 +1162,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                     find(p["docs"], sample["id"])["letterDerived"] = sample["letterDerived"]
                     method = "Автоматическая производная разметка из письма собственной организации"
                 correspondence_template = correspondence.named_derived(workflow.Evidence(view, query))
-        elif (not data.task and not data.proposal and not form_candidates
+        elif (not data.task and not data.proposal
               and intent not in {"restricted","correspondence","offer","spec"}
               and matching.creation(query)):
             specimen_graph=workflow.Evidence(view,query)
@@ -1084,16 +1170,39 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 (d.get("formProfile") or (d.get("slots") and not d.get("facts")))
                 and (
                     (d["kind"]=="custom_form" and (matching.named_form(d,query) if matching.form_reference(query) else matching.title_score(d,query)))
-                    or (intent in {"aosr","act"} and d["kind"]==intent+"_form" and not matching.form_reference(query))
+                    or (intent in {"aosr","act"} and d["kind"]==intent+"_form"
+                        and (not matching.form_reference(query) or matching.named_form(d,query)))
                 )
                 for d in specimen_graph.docs
             ) or matching.pending_layouts(specimen_graph)
             if not direct:
-                specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc))
+                specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
                     find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
                     table_template=specimen["id"]
-        if form_candidates:
+                # Own-base proof is independent of the old act. Re-use the
+                # vetted stationery engine only when a unique mapped AOSR
+                # and an explicitly scoped own base lack current identity.
+                mapped_forms=table_sample.derived_layouts(specimen_graph,table_template)
+                if (table_template and len(mapped_forms)==1 and mapped_participants.aosr_title(mapped_forms[0]["tableDerived"]["title"])
+                        and mapped_participants.can_prepare(specimen_graph)):
+                    own_sample=correspondence.recognize_sample(
+                        specimen_graph, lambda doc: shared_library.source_bytes(con,p,doc),
+                        identity_only=True,
+                    )
+                    if own_sample:
+                        find(p["docs"],own_sample["id"])["letterDerived"]=own_sample["letterDerived"]
+        if table_report.get("reason") and not table_template:
+            answers={
+                "ambiguous":"Найдены разные подходящие образцы формы. Их физические поля или назначение не совпадают; уточните один образец. Учебный бланк не использован.",
+                "unsupported":"Найден похожий образец, но его разметку нельзя безопасно отделить от прежних данных. Выберите другой реальный бланк. Учебный образец не использован.",
+                "limit":"В базе слишком много возможных образцов для безопасного автоматического сравнения. Уточните вид или файл формы. Учебный образец не использован.",
+            }
+            result=workflow.Result(kind="clarify",intent="custom",
+                                   answer=answers[table_report["reason"]],
+                                   sources=table_report.get("options",[]),
+                                   method="Проверка физической формы")
+        elif form_candidates and not table_template:
             require(
                 form_intent.wants(view, query, intent) == form_candidates,
                 "Список подтверждённых форм изменился. Повторите поручение.",
@@ -1127,7 +1236,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 correspondence_template=correspondence_template,
                 table_template=table_template,
                 letter_plan=letter_plan,
-                letter_attempted=letter_enabled or letter_neutral,
+                letter_attempted=letter_enabled or bool(letter_fallback),
             )
         if result.intent == "correspondence" and result.kind == "draft" and not result.answer and not letter_enabled:
             active_letter = next((d for d in view["drafts"] if d["id"] == result.draft), None)

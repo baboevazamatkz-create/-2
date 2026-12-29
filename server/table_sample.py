@@ -17,6 +17,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Emu
 from fastapi import HTTPException
+from lxml.etree import XMLSyntaxError
 
 from . import correspondence, form_fields, forms, matching
 from .evidence import current_document, mentioned, norm, ref
@@ -38,17 +39,34 @@ def _title(raw):
     return text
 
 
+def _purpose_prefixes(query):
+    """A deliverable can itself contain a preposition, so check each
+    explicit boundary. Never match words from the subject of the request."""
+    tail = matching.delivery_tail(query)
+    boundaries = re.finditer(
+        r"\s+(?:для|по|на|согласно|в отношении|о|об|с пропусками)\b", tail)
+    return [tail[:m.start()].strip() for m in boundaries] + [tail]
+
+
 def _title_matches(title,query):
     if not title:
         return False
-    q=norm(query)
-    if re.search(r"\bаоср\b|\bакт\w*\s+скрыт\w*\s+работ",q) and re.search(r"акт\s+освидетельствовани\w*\s+скрыт\w*\s+работ",norm(title)):
-        return True
-    # A bare document-family word is never a match for a more specific
-    # deliverable (e.g. "Акт" cannot decide "акт монтажа опоры").
-    if len(matching.terms(title))<=1:
-        return False
-    return bool(matching.title_score({"layout":[{"ref":"Абзац 1","text":title}]},query))
+    normalized = norm(title)
+    prefixes = _purpose_prefixes(query)
+    # AOSR is a specifically named statutory subtype, not an incidental
+    # mention anywhere in the work description.
+    if any(re.fullmatch(r"(?:аоср|акт\s+(?:освидетельствовани\w*\s+)?скрыт\w*\s+работ)", p)
+           for p in prefixes):
+        return bool(re.fullmatch(r"акт\s+освидетельствовани\w*\s+скрыт\w*\s+работ",normalized))
+    tokens = matching.terms(title)
+    separators = re.compile(r"\b(?:для|по|на|согласно|в отношении|о|об)\b")
+    # Small connecting words are absent from terms(). Keep them here so
+    # "акт на монтаж..." is not mistaken for the exact title "акт монтажа..."
+    # merely because the subject group has matching nouns.
+    joins = separators.findall(normalized)
+    # Do not permit a generic or shorter title to win a more specific
+    # request (e.g. акт освидетельствования работ vs демонтажных работ).
+    return len(tokens)>1 and any(matching.terms(p)==tokens and separators.findall(p)==joins for p in prefixes)
 
 
 def _generic(query,title):
@@ -61,10 +79,23 @@ def _generic(query,title):
                 and matching.terms(tail.split()[0]) & matching.terms(title.split()[0]))
 
 
+def _preview_titles(doc):
+    # Preview only, never authority to reproduce or choose the form.
+    # Native table headings may be split across short adjacent lines.
+    lines=[l["text"] for l in (doc.get("layout",[]) or doc.get("lines",[]))[:180]]
+    combined=[_title(first)+" "+_qualifier(second) for first,second in zip(lines,lines[1:])
+              if len(matching.terms(_title(first)))==1 and _qualifier(second)]
+    return [doc["name"].rsplit(".",1)[0],*lines,*combined]
+
+
+def _plausible(doc,query):
+    return any(_title_matches(_title(t),query) or _generic(query,_title(t))
+               for t in _preview_titles(doc) if _title(t))
+
+
 def _source_candidates(graph):
     if graph.blocked or not matching.creation(graph.query):
         return []
-    root=graph.p["blocks"][0]["id"]
     replaced={d.get("replaces") for d in graph.p["docs"]}
     result=[]
     eligible=[]
@@ -83,7 +114,7 @@ def _source_candidates(graph):
         eligible.append(d)
         # No need to scan unrelated sources without a plausible table-form
         # title in name or extracted first lines. Explicit filename is allowed.
-        texts=[d["name"].rsplit(".",1)[0]]+[l["text"] for l in (d.get("layout",[]) or d.get("lines",[]))[:40]]
+        texts=_preview_titles(d)
         direct=any(_title_matches(_title(t),graph.query) or _generic(graph.query,_title(t) or "") for t in texts if _title(t))
         # A table extractor may join the title with neighbouring cells.
         possible=any(TITLE.match(" ".join(t.split())) for t in texts)
@@ -212,9 +243,14 @@ def _row_cells(row):
 
 
 def _headings(doc):
-    """First structural heading per document family, never later body references."""
+    """First structural heading per document family, never later references.
+
+    A bare family token can join one unique nearby qualifier. Merged spans
+    may change their starting column between adjacent rows. Do not require
+    equal starting coordinates, and never join a disjoint column.
+    """
     found={}
-    def add(node,raw,next_node=None,next_text=""):
+    def add(node,raw,neighbors=()):
         title=_title(raw)
         if not title:
             return
@@ -222,9 +258,13 @@ def _headings(doc):
         if family in found:
             return
         parts={node:title}
-        if len(matching.terms(title))==1 and next_node is not None:
-            qualifier=_qualifier(next_text)
-            if qualifier:
+        if len(matching.terms(title))==1:
+            valid=[(target,_qualifier(text)) for target,text in neighbors if target is not None and _qualifier(text)]
+            # The same cell can be reachable through only one physical
+            # direction; two genuinely different labels are ambiguous.
+            valid=list({id(target):(target,qualifier) for target,qualifier in valid}.values())
+            if len(valid)==1:
+                next_node,qualifier=valid[0]
                 parts[next_node]=qualifier
                 title=title+" "+qualifier
         found[family]=(title,parts)
@@ -232,15 +272,26 @@ def _headings(doc):
     for i,child in enumerate(children):
         if child.tag==W+"p":
             following=children[i+1] if i+1<len(children) and children[i+1].tag==W+"p" else None
-            add(child,forms.content(child),following,forms.content(following) if following is not None else "")
+            add(child,forms.content(child),[(following,forms.content(following))] if following is not None else [])
         elif child.tag==W+"tbl":
-            rows=child.findall(W+"tr")[:40]
+            # A legitimate form title can follow a large participant header.
+            # The whole table is bounded already by MAX_ROWS/MAX_CELLS.
+            rows=child.findall(W+"tr")
             grid=[_row_cells(row) for row in rows]
             for ri,cells in enumerate(grid):
-                below=grid[ri+1] if ri+1<len(grid) else []
-                for col,span,tc in cells:
-                    next_cell=next((n for c,s,n in below if c==col and min(c+s,col+span)>col),None)
-                    add(tc,_cell_text(tc),next_cell,_cell_text(next_cell) if next_cell is not None else "")
+                for ci,(col,span,tc) in enumerate(cells):
+                    neighbors=[]
+                    right=cells[ci+1] if ci+1<len(cells) else None
+                    if right and right[0]==col+span:
+                        neighbors.append((right[2],_cell_text(right[2])))
+                    # Allow one genuinely blank overlapping spacer row.
+                    for next_row in grid[ri+1:ri+3]:
+                        overlap=[n for c,s,n in next_row if max(c,col)<min(c+s,col+span)]
+                        populated=[(n,_cell_text(n)) for n in overlap if _cell_text(n)]
+                        if populated:
+                            neighbors.extend(populated)
+                            break
+                    add(tc,_cell_text(tc),neighbors)
     # The first non-wrapper qualified heading is the specimen's purpose.
     # Other kinds mentioned below it are references, not alternative titles.
     primary=[item for family,item in found.items() if family not in {"приложение","форма"}]
@@ -352,35 +403,137 @@ def derive(raw,query,named=False):
                 fieldMap=planner.map,fieldFit=planner.fieldFit,fingerprint=fingerprint,removed=removed)
 
 
-def recognize(graph,load_original):
+def _shape_signature(result):
+    """Conservative signature of the *clean derivative*, not original data.
+
+    Compare the ordered semantic field map and all physical table/section
+    positions, dimensions and printed labels. Harmless styling differences
+    (e.g. an old filled entry's font weight) do not create a new template.
+    """
+    def props(parent, names):
+        if parent is None:
+            return []
+        return [(ET_LOCAL(n.tag),sorted((ET_LOCAL(k),v) for k,v in n.attrib.items()),
+                 [(ET_LOCAL(c.tag),sorted((ET_LOCAL(k),v) for k,v in c.attrib.items())) for c in n])
+                for n in parent if ET_LOCAL(n.tag) in names]
+    with zipfile.ZipFile(io.BytesIO(result["raw"])) as z:
+        root=forms.xml(z.read("word/document.xml"))
+    body=root.find(W+"body")
+    structure=[]
+    for node in body:
+        if node.tag==W+"p":
+            structure.append(("p",norm(forms.content(node))))
+        elif node.tag==W+"tbl":
+            table_grid=props(node.find(W+"tblGrid"),{"gridCol"})
+            table_props=props(node.find(W+"tblPr"),{"tblW","tblLayout","tblInd","bidiVisual","tblCellMar","tblCellSpacing"})
+            rows=[]
+            for row in node.findall(W+"tr"):
+                row_props=props(row.find(W+"trPr"),{"trHeight","gridBefore","gridAfter","wBefore","wAfter","cantSplit"})
+                cells=[]
+                for cell in row.findall(W+"tc"):
+                    cell_props=props(cell.find(W+"tcPr"),{"tcW","gridSpan","vMerge","hMerge","tcMar","textDirection","noWrap","fitText"})
+                    cells.append((cell_props,norm(_cell_text(cell))))
+                rows.append((row_props,cells))
+            structure.append(("table",table_grid,table_props,rows))
+        elif node.tag==W+"sectPr":
+            structure.append(("section",props(node,{"pgSz","pgMar","cols","textDirection","docGrid"})))
+    # Exact labels, semantics, coordinates, qualifiers and valid field
+    # dimensions must agree. It is not sufficient to share an act name.
+    mapping=[]
+    for hint in result["fieldMap"]:
+        mapping.append({k:v for k,v in hint.items() if k!="label"} | {"label":norm(hint["label"])})
+    return sha256(json.dumps([norm(result["title"]),structure,mapping],
+                             ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+
+
+def _select_equivalent(candidates):
+    if not candidates:
+        return None
+    if len(candidates)>1 and len({_shape_signature(result) for _,result in candidates})!=1:
+        return None
+    # Only *equivalent* clean geometry permits an automatic tie breaker.
+    # Source bytes and revision stay pinned to this particular specimen.
+    return max(candidates,key=lambda pair:(pair[0].get("added",""),pair[0].get("version",0),pair[0]["id"]))
+
+
+def recognize(graph,load_original,report=None):
+    if report is None:
+        report={}
     docs=_source_candidates(graph)
-    named=[d for d in docs if mentioned(d["name"],graph.query)]
+    reference=matching.form_reference(graph.query)
+    named=([d for d in docs if matching.named_form(d,graph.query)] if reference else
+           [d for d in docs if mentioned(d["name"],graph.query)])
+    if reference and not named:
+        # Preserve the existing explicit-file route's blocked/clarify
+        # semantics. Never try unrelated examples after a missing filename.
+        return None
     if len(named)>1:
+        report["reason"]="ambiguous"
+        report["options"]=[ref(d,"Образец формы") for d in named]
         return None
     docs=named or docs
-    if not 1<=len(docs)<=12 or sum(d["size"] for d in docs)>48*1024*1024:
+    if not docs:
         return None
-    candidates=[]
-    for d in docs:
-        try:
-            result=derive(load_original(d),graph.query,bool(named))
-        except (ValueError,TypeError,KeyError,AttributeError,zipfile.BadZipFile,HTTPException):
-            result=None
-        if result:
-            candidates.append((d,result))
-        elif named or any(_title_matches(_title(t),graph.query) or _generic(graph.query,_title(t))
-                          for t in [d["name"].rsplit(".",1)[0]]+[l["text"] for l in (d.get("layout",[]) or d.get("lines",[]))[:40]] if _title(t)):
-            # A specifically plausible but unsupported specimen is ambiguous,
-            # not authority to choose another layout.
+    # Explicitly requested same-purpose organization forms take precedence
+    # over generic knowledge-base examples. A bare "составь акт" cannot
+    # disambiguate different kinds of acts merely by organization scope.
+    own=[d for d in docs if correspondence.own_scope_document(graph,d)]
+    other=[d for d in docs if d not in own]
+    generic_only=not matching.form_reference(graph.query) and any(
+        _generic(graph.query,family) for family in ("акт","лист","форму","ведомость","протокол","карточку","журнал","отчёт","наряд","справку","записку","реестр","заявку","опись"))
+    tiers=[docs] if named or generic_only else [own,other]
+    inspected_count=0
+    inspected_size=0
+    for tier in tiers:
+        if not tier:
+            continue
+        inspected_count+=len(tier)
+        inspected_size+=sum(d["size"] for d in tier)
+        if inspected_count>12 or inspected_size>48*1024*1024:
+            if named or any(_plausible(d,graph.query) for d in tier):
+                report["reason"]="limit"
             return None
-    if len(candidates)!=1:
-        return None
-    d,result=candidates[0]
-    d["tableDerived"]=dict(revision=d["revision"],digest=d["digest"],blocks=sorted(d["blocks"]),
-                           scope=d["scope"],query=graph.query,title=result["title"],
-                           layout=result["layout"],slots=result["slots"],
-                           fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named),fieldMap=result["fieldMap"],fieldFit=result["fieldFit"])
-    return d
+        candidates=[]
+        unsupported=[]
+        for d in tier:
+            try:
+                result=derive(load_original(d),graph.query,bool(named))
+            except (ValueError,TypeError,KeyError,AttributeError,zipfile.BadZipFile,HTTPException,XMLSyntaxError):
+                result=None
+            if result:
+                candidates.append((d,result))
+            elif named or _plausible(d,graph.query):
+                unsupported.append(d)
+        if unsupported:
+            # A specifically plausible own specimen that cannot be safely
+            # separated blocks a lower-scope fallback of the same purpose.
+            report["reason"]="unsupported"
+            report["options"]=[ref(d,"Образец формы") for d in unsupported+[d for d,_ in candidates]]
+            return None
+        if not candidates:
+            continue
+        if generic_only:
+            # Different actual purposes cannot be chosen by a bare family
+            # label. Same-purpose own candidates may outrank knowledge.
+            if len({norm(result["title"]) for _,result in candidates})!=1:
+                report["reason"]="ambiguous"
+                report["options"]=[ref(d,"Образец формы") for d,_ in candidates]
+                return None
+            own_matches=[pair for pair in candidates if correspondence.own_scope_document(graph,pair[0])]
+            candidates=own_matches or candidates
+        selected=_select_equivalent(candidates)
+        if not selected:
+            report["reason"]="ambiguous"
+            report["options"]=[ref(d,"Образец формы") for d,_ in candidates]
+            return None
+        d,result=selected
+        d["tableDerived"]=dict(revision=d["revision"],digest=d["digest"],blocks=sorted(d["blocks"]),
+                               scope=d["scope"],query=graph.query,title=result["title"],
+                               layout=result["layout"],slots=result["slots"],
+                               fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named),fieldMap=result["fieldMap"],fieldFit=result["fieldFit"],
+                               selection={"scope":d["scope"],"equivalentCount":len(candidates),"policy":"same-scope-semantic-geometry-v1"})
+        return d
+    return None
 
 
 def derived_layouts(graph,selected=""):

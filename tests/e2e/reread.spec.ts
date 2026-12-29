@@ -89,3 +89,31 @@ test('Реальный многостраничный PDF: отмена, кон�
   expect(latest.blocks).toEqual([block.id])
   expect(latest.status).toBe('review')
 })
+
+test('Неполный PDF: перепроверить только пропущенную страницу без потери редакции',async({page})=>{
+  const dir = mkdtempSync(join(tmpdir(),'bis-reread-gap-'))
+  const file = join(dir,'gap.pdf')
+  let raw: Buffer
+  try {
+    // Native PDF with a truly blank physical page 2. Same-length replacement
+    // preserves PDF stream lengths/xref and leaves the other pages readable.
+    execFileSync('python',['-c','import sys;sys.path.insert(0,"tests");from test_structured_documents import native_pdf;old=b"Synthetic page 2";open(sys.argv[1],"wb").write(native_pdf(3).replace(old,b" "*len(old)))',file])
+    raw = readFileSync(file)
+  } finally {rmSync(dir,{recursive:true,force:true})}
+  await page.goto('/')
+  await expect(page.locator('.project-card')).toBeVisible()
+  await page.getByTitle('Загрузить',{exact:true}).click()
+  const name='PDF с пустой страницей.pdf'
+  await uploadFixture(page,{name,mimeType:'application/pdf',buffer:raw!})
+  const {p,headers}=await workspace(page)
+  const old=p.docs.find((d:any)=>d.name===name)
+  const url='/api/p/'+p.id+'/docs/'+old.id
+  const prior=await (await page.request.get(url,{headers})).json()
+  expect(prior.pdf_coverage).toEqual({first:1,total:3,completed:3,incomplete:[2]})
+  await start(page)
+  await expect(page.getByRole('dialog')).toContainText('Повторное распознавание пропущенных страниц не улучшило чтение.',{timeout:50000})
+  await expect(page.getByRole('dialog')).toContainText('Проверено 1 из 1 запланированных страниц.')
+  expect(await (await page.request.get(url,{headers})).json()).toEqual(prior)
+  expect(await (await page.request.get(url+'/reading-history',{headers})).json()).toEqual([])
+  expect(await (await page.request.get(url+'/file',{headers})).body()).toEqual(raw!)
+})

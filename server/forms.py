@@ -271,6 +271,16 @@ def visible_text_styles(z, roots):
 
 
 def verify_passive(z):
+    # A readable document body does not prove the whole package is a
+    # reusable form. Keep XML parsing strict, but report damaged parts as
+    # a controlled form-verification failure rather than an API 500.
+    try:
+        _verify_passive(z)
+    except ET.XMLSyntaxError:
+        require(False, "Бланк содержит повреждённую XML-разметку Word.", 409)
+
+
+def _verify_passive(z):
     require(len(z.namelist()) == len(set(z.namelist())), "В пакете Word есть дубликаты")
     for path in z.namelist():
         require(
@@ -329,7 +339,16 @@ def signature(root):
     )
 
 
-def render(template, fields, slots, *, compact_missing=()):
+MAPPED_MISSING_MARKER = "[уточнить]"
+MAPPED_MISSING_POLICY = "mapped-word-plain-missing-v1"
+MAPPED_STATIC_OLD_MARKER = "⟦Уточнить значение⟧"
+
+
+def render(template, fields, slots, *, compact_missing=(), blank_missing=(), mapped_missing=False):
+    # Keep precise field identifiers in the draft/manifest, never print them
+    # inside a mapped specimen's physical caption or unresolved value cell.
+    if mapped_missing:
+        compact_missing = set(compact_missing) | {s["key"] for s in slots if s["key"]}
     out = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(template)) as src,
@@ -337,18 +356,37 @@ def render(template, fields, slots, *, compact_missing=()):
     ):
         verify_passive(src)
         parts = {s["part"] for s in slots}
-        require(parts and parts.issubset(src.namelist()), "Нет проверенной карты полей")
+        require((parts or mapped_missing) and parts.issubset(src.namelist()), "Нет проверенной карты полей")
         for name in src.namelist():
             data = src.read(name)
-            if name in parts:
+            if name in parts or mapped_missing and PART.fullmatch(name):
                 root = xml(data)
                 ps = list(root.iter(W + "p"))
+                if mapped_missing:
+                    # The derived schema can also contain this exact legacy
+                    # static marker in a paragraph without mapped slots. Clean
+                    # only template text before any value substitution; never
+                    # rewrite an original label in a mapped paragraph or any
+                    # supplied/confirmed/provisional value.
+                    protected = {s["paragraph"] for s in slots if s["part"] == name and s["key"]}
+                    for index, paragraph in enumerate(ps, 1):
+                        if index in protected:
+                            continue
+                        text = content(paragraph)
+                        positions = [m.start() for m in re.finditer(re.escape(MAPPED_STATIC_OLD_MARKER), text)]
+                        for start in reversed(positions):
+                            replace(paragraph, start, MAPPED_STATIC_OLD_MARKER, MAPPED_MISSING_MARKER)
+                        if positions:
+                            parts.add(name)
+                if name not in parts:
+                    target.writestr(name, data)
+                    continue
                 for slot in reversed(slots):
                     if slot["part"] != name or not slot["key"]:
                         continue
                     key = slot["key"]
                     f = fields.get(key)
-                    value = f["value"] if f else ("[уточнить]" if key in compact_missing else "⟦" + key + "⟧")
+                    value = f["value"] if f else ("" if key in blank_missing else MAPPED_MISSING_MARKER if key in compact_missing else "⟦" + key + "⟧")
                     replace(
                         ps[slot["paragraph"] - 1], slot["start"], slot["raw"], value
                     )

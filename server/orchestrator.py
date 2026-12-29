@@ -11,11 +11,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import Field
 
-from . import correspondence, decisions, draft_suggestions, form_profiles, letter_drafting, mapped_fields, mapped_provisional, matching, table_sample
+from . import correspondence, decisions, draft_suggestions, form_profiles, letter_addressee, letter_drafting, letter_requisites, letter_signatory, mapped_fields, mapped_participants, mapped_plan, mapped_provisional, matching, table_sample
 from .documents import confirmed
 from .evidence import Evidence, current_document, mentioned, norm, ref, unique
 from .extraction import KEYS
-from .forms import form_text
+from .forms import MAPPED_MISSING_POLICY, form_text
 from .projects import Model, find, now, require, uid
 from .word import TAG, fill
 
@@ -178,6 +178,19 @@ def select_form(graph, order):
                 else ("organization", "project", "knowledge")
             ).index(d["scope"]),
         )
+        # Prefer an actual, reviewed, own-organization blank AOSR over the
+        # generic knowledge example of this exact purpose. Never promote an
+        # old filled form (or a bare title/unknown map) just because of scope.
+        # Multiple incompatible own blanks retain the same rank and clarify;
+        # an explicitly selected file is resolved by ID below as before.
+        if kind == "aosr":
+            own_blank = (correspondence.own_scope_document(graph,d)
+                         and d["status"] == "confirmed" and not d.get("facts")
+                         and bool(d.get("slots")) and not d.get("warnings")
+                         and all(s.get("key") and s.get("raw","").startswith(("{{","[[","_"))
+                                 for s in d["slots"])
+                         and table_sample._plausible(d,order["query"]))
+            priority=(priority[0],0 if own_blank else priority[1]+1)
         org_priority = 0 if (
             correspondence.own_scope_document(graph, d) or (
                 d["scope"] == "organization"
@@ -263,7 +276,7 @@ def select_form(graph, order):
             not selected["name"].lower().endswith(".docx")
             or (not TAG.findall(text) and not selected.get("derivedTable"))
             or any(
-                k not in (profile["fields"] if profile else {slot["key"] for slot in slots} if selected.get("derivedTable") else KEYS)
+                k not in (profile["fields"] if profile else {slot["key"] for slot in slots} if selected.get("derivedTable") or selected.get("derivedLayout") else KEYS)
                 for k in TAG.findall(text)
             )
         ):
@@ -382,13 +395,39 @@ def assemble(p, order):
     if len(authorities) > 1:
         graph.conflicts.append("Несколько оснований подписи. Уточните полномочия.")
 
+    class_selection=template["letterDerived"].get("classSelection") if kind=="correspondence" and template and template.get("derivedLayout") else None
+    recipient = (
+        letter_addressee.resolve(graph, template)
+        if kind == "correspondence" and template and "Адресат" in tags and not error else {}
+    )
+
+    if kind=="correspondence":
+        letter_requisites.attach(recipient,order,template)
+
+    executive = (
+        letter_signatory.executive(graph,template,allow_pending=not order["selections"].get("Подписант"))
+        if kind=="correspondence" and template and "Подписант" in tags and not error else {}
+    )
+
+    def request_value(key, value, label):
+        return [dict(id="request-"+key,doc="request",ref=label,kind="request",name=label,
+                     version=1,key=key,value=value)] if value else []
+
     def source(key):
         if layout_only:
             # The specimen itself is never evidence. Only independently
             # reviewed, uniquely matching sources can enter mapped slots.
             return mapped.get(key, [])
         if kind == "correspondence":
-            # Do not guess the addressee, contractual amount, dates or signatory.
+            if key == "Адресат":
+                return [recipient["confirmed"]] if recipient.get("confirmed") else []
+            if key == "Подписант":
+                return [executive["confirmed"]] if executive.get("confirmed") else []
+            if key == "Тема" and template and template.get("derivedLayout"):
+                return request_value(key,letter_drafting.nominal_topic(order["query"]),"Дословная тема поручения")
+            if key == "Дата" and template and template.get("derivedLayout"):
+                return request_value(key,order.get("letterDate",""),"Дата создания черновика · местное время")
+            # No guessed outgoing number, signer, person or contract amount.
             if key not in correspondence.CONTEXT:
                 return []
             opts = graph.contractual(key)
@@ -576,7 +615,8 @@ def assemble(p, order):
             value = ""
         body_value = correspondence.assertion(
             value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited")),
-            neutral=bool(automatic_meta and automatic_meta.get("neutral"))
+            neutral=bool(automatic_meta and automatic_meta.get("neutral")),
+            literal=bool(automatic_meta and automatic_meta.get("literal"))
         ) if value else None
         fields[correspondence.BODY] = body_value
         values[correspondence.BODY] = [body_value] if body_value else []
@@ -654,13 +694,30 @@ def assemble(p, order):
                 )
                 break
     if kind == "correspondence":
+        if class_selection:
+            warning.append("Автоматически выбран представитель "+str(class_selection["exactClassSize"])+" одинаковых бланков из "+
+                           str(len(class_selection["members"]))+" совместимых образцов одной организации; прежние данные письма не используются.")
+        if executive.get("warning"):
+            warning.append(executive["warning"])
+        if recipient.get("warning"):
+            warning.append(recipient["warning"])
+        if recipient.get("requisites"):
+            warning.append("Реквизиты адресата извлечены предварительно из отдельной колонки договора и требуют сверки с оригиналом. "+(
+                "Почтовые сведения добавлены в черновик." if recipient["requisites"].get("wordAddress") else "Реквизиты доступны в карточке черновика и комплекте."))
+
+        if recipient.get("formalRole"):
+            warning.append("Адресат: "+recipient["formalRole"]+" по договору."
+                           + (" В поручении «заказчик» — единственный вышестоящий подрядчик по субподряду." if recipient.get("relative") else "")
+                           + (" НЕ ПРОВЕРЕНО: сверьте название и реквизиты с оригиналом." if recipient.get("provisional") else ""))
         if template and template.get("derivedLayout"):
-            warning.append("Разметка автоматически получена из ранее оформленного письма. Старые реквизиты, содержание, подпись и содержательные изображения не перенесены. " + ("Сохранён ведущий логотип по структуре образцов; сверьте его." if template["letterDerived"]["logoRetained"] else "Логотип не перенесён без достаточного основания.") + (" Название организации совпало с карточкой; остальные реквизиты оставлены пустыми." if template["letterDerived"].get("brandRetained") else ""))
+            warning.append("Разметка автоматически получена из ранее оформленного письма. Старые реквизиты, содержание, подпись и содержательные изображения не перенесены. " + ("Сохранён ведущий логотип по структуре образцов; сверьте его." if template["letterDerived"]["logoRetained"] else "Логотип не перенесён без достаточного основания.") + (" Сохранено подтверждённое совпадение названия компании с карточкой или точное полное/краткое название с ведущей шапки; остальные реквизиты оставлены пустыми." if template["letterDerived"].get("brandRetained") else ""))
         elif template and template["status"] == "review":
             warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
             (("Нейтральный текст составлен по теме поручения; нет подтверждения фактов или конкретного решения. "
               if order["autoDraft"].get("neutral") else
+              "Текст составлен из дословной просьбы пользователя, без подстановки фактов. "
+              if order["autoDraft"].get("literal") else
               "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ")
              if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
             + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
@@ -705,6 +762,23 @@ def assemble(p, order):
             f"{len(mapped_suggestions)-placed} отдельно в реестре (нет безопасного места). "
             "Это не подтверждённые факты."
         )
+    participant_values = (
+        mapped_participants.resolve(graph, template, fields, mapped_suggestions)
+        if not error and template and template.get("derivedTable") else {}
+    )
+    if participant_values:
+        warning.append("Предварительные стороны договора: только проверка названий организаций. "
+                       "НЕ ПРОВЕРЕНО. Участие в выполнении работ, заказчик строительства, "
+                       "представители, реквизиты и полномочия не предполагаются.")
+    mapped_plan_values = (
+        mapped_plan.resolve(graph, template, fields, mapped_suggestions, jobs)
+        if not error and template and template.get("derivedTable") else {}
+    )
+    if mapped_plan_values:
+        warning.append("Предмет поручения и проектные сведения — только подготовка черновика. "
+                       "Фактическое выполнение, объём, даты, материалы и соответствие не подтверждены. "
+                       "Сведения без безопасного места в форме доступны в приложении Word и реестре.")
+        warning.extend(mapped_plan_values["notes"])
     if suggestions:
         warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
@@ -715,7 +789,7 @@ def assemble(p, order):
             fields,
             template_id,
             template and template["revision"],
-            *([template["tableDerived"]["fingerprint"], template["tableDerived"].get("fieldMap", [])] if template and template.get("derivedTable") else []),
+            *([template["tableDerived"]["fingerprint"], template["tableDerived"].get("fieldMap", []), MAPPED_MISSING_POLICY] if template and template.get("derivedTable") else []),
             *([template["letterDerived"]["fingerprint"], template["letterDerived"]["logoRetained"], template["letterDerived"].get("brandRetained"), template["letterDerived"].get("companyName")] if template and template.get("derivedLayout") else []),
             *([job.id, job.doc["revision"]] if kind == "custom" and job else []),
             *([profile, profile_evidence, values] if profiled else []),
@@ -727,7 +801,13 @@ def assemble(p, order):
             *([shared_context] if shared_context else []),
             *([suggestions, bool(order.get('partial'))] if suggestions else []),
             *([mapped_suggestions] if mapped_suggestions else []),
+            *([participant_values] if participant_values else []),
+            *([mapped_plan_values] if mapped_plan_values else []),
             *([order["autoDraft"]] if kind == "correspondence" and order.get("autoDraft") else []),
+            *([recipient,template["letterDerived"].get("brandIdentity"),template["letterDerived"].get("layoutVersion")]
+              if kind=="correspondence" and template and template.get("derivedLayout") else [recipient] if recipient else []),
+            *([executive] if executive else []),
+            *([class_selection] if class_selection else []),
         ],
         ensure_ascii=False,
         sort_keys=True,
@@ -741,17 +821,31 @@ def assemble(p, order):
         artifact = {}
     displayed = {**fields, **{key: {"value": draft_suggestions.in_cell_value(value)}
                                for key, value in mapped_suggestions.items() if value.get("inCell")}}
+    displayed.update({k: {'value': mapped_participants.display_value(v)} for k, v in participant_values.get('slots', {}).items()})
+    if kind=="correspondence" and template and template.get("derivedLayout"):
+        displayed = {k:(v or {"value":""}) for k,v in displayed.items()}
+    if recipient.get("provisional") and not fields.get("Адресат"):
+        displayed["Адресат"]={"value":letter_addressee.display(recipient["provisional"])}
+    if executive.get("provisional", {}).get("inCell") and not fields.get("Подписант"):
+        from . import letter_pending_executive
+        displayed["Подписант"]={"value":letter_pending_executive.display(executive["provisional"])}
+    displayed.update({k: {'value': mapped_plan.display_value(v)} for k, v in mapped_plan_values.get('slots', {}).items()})
     body = error if shared_invalid else fill(text, displayed)
     if not body:
         body = error
     return {
-        **order,
+        **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt"}},
         **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),
         "artifact": artifact,
         "basis": basis,
         "pending": pending,
         "provisionalSuggestions": suggestions,
         "mappedProvisionalSuggestions": mapped_suggestions,
+        "mappedParticipants": participant_values,
+        "letterAddressee": recipient,
+        "letterExecutive": executive,
+        "mappedPlan": mapped_plan_values,
+        "letterFormSelection": class_selection or {},
         "body": body,
         "title": title,
         "fields": fields,
@@ -760,7 +854,7 @@ def assemble(p, order):
         "records": groups,
         "activeRecord": job.id if job else "",
         "profilePurpose": profile["purpose"] if profile else None,
-        "linkEvidence": profile_evidence
+        "linkEvidence": recipient.get("evidence",[])+executive.get("evidence",[]) if kind=="correspondence" else profile_evidence
         if profiled
         else (
             [
@@ -909,9 +1003,15 @@ def save_order(p, order, key=None):
                     omittedTerms=[],
                 )
         saved.update(data)
+        if order.type=="correspondence" and not saved.get("letterDate"):
+            from datetime import date
+            saved["letterDate"]=date.today().strftime("%d.%m.%Y")
     else:
         require(len(p["drafts"]) < 100, "Лимит — 100 черновиков на проект")
         saved = dict(**data, id=uid(), created=now(), events=[])
+        if order.type == "correspondence":
+            from datetime import date
+            saved["letterDate"]=date.today().strftime("%d.%m.%Y")
         if order.type != "correspondence":
             decisions.apply(p, saved)
         p["drafts"].insert(0, saved)
