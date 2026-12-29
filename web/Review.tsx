@@ -571,6 +571,7 @@ export function DraftView({ id }: { id: string }) {
   const sites = p.blocks.filter((b) => ['object', 'part', 'section'].includes(b.type))
   const entries = Object.entries(d.fields)
   const missing = entries.filter(([, v]) => !v).length
+  const preliminary = new Set([...Object.keys(d.mappedPlan?.slots || {}), ...Object.keys(d.mappedParticipants?.slots || {}), ...Object.keys(d.mappedProvisionalSuggestions || {}).filter(k=>d.mappedProvisionalSuggestions?.[k]?.inCell)]).size
   const dirtyBody = type === 'correspondence' && correspondenceText !== (d.correspondenceText || '')
   const canSuggest = type === 'correspondence' && state.localPlannerAvailable && state.localPlannerEnabled
     && formRevision && d.activeTemplate && (!d.templateRevision || d.templateRevision===formRevision)
@@ -595,7 +596,7 @@ export function DraftView({ id }: { id: string }) {
       <div className="strip">
         <span className="status review">{d.stage === 'paused' ? 'Приостановлено' : 'Черновик'}</span>
         <span>
-          Заполнено полей · {entries.length - missing} из {entries.length}
+          Подтверждено · {entries.length - missing} из {entries.length}{preliminary > 0 && ' · Предварительно внесено: ' + preliminary}
         </span>
         <button
           className="source"

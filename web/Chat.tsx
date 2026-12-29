@@ -8,7 +8,7 @@ function sourceCurrent(source: Source, state: State) {
   if (own) {
     if (state.project.docs.some(d => d.replaces === source.doc)) return false
     return own.version === source.version && (!source.revision || own.revision === source.revision)
-      && own.status === (source.visualInspection ? source.sourceStatus : source.provisional ? 'review' : 'confirmed')
+      && own.status === (source.sourceStatus ?? (source.provisional ? 'review' : 'confirmed'))
   }
   const shared = state.sharedSources?.find(d => d.id === source.doc && d.available)
   return Boolean(shared?.available && shared.version === source.version &&
@@ -35,7 +35,7 @@ export function ChatHistory() {
           {turn.pending ? <div role="status">Выполняю поручение… Можно продолжать работу в других разделах.</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
             <div className="reply-body">{result.answer}</div>
             {turn.notice && <div role="status">{turn.notice}</div>}
-            {draft && <div className="chat-draft"><b>{draft.title}<small>Текущая редакция черновика</small></b><button className="btn" onClick={()=>{
+            {draft && <div className="chat-draft"><b>{draft.title}<small>{draft.stage === 'blocked' ? 'Не хватает оснований' : 'Текущая редакция черновика'}</small></b><button className="btn" onClick={()=>{
               open({type:'draft',id:draft.id})
               if(result.focus) open({type:'document',id:result.focus.doc,ref:result.focus.ref,field:result.focus.field})
             }}>Открыть</button></div>}

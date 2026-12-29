@@ -45,10 +45,15 @@ class ContractClause(unittest.TestCase):
         self.assertIn("без учёта НДС",answer)
         self.assertIn("сверьте оригинал",answer)
         self.assertNotIn("1 234 560",answer)
-        self.assertTrue(all(r["provisional"] for r in refs))
+        self.assertTrue(all(r["provisional"] and r["sourceStatus"]=="review" for r in refs))
         self.assertEqual([r["ref"] for r in refs],
                          ["Стр. 1 · 5","Стр. 1 · 6","Стр. 1 · 7"])
         self.assertFalse(g.docs)  # no graph fact promotion
+
+    def test_confirmed_ocr_remains_provisional_but_retains_actual_source_status(self):
+        answer, refs = total_readout(graph([source(status="confirmed")]))
+        self.assertIn("12 345 600",answer)
+        self.assertTrue(all(r["provisional"] and r["sourceStatus"]=="confirmed" for r in refs))
 
     def test_never_use_unrelated_amount_or_work_query(self):
         doc=source()

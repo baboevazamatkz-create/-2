@@ -157,7 +157,7 @@ def total_readout(graph):
     if vat:
         answer += " Условие о НДС приведено в цитате; итог с НДС отдельно не рассчитан."
     answer += "\n" + "\n".join(f'«{r["text"]}» — {r["ref"]}' for r in rows)
-    sources = [dict(**ref(doc,r["ref"]), text=r["text"], **({"provisional": True,
+    sources = [dict(**ref(doc,r["ref"]), text=r["text"], **({"provisional": True, "sourceStatus": doc["status"],
             "warning": "Автоматически распознанный текст; сверьте оригинал."} if preliminary else {}))
             for r in rows]
     return answer, sources
@@ -260,10 +260,10 @@ def information_readout(graph, con=None):
                   + "\nРоли приведены так, как названы в самом договоре.")
     if preliminary:
         answer += " По распознанному тексту; сверьте оригинал."
-    sources = [dict(**ref(doc,r["ref"]),text=r["text"],**({"provisional":True,
+    sources = [dict(**ref(doc,r["ref"]),text=r["text"],**({"provisional":True, "sourceStatus":doc["status"],
                 "warning":"Автоматически распознанный текст; сверьте оригинал."} if preliminary else {}))
                 for r in rows]
     if requisites_requested:
-        sources.append(dict(**ref(doc, "Стр. "+str(section["page"])), provisional=bool(preliminary),
+        sources.append(dict(**ref(doc, "Стр. "+str(section["page"])), provisional=bool(preliminary),sourceStatus=doc["status"],
                             warning="Страница реквизитов: сверяйте по оригиналу."))
     return answer,sources
