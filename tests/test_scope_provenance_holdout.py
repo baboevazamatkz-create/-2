@@ -262,3 +262,71 @@ class ScopeProvenanceHoldout(unittest.TestCase):
         ).raise_for_status()
         d = self.order("aosr", "Подготовь АОСР на монтаж лотков", form["id"])
         self.assertIsNone(d["fields"]["Подписант"])
+
+    def test_same_project_and_file_names_do_not_mix_between_owners(self):
+        c1, c2 = self.c, session()
+        projects = [
+            (c1, project(c1, "Причал Северный"), "Лоток стальной"),
+            (c1, project(c1, "Причал Северный"), "Лоток алюминиевый"),
+            (c2, project(c2, "Причал Северный"), "Лоток пластиковый"),
+        ]
+        sources = []
+        for client, target, material in projects:
+            form = upload(
+                client,
+                target,
+                "АОСР.docx",
+                aosr(),
+                "organization",
+                "company",
+                "aosr_form",
+            )
+            doc = upload(
+                client,
+                target,
+                "Журнал работ.txt",
+                (
+                    "Работы: Монтаж лотков\nДата работ: 14.04.2026\nМатериал: "
+                    + material
+                ).encode(),
+                "project",
+                "site",
+                "journal",
+            )
+            sources.append((form["id"], doc["id"]))
+        for index, (client, target, material) in enumerate(projects):
+            form_id, _doc_id = sources[index]
+            response = (
+                client.post(
+                    target + "/orders",
+                    json={
+                        "type": "aosr",
+                        "query": "Подготовь АОСР на монтаж лотков",
+                        "template": form_id,
+                        "partial": True,
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            draft = response["project"]["drafts"][0]
+            self.assertEqual(draft["fields"]["Материал"]["value"], material)
+            self.assertEqual(draft["fields"]["Дата работ"]["value"], "14.04.2026")
+            for other_index, (foreign_form, foreign_doc) in enumerate(sources):
+                if other_index == index:
+                    continue
+                self.assertEqual(
+                    client.get(target + "/docs/" + foreign_doc + "/file").status_code,
+                    404,
+                )
+                self.assertEqual(
+                    client.get(target + "/docs/" + foreign_form).status_code, 404
+                )
+                self.assertNotIn(foreign_doc, str(draft))
+                self.assertNotIn(projects[other_index][2], str(draft))
+        self.assertEqual(
+            c2.get(projects[0][1] + "/docs/" + sources[0][1] + "/file").status_code, 404
+        )
+        self.assertEqual(
+            c1.get(projects[2][1] + "/docs/" + sources[2][1] + "/file").status_code, 404
+        )
