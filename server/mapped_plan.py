@@ -448,6 +448,60 @@ def appendix_lines(plan):
     return plan.get("appendix", [])
 
 
+def resolve_direct(graph, template, kind, fields, jobs, *, chosen_record=""):
+    """Carry an exact user subject into a native typed draft, never into Evidence.
+
+    A direct marker reveals a field name, not the meaning of any nearby
+    caption. Only a single explicitly labelled primary work field in the
+    main Word body can receive the request; other slots stay blank.
+    """
+    if (kind not in {"aosr", "act"} or not template or template.get("derivedTable")
+            or template.get("derivedOrder") or template.get("formProfile")
+            or graph.blocked or graph.conflicts or jobs or chosen_record
+            or fields.get("Работы") or template.get("warnings")):
+        return {}
+    titles = ["АОСР"] if kind == "aosr" else ["Акт монтажа опоры", "Акт"]
+    phrases = {phrase for title in titles if (phrase := requested_phrase(graph.query, title))}
+    if len(phrases) != 1:
+        return {}
+    phrase = next(iter(phrases))
+    # A joint/alternative list, embedded command, or assertion is not a
+    # single unambiguous user work subject for one act.
+    if re.search(r"\b(?:и|или|либо|затем|также|плюс|отдельно|составь|подготовь|сделай|укажи|напиши|"
+                 r"выполнил\w*|проведен\w*|завершил\w*)\b|[;,/+]", norm(phrase)):
+        return {}
+    if kind == "act" and not re.search(r"\bопор\w*\b", norm(phrase)):
+        # The legacy typed act is specifically a support-installation act.
+        return {}
+    item = dict(key="Работы", value=phrase, basisType="request", doc="request",
+                name="Поручение", ref="Предмет поручения", references=[])
+    targets = [slot for slot in template.get("slots", []) if slot.get("key") == "Работы"]
+    slots = {}
+    if len(targets) == 1:
+        target = targets[0]
+        # The actual visible source line, not a reviewed alias, proves the
+        # slot label. A placeholder in a signature, subsequent-work sentence,
+        # header or mixed assertion cannot receive this advisory.
+        source_lines = [line["text"] for line in template.get("lines", [])
+                        if line.get("ref") == target.get("ref")]
+        raw = target.get("raw", "")
+        if raw and len(source_lines) == 1 and target.get("part") == "word/document.xml":
+            line = norm(source_lines[0]).strip()
+            suffix = norm(raw)
+            if line.endswith(suffix):
+                label = _label_text(line[:-len(suffix)]).strip("–-")
+                if label in {"работы", "работа"} or PRIMARY_WORK.fullmatch(label):
+                    if not SECONDARY_WORK.search(label):
+                        slots["Работы"] = dict(item, value="По поручению: " + phrase,
+                                              outputSlot=target, inCell=True)
+    # Even when no safe cell exists, all export readers see the same explicit
+    # advisory separately. This is not a proof of work or a planned quantity.
+    return dict(direct=True, context=[item], slots=slots,
+                notes=["Предмет взят из поручения; выполнение работ не подтверждено."],
+                appendix=["Предмет поручения: " + phrase,
+                          "Фактическое выполнение, объём, даты и подписи не подтверждены поручением."])
+
+
 def resolve(graph, template, fields, earlier, jobs):
     """Source trace remains useful even for forms without a safe planned cell."""
     if graph.blocked or graph.conflicts or jobs or not template.get("tableDerived"):
@@ -581,6 +635,17 @@ def verify(con, p, draft):
     if not plan:
         return
     graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
+    if plan.get("direct"):
+        from .orchestrator import select_form
+
+        selected, _, error, _ = select_form(graph, draft)
+        require(not error and selected and selected["id"] == draft["activeTemplate"],
+                "Предмет поручения не связан с действующим бланком.", 409)
+        fresh = resolve_direct(graph, selected, draft["type"], draft["fields"],
+                               graph.jobs(draft["type"]), chosen_record=draft.get("record", ""))
+        require(plan == fresh, "Предмет поручения или бланк изменились. Обновите черновик.", 409)
+        shared_library.source_bytes(con, p, selected)
+        return
     selected = next(iter(table_sample.derived_layouts(graph, draft["activeTemplate"])), None)
     require(draft["type"] == "custom" and draft.get("layoutOnly") and selected, "План не связан с бланком.", 409)
     fresh = resolve(graph, selected, draft["fields"], draft.get("mappedProvisionalSuggestions", {}),

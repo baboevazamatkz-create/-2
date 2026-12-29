@@ -196,6 +196,20 @@ def verify(data, draft, slots):
                     require(forms.MAPPED_MISSING_MARKER not in paragraph and not (slot["raw"] and slot["raw"] in paragraph) and "⟦" + hint["field"] + "⟧" not in paragraph,
                             "Не обозначено незаполненное физическое поле «" + hint["field"] + "»", 409)
 
+    direct_plan = draft.get("mappedPlan", {})
+    if direct_plan.get("direct"):
+        for key, item in direct_plan["slots"].items():
+            targets = [s for s in slots if s["key"] == key]
+            require(draft["type"] in {"act", "aosr"} and not draft["fields"].get(key)
+                    and len(targets) == 1 and targets[0] == item["outputSlot"],
+                    "Предмет поручения не соответствует полю формы.", 409)
+            slot = targets[0]
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                ps = list(forms.xml(z.read(slot["part"])).iter(forms.W + "p"))
+                require(1 <= slot["paragraph"] <= len(ps)
+                        and item["value"] in forms.content(ps[slot["paragraph"] - 1]),
+                        "Предмет поручения не внесён в точное поле Word.", 409)
+
     party_appendix = mapped_participants.appendix_lines(draft.get("mappedParticipants", {}))
     appendix = mapped_plan.appendix_lines(draft.get("mappedPlan", {}))
     if party_appendix:
@@ -364,7 +378,9 @@ def render(con, p, draft):
             values.update({k:{"value":v["value"]} for k,v in party_slots.items()})
         if draft.get("mappedPlan"):
             plan_slots = draft["mappedPlan"]["slots"]
-            require(draft["type"] == "custom" and source.get("tableDerived")
+            direct_plan = draft["mappedPlan"].get("direct")
+            require(((draft["type"] == "custom" and source.get("tableDerived") and not direct_plan)
+                     or (direct_plan and draft["type"] in {"aosr", "act"} and not derived_layout))
                     and all(k in values and values[k] is None for k in plan_slots),
                     "Проектные сведения не являются подтверждённым полем", 409)
             mapped_plan.verify(con, p, draft)

@@ -796,9 +796,13 @@ def assemble(p, order):
                        "представители, реквизиты и полномочия не предполагаются.")
     mapped_plan_values = (
         mapped_plan.resolve(graph, template, fields, mapped_suggestions, jobs)
-        if not error and template and template.get("derivedTable") else {}
+        if not error and template and template.get("derivedTable") else
+        mapped_plan.resolve_direct(graph, template, kind, fields, jobs, chosen_record=order["record"])
+        if not error and kind in {"aosr", "act"} else {}
     )
-    if mapped_plan_values:
+    if mapped_plan_values and mapped_plan_values.get("direct"):
+        warning.extend(mapped_plan_values["notes"])
+    elif mapped_plan_values:
         warning.append("Предмет поручения и проектные сведения — только подготовка черновика. "
                        "Фактическое выполнение, объём, даты, материалы и соответствие не подтверждены. "
                        "Сведения без безопасного места в форме доступны в приложении Word и реестре.")
