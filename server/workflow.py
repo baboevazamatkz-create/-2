@@ -187,7 +187,7 @@ def classify(query):
             if "приостанов" in tail:
                 return "letter"
             return "correspondence"
-        if re.match(r"(?:коммерческ\w*\s+предложени\w*|кп)\b", tail):
+        if re.match(r"(?:(?:наш[аеуы]?|сво[еюи]|собственн\w*)\s+)?(?:коммерческ\w*\s+предложени\w*|кп)\b", tail):
             return "offer"
         if re.match(r"(?:аоср\b|акт\w*\s+(?:освидетельствован\w*\s+)?скрыт\w*\s+работ)", tail):
             return "aosr"
@@ -308,6 +308,9 @@ def classify(query):
 
 def interpret(query, proposal=None):
     target = classify(query)
+    if target == "cost":
+        from .supplier_quote import gate as quote_gate
+        if quote_gate(query): return "search", "контекст и предметные признаки"
     if target == "cost":
         from .completion_cost import gate as completion_cost_gate
         if completion_cost_gate(query):
@@ -593,6 +596,10 @@ def contractual_timing(con, graph):
 
 
 def search_result(con, graph, principal, model_proposal=()):
+    from .supplier_quote import readout as quote_readout
+    quote = quote_readout(con, graph)
+    if quote is not None:
+        return Result(intent="search", method="Локально · предложение поставщика", **quote)
     from .completion_cost import readout as completion_cost_readout
     completion = completion_cost_readout(con, graph)
     if completion is not None:
