@@ -71,7 +71,7 @@ class NestedTableSample(unittest.TestCase):
         for old in ("УСТАРЕВШИЙ ОБЪЕКТ","ПРЕЖНИЙ КОНТЕЙНЕР","СТАРЫЕ РАБОТЫ","777 м","01.01.2020","СТАРАЯ ПОДПИСЬ","OLD-997","OLD-321"):
             self.assertNotIn(old,txt)
         self.assertIn("Фактический объём работ",txt)
-        self.assertIn("[уточнить]",txt)
+        self.assertNotIn("[уточнить]",txt)
         self.assertEqual(c.get(p+"/docs/"+src["id"]+"/file").content,data)
         with ZipFile(io.BytesIO(c.get(url+"/package").raise_for_status().content)) as z:
             self.assertEqual(z.read("draft.docx"),output)

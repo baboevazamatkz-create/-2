@@ -83,7 +83,7 @@ class LetterClass(unittest.TestCase):
         self.assertEqual(len({m["identity"]["imageProof"]["proof"]["originalImageDigest"] for m in proof["members"]}),2)
         self.assertTrue(all(m["identity"]["imageProof"]["proof"]["short"]=="ООО «Линия Света»" for m in proof["members"]))
         self.assertEqual(d["letterAddressee"]["provisional"]["value"],"ООО «Учебный Контур»")
-        word=self.assert_slot(c,p,d,"Адресат","[НЕ ПРОВЕРЕНО] ООО «Учебный Контур» (Подрядчик по договору)")
+        word=self.assert_slot(c,p,d,"Адресат","ООО «Учебный Контур»")
         with ZipFile(io.BytesIO(word)) as z:
             media=[z.read(n) for n in z.namelist() if n.startswith("word/media/")]
             self.assertEqual(len(media),1)

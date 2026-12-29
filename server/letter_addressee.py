@@ -398,6 +398,11 @@ def resolve(graph,template):
     return result
 
 
+def word_value(candidate):
+    """Clean printable identity; provenance and role remain in draft/manifest."""
+    return candidate["value"] + (" · " + candidate["wordAddress"] if candidate.get("wordAddress") else "")
+
+
 def display(candidate):
     # The legal company name is copied, and the formal role is explicitly
     # labelled; no guessed personal addressee or signatory.

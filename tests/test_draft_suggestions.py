@@ -31,13 +31,13 @@ class DraftSuggestions(unittest.TestCase):
         self.assertEqual(suggestions["Генподрядчик"]["doc"], card["id"])
         self.assertIsNone(d["fields"]["Договор"])
         self.assertIn("Договор", d["missing"])
-        self.assertIn("⟦Договор⟧", d["body"])
+        self.assertNotIn("⟦Договор⟧", d["body"])
         url = self.p + "/orders/" + d["id"] + "/word"
         body = self.c.get(url).raise_for_status().content
         text = "\n".join(p.text for p in Document(io.BytesIO(body)).paragraphs)
         self.assertIn("НЕ ПРОВЕРЕНО", text)
         self.assertIn("Д-824", text)
-        self.assertIn("⟦Договор⟧", text)
+        self.assertNotIn("⟦Договор⟧", text)
         self.assertNotIn("100500", text)
         self.assertNotIn("Никто Николаевич", text)
         self.assertNotIn("Д-ЧУЖОЙ", text)

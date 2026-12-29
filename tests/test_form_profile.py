@@ -104,7 +104,8 @@ class FormProfile(unittest.TestCase):
         self.assertEqual(d["fields"]["Объём"]["doc"], estimate["id"])
         self.assertEqual(d["fields"]["Заказчик"]["doc"], contract["id"])
         self.assertNotIn(contract_total, body(raw))
-        for value in (work, str(qty), amount, customer, "⟦Номер помещения⟧"):
+        self.assertNotIn("⟦Номер помещения⟧", body(raw))
+        for value in (work, str(qty), amount, customer):
             self.assertIn(value, body(raw))
         self.assertEqual(len(Document(BytesIO(raw)).tables), 1)
         package = self.c.get(p + "/orders/" + d["id"] + "/package").raise_for_status().content

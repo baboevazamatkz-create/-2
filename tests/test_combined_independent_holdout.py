@@ -85,8 +85,8 @@ class CombinedIndependentHoldout(unittest.TestCase):
         self.assertEqual(shape(aword),shape(raw_act))
         self.assertEqual(amanifest["mappedPlan"],preparation["mappedPlan"])
         atext=visible(aword)
-        self.assertIn("[ПРОЕКТ · не факт] 42,6 м²",atext)
-        self.assertIn("[уточнить]",atext)
+        self.assertIn("42,6 м²",atext)
+        self.assertNotIn("[уточнить]",atext)
         self.assertNotIn("⟦",atext)
         self.assertIn("Объём — факт",amanifest["missing"])
         for old in ("СТАРЫЕ ДАННЫЕ","ПЛИТА-НЕ-БРАТЬ","92,4","Учебная Марина Львовна","Заменённый Иван Николаевич"):

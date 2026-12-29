@@ -93,7 +93,6 @@ class LocalTest(unittest.TestCase):
                 "ООО Учебный порт",
                 "000000000007",
                 "временной дороги",
-                "⟦Сумма⟧",
             ):
                 self.assertIn(val, offer)
             self.assertNotIn("90 000 000", offer)
@@ -175,6 +174,5 @@ class LocalTest(unittest.TestCase):
             "ТОО Север",
             "ограждения",
             "000000000042",
-            "⟦Сумма⟧",
         ]:
             self.assertIn(val, text)

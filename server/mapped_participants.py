@@ -391,7 +391,7 @@ def resolve(graph, template, fields, earlier):
             h,spelling=selected
             slots[h["field"]] = dict(spelling,valueCoordinate=h["valueCoordinate"],outputSlot=h["outputSlot"],inCell=True)
         else:
-            appendix.append(role+" по договору · "+display_value(item)+" · основание: "+
+            appendix.append(role+" по договору: "+item["value"]+" · основание: "+
                             (item["name"] if acceptable(item["name"]) else "см. реестр источников")+
                             ", "+item["ref"])
     if not context:

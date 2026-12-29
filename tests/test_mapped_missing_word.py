@@ -31,11 +31,11 @@ class MappedMissingWord(unittest.TestCase):
         value="Пользовательское значение "+forms.MAPPED_STATIC_OLD_MARKER
         result=forms.render(raw,{"Работы":{"value":value},"Материал":None},slots,mapped_missing=True)
         paragraphs=[p.text for p in Document(io.BytesIO(result)).paragraphs]
-        self.assertEqual(paragraphs,["Наименование оборудования: [уточнить]",value,"[уточнить]"])
+        self.assertEqual(paragraphs,["Наименование оборудования: ",value,""])
         doc=Document(); doc.add_paragraph("Наименование: "+forms.MAPPED_STATIC_OLD_MARKER)
         only=saved(doc)
         no_slots=forms.render(only,{},[],mapped_missing=True)
-        self.assertEqual([p.text for p in Document(io.BytesIO(no_slots)).paragraphs],["Наименование: [уточнить]"])
+        self.assertEqual([p.text for p in Document(io.BytesIO(no_slots)).paragraphs],["Наименование: "])
 
     def test_policy_invalidates_old_artifact_and_keeps_precise_manifest_missing(self):
         c=session(); p=project(c,"Проверка печати формы")
@@ -65,7 +65,7 @@ class MappedMissingWord(unittest.TestCase):
                 key=hint["field"]
                 if current["fields"].get(key) is None and key not in current.get("mappedPlan",{}).get("slots",{}):
                     para=forms.content(ps[hint["outputSlot"]["paragraph"]-1])
-                    self.assertIn(forms.MAPPED_MISSING_MARKER,para,key)
+                    self.assertNotIn(forms.MAPPED_MISSING_MARKER,para,key)
         with ZipFile(io.BytesIO(c.get(url+"/package").raise_for_status().content)) as z:
             manifest=json.loads(z.read("manifest.json"))
             self.assertEqual(z.read("draft.docx"),word)

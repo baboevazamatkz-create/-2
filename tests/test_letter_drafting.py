@@ -235,7 +235,7 @@ class LetterDrafting(unittest.TestCase):
                 self.assertIn("дословной просьбы пользователя", text)
                 self.assertNotIn("предложен локальной моделью", text)
                 self.assertIn("не подписано", text)
-                self.assertIn("⟦Подписант⟧", text)
+                self.assertNotIn("⟦Подписант⟧", text)
                 self.assertIn("СИНТЕТИКА-42", word.sections[0].header.paragraphs[0].text)
                 self.assertEqual(word.tables[0].cell(0, 0).text, "Уникальный элемент формы")
                 with ZipFile(io.BytesIO(self.c.get(url + "/package").raise_for_status().content)) as package:

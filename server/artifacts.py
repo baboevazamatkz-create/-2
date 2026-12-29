@@ -119,11 +119,11 @@ def verify(data, draft, slots):
             suggestion=draft.get("letterAddressee",{}).get("provisional") if key=="Адресат" else None
             if suggestion:
                 require(not value,"Непроверенный адресат не является подтверждённым полем",409)
-                value={"value":letter_addressee.display(suggestion)}
+                value={"value":letter_addressee.word_value(suggestion)}
             executive=draft.get("letterExecutive",{}).get("provisional") if key=="Подписант" else None
             if executive and executive.get("inCell"):
                 require(not value,"Непроверенное имя не является подтверждённым полем",409)
-                value={"value":letter_pending_executive.display(executive)}
+                value={"value":executive["value"]}
             if not value:
                 continue
             targets=[s for s in slots if s["key"]==key]
@@ -149,19 +149,19 @@ def verify(data, draft, slots):
                     require(not value and candidate["outputSlot"] == hint["outputSlot"]
                             and candidate["valueCoordinate"] == hint["valueCoordinate"],
                             "Непроверенное значение не соответствует карте", 409)
-                    value = {"value": draft_suggestions.in_cell_value(candidate)}
+                    value = {"value": candidate["value"]}
                 party = draft.get("mappedParticipants", {}).get("slots", {}).get(hint["field"])
                 if party:
                     require(not value and not candidate and party["outputSlot"] == hint["outputSlot"]
                             and party["valueCoordinate"] == hint["valueCoordinate"],
                             "Предварительная сторона не соответствует физическому полю",409)
-                    value = {"value": mapped_participants.display_value(party)}
+                    value = {"value": party["value"]}
                 planned = draft.get("mappedPlan", {}).get("slots", {}).get(hint["field"])
                 if planned:
                     require(not value and not candidate and planned["outputSlot"] == hint["outputSlot"]
                             and planned["valueCoordinate"] == hint["valueCoordinate"],
                             "Проектное значение не соответствует карте", 409)
-                    value = {"value": mapped_plan.display_value(planned)}
+                    value = {"value": planned["value"]}
                 slot = indexed.get(hint["field"])
                 require(slot and slot["id"] == hint["outputSlot"]["id"], "Карта поля изменилась", 409)
                 if slot["part"] not in paragraphs:
@@ -172,7 +172,7 @@ def verify(data, draft, slots):
                 if value:
                     require(norm(value["value"]) in norm(paragraph), "Не подтверждено точное место поля «" + hint["field"] + "»", 409)
                 else:
-                    require(forms.MAPPED_MISSING_MARKER in paragraph and "⟦" + hint["field"] + "⟧" not in paragraph,
+                    require(forms.MAPPED_MISSING_MARKER not in paragraph and not (slot["raw"] and slot["raw"] in paragraph) and "⟦" + hint["field"] + "⟧" not in paragraph,
                             "Не обозначено незаполненное физическое поле «" + hint["field"] + "»", 409)
 
     party_appendix = mapped_participants.appendix_lines(draft.get("mappedParticipants", {}))
@@ -216,7 +216,7 @@ def visible_draft_mark(z):
     return False
 
 
-def mark_document_draft(data, *, own_image=False, executive_image=False):
+def mark_document_draft(data):
     """Keep existing letterhead graphics, while every issued file is an unsigned draft."""
     document = Document(io.BytesIO(data))
     seen = set()
@@ -226,11 +226,6 @@ def mark_document_draft(data, *, own_image=False, executive_image=False):
         if part in seen:
             continue
         seen.add(part)
-        if own_image or executive_image:
-            run=header.add_paragraph().add_run("[НЕ ПРОВЕРЕНО] Принадлежность шапки и адресат — OCR" if own_image else "[НЕ ПРОВЕРЕНО] Принадлежность шапки — OCR; имя руководителя — нативная карточка")
-            run.bold=True
-            run.font.size=Pt(8)
-            run.font.color.rgb=RGBColor(90,90,90)
         if any("черновик" in line.text.casefold() for line in header.paragraphs):
             continue
         first = header.paragraphs[0] if header.paragraphs else None
@@ -315,7 +310,7 @@ def render(con, p, draft):
                     "Неоднозначное место адресата",409)
             letter_addressee.verify(con,p,address)
             letter_requisites.verify(con,p,draft["letterAddressee"])
-            values["Адресат"]={"value":letter_addressee.display(address)}
+            values["Адресат"]={"value":letter_addressee.word_value(address)}
         executive=draft.get("letterExecutive",{}).get("provisional")
         if executive:
             letter_pending_executive.verify(con,p,draft)
@@ -323,14 +318,14 @@ def render(con, p, draft):
                 targets=[s for s in slots if s["key"]=="Подписант"]
                 require(len(targets)==1 and targets[0]["id"]==executive["slot"] and values.get("Подписант") is None,
                         "Неоднозначное место печатного имени руководителя.",409)
-                values["Подписант"]={"value":letter_pending_executive.display(executive)}
+                values["Подписант"]={"value":executive["value"]}
         mapped = draft.get("mappedProvisionalSuggestions", {})
         if mapped:
             require(draft["type"] == "custom" and source.get("tableDerived")
                     and all(k in values and values[k] is None for k in mapped),
                     "Непроверенное значение не является подтверждённым полем", 409)
             draft_suggestions.verify_originals(con, p, {"provisionalSuggestions": mapped})
-            values.update({k: {"value": draft_suggestions.in_cell_value(v)}
+            values.update({k: {"value": v["value"]}
                            for k, v in mapped.items() if v.get("inCell")})
         if draft.get("mappedParticipants"):
             party_slots = draft["mappedParticipants"]["slots"]
@@ -338,21 +333,21 @@ def render(con, p, draft):
                     and all(k in values and values[k] is None for k in party_slots),
                     "Предварительная сторона не является подтверждённым полем",409)
             mapped_participants.verify(con,p,draft)
-            values.update({k:{"value":mapped_participants.display_value(v)} for k,v in party_slots.items()})
+            values.update({k:{"value":v["value"]} for k,v in party_slots.items()})
         if draft.get("mappedPlan"):
             plan_slots = draft["mappedPlan"]["slots"]
             require(draft["type"] == "custom" and source.get("tableDerived")
                     and all(k in values and values[k] is None for k in plan_slots),
                     "Проектные сведения не являются подтверждённым полем", 409)
             mapped_plan.verify(con, p, draft)
-            values.update({k: {"value": mapped_plan.display_value(v)} for k, v in plan_slots.items()})
+            values.update({k: {"value": v["value"]} for k, v in plan_slots.items()})
         if draft["type"] != "correspondence" and any(
             s["key"] == "Текст письма" for s in slots
         ):
             paragraph = LETTER_BODIES[draft["type"]]
-            values["Текст письма"] = {"value": fill(paragraph, values)}
+            values["Текст письма"] = {"value": fill(paragraph, values, blank_missing=True)}
         if draft["type"] == "offer":
-            values["Текст предложения"] = {"value": fill(OFFER, values)}
+            values["Текст предложения"] = {"value": fill(OFFER, values, blank_missing=True)}
         require(
             draft["type"] != "offer" or bool(slots),
             "Заполненное коммерческое предложение нельзя использовать как чистый бланк",
@@ -361,10 +356,9 @@ def render(con, p, draft):
         data = forms.render(
             raw, values, slots,
             mapped_missing=(draft["type"] == "custom" and bool(source.get("tableDerived"))),
-            blank_missing=letter_sample.LETTER_KEYS if draft["type"]=="correspondence" and source.get("letterDerived") else order_sample.KEYS if draft["type"]=="custom" and source.get("orderDerived") else (),
+            blank_missing={s["key"] for s in slots if s["key"]},
         )
-    data = mark_document_draft(data,own_image=bool(draft.get("letterAddressee",{}).get("ownImageProof")),
-                               executive_image=draft.get("letterExecutive",{}).get("provisional",{}).get("ownIdentity",{}).get("method")=="image-native-pair")
+    data = mark_document_draft(data)
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)
         marked = Document(io.BytesIO(data))

@@ -122,7 +122,7 @@ class Correspondence(unittest.TestCase):
         body = "\n".join(p.text for p in word.paragraphs)
         self.assertIn(self.user_text, body)
         self.assertIn("ЧЕРНОВИК", body)
-        self.assertIn("⟦Подписант⟧", body)
+        self.assertNotIn("⟦Подписант⟧", body)
         self.assertNotIn("приостанов", body.lower())
         self.assertIn("СИНТЕТИКА-42", word.sections[0].header.paragraphs[0].text)
         self.assertEqual(word.tables[0].cell(0, 0).text, "Уникальный элемент формы")

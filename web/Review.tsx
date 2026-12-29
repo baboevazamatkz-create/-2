@@ -653,7 +653,7 @@ export function DraftView({ id }: { id: string }) {
           {!!Object.keys(d.provisionalSuggestions || {}).length && !d.partial && <button className="btn" disabled={busy || d.stage === 'paused'} onClick={()=>void update({partial:true})}>Добавить предварительные значения в приложение к черновику</button>}
           {missing > 0 && (
             <div className="notice">
-              Проверьте документы или выберите источник для выделенных полей. Пропуски сохранятся в черновике.
+              Недостающие сведения оставлены пустыми. Источники и предварительные данные доступны здесь; подпись и выполнение работ не подтверждаются.
             </div>
           )}
           {d.pending?.map((doc) => (

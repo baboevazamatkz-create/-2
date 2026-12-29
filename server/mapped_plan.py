@@ -351,11 +351,8 @@ def display_value(item):
 
 
 def _fits(hint, item, metrics):
-    # Use the same conservative geometry bound as other mapped proposals,
-    # additionally account for the longer plan-specific marker.
-    marker = "[НЕ ПРОВЕРЕНО] "
-    padded = dict(item, value=" " * max(0, len(display_value(item)) - len(marker) - len(item["value"])) + item["value"])
-    return mapped_provisional.fits(hint, padded, metrics)
+    # Printed values are clean; check their actual footprint, not UI labels.
+    return mapped_provisional.fits(hint, item, metrics)
 
 
 # Primary task descriptions have a narrow grammatical form. A caption
@@ -542,7 +539,7 @@ def resolve(graph, template, fields, earlier, jobs):
             candidates = [h for h in hints if mapped_cover.allowed_hint(h,item)]
             hint = candidates[0] if len(candidates)==1 else None
             if (hint and not fields.get(hint["field"]) and hint["field"] not in earlier and hint["field"] not in slots
-                    and mapped_cover.fits(hint,display_value(item),template["tableDerived"].get("fieldFit",{}).get(hint["field"],{}))):
+                    and mapped_cover.fits(hint,item["value"],template["tableDerived"].get("fieldFit",{}).get(hint["field"],{}))):
                 slots[hint["field"]] = dict(item,valueCoordinate=hint["valueCoordinate"],outputSlot=hint["outputSlot"],inCell=True)
             continue
         hint = _slot(hints, item["key"], fields, earlier)
@@ -555,9 +552,12 @@ def resolve(graph, template, fields, earlier, jobs):
         if (item["key"], item["value"], item["basisType"]) in placed:
             continue
         if item["basisType"] == "request":
-            appendix.append("Предмет поручения / НЕ ПОДТВЕРЖДЕНО: " + item["value"])
+            appendix.append("Предмет поручения: " + item["value"])
         else:
-            appendix.append(item["key"] + " · " + display_value(item)
+            label = item["key"]
+            if not item.get("sourceType") and label != "Работы проекта":
+                label += " по проекту"
+            appendix.append(label + ": " + item["value"]
                             + " · основание: " + (item["name"] if acceptable(item["name"]) else "см. реестр источников")
                             + ", " + item["ref"])
     for item in context:

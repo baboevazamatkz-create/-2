@@ -41,7 +41,7 @@ def matches_subject(vals, wanted):
 
 def fits(hint, suggestion, metrics):
     """One conservative-line budget; unknown width or low exact row stays manual."""
-    text=draft_suggestions.in_cell_value(suggestion)
+    text=suggestion["value"]
     size=metrics.get("fontHalfPoints",22)
     if metrics.get("flow"):
         return len(text)<=100

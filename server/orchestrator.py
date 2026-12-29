@@ -806,6 +806,7 @@ def assemble(p, order):
         warning.append('Предварительные значения не заменяют подтверждённые поля; проверьте оригинал. В неполном Word они помещаются в отдельное приложение.')
     signature = json.dumps(
         [
+            MAPPED_MISSING_POLICY,
             kind,
             graph.site,
             graph.company,
@@ -843,18 +844,17 @@ def assemble(p, order):
     blocked = bool(error or graph.blocked)
     if blocked or order.get("paused"):
         artifact = {}
-    displayed = {**fields, **{key: {"value": draft_suggestions.in_cell_value(value)}
+    displayed = {**fields, **{key: {"value": value["value"]}
                                for key, value in mapped_suggestions.items() if value.get("inCell")}}
-    displayed.update({k: {'value': mapped_participants.display_value(v)} for k, v in participant_values.get('slots', {}).items()})
+    displayed.update({k: {'value': v["value"]} for k, v in participant_values.get('slots', {}).items()})
     if kind=="correspondence" and template and template.get("derivedLayout"):
         displayed = {k:(v or {"value":""}) for k,v in displayed.items()}
     if recipient.get("provisional") and not fields.get("Адресат"):
-        displayed["Адресат"]={"value":letter_addressee.display(recipient["provisional"])}
+        displayed["Адресат"]={"value":letter_addressee.word_value(recipient["provisional"])}
     if executive.get("provisional", {}).get("inCell") and not fields.get("Подписант"):
-        from . import letter_pending_executive
-        displayed["Подписант"]={"value":letter_pending_executive.display(executive["provisional"])}
-    displayed.update({k: {'value': mapped_plan.display_value(v)} for k, v in mapped_plan_values.get('slots', {}).items()})
-    body = error if shared_invalid else fill(text, displayed)
+        displayed["Подписант"]={"value":executive["provisional"]["value"]}
+    displayed.update({k: {'value': v["value"]} for k, v in mapped_plan_values.get('slots', {}).items()})
+    body = error if shared_invalid else fill(text, displayed, blank_missing=bool(template))
     if not body:
         body = error
     return {

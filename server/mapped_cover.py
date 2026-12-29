@@ -142,6 +142,11 @@ def allowed_hint(h, item):
         return bool(h.get("canonical") == "Проектировщик" and h.get("confidence") in {"exact","semantic"}
                     and h.get("participantRoles") == ["Проектировщик"] and len(h.get("choices",[])) == 1
                     and (DESIGNER_CAPTION.fullmatch(label) or label == "проектировщик"))
+    if item["key"] == "Обозначение РД":
+        # The literal document designation is allowed only in an expressly
+        # labelled design-document identifier, never an executed-work drawing.
+        return bool(not h.get("participantRoles") and h.get("sourceRole") != "actual"
+                    and re.fullmatch(r"(?:обозначение|шифр|номер)\s+(?:рд|рабочей документации|проектной документации)", label))
     # A cover is not proof that specific work was executed under its drawing.
     return False
 

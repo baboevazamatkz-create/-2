@@ -27,7 +27,7 @@ test('Хандыга · условное согласие, тот же файл 
   await openChatDraft(page)
   const paper = page.locator('.paper')
   await expect(paper).toContainText('У-С-89')
-  await expect(paper).toContainText('⟦Дата работ⟧')
+  await expect(page.getByText('Дата работ', {exact: true}).first()).toBeVisible()
   await expect(paper).not.toContainText('А–В')
   await expect(page.getByText('Скачать Word')).toHaveCount(0)
   await ask(page, 'Сделай из того, что есть. Остальное допишу', true)

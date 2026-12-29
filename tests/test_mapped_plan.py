@@ -8,7 +8,6 @@ from docx import Document
 from openpyxl import Workbook
 
 from server import forms
-from server.mapped_plan import display_value
 from test_derived_grounding import specimen
 from test_shared_library import project, session, upload
 from test_table_sample import shape
@@ -54,7 +53,7 @@ class MappedProjectPlan(unittest.TestCase):
             visible="\n".join(forms.content(p) for p in ps)
             for key,item in d["mappedPlan"].get("slots",{}).items():
                 hint=next(h for h in d["formFieldMap"] if h["field"]==key)
-                self.assertIn(display_value(item),forms.content(ps[hint["outputSlot"]["paragraph"]-1]))
+                self.assertIn(item["value"],forms.content(ps[hint["outputSlot"]["paragraph"]-1]))
                 self.assertIsNone(d["fields"][key])
             for key in ("Объём — факт","Дата работ","Сертификат","Подписант","Партия"):
                 self.assertIsNone(d["fields"][key])

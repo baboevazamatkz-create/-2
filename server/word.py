@@ -13,9 +13,9 @@ def xml_text(text):
     return re.sub(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]", "", text)
 
 
-def fill(text, fields):
+def fill(text, fields, *, blank_missing=False):
     return TAG.sub(
-        lambda m: fields[m[1]]["value"] if fields.get(m[1]) else f"⟦{m[1]}⟧", text
+        lambda m: fields[m[1]]["value"] if fields.get(m[1]) else "" if blank_missing else f"⟦{m[1]}⟧", text
     )
 
 

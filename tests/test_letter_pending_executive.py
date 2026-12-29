@@ -18,7 +18,7 @@ from test_letter_sample import letter
 PERSON = "Учебный Артём Сергеевич"
 OTHER = "Проверочный Павел Викторович"
 VALUE = "Генеральный директор · " + PERSON
-MARKED = "[НЕ ПРОВЕРЕНО] " + VALUE
+MARKED = VALUE
 
 
 def word_bytes(doc):

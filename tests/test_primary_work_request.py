@@ -83,9 +83,9 @@ class PrimaryWorkRequest(unittest.TestCase):
         self.assertIsNone(d["fields"][field])
         self.assertEqual(d["mappedPlan"]["appendix"],[])
         ps,text=self.word(d)
-        self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),mapped_plan.display_value(item))
+        self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),item["value"])
         self.assertEqual(text.count(item["value"]),1)
-        self.assertIn("НЕ ПОДТВЕРЖДЕНО",text)
+        self.assertNotIn("НЕ ПОДТВЕРЖДЕНО",text)
 
     def test_section_context_versus_generic_caption(self):
         self.title="Лист контроля изоляции"
@@ -102,7 +102,7 @@ class PrimaryWorkRequest(unittest.TestCase):
         self.assertEqual(hint["label"],"виды работ")
         self.assertEqual(d["mappedPlan"]["appendix"],[])
         ps,text=self.word(d)
-        self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),mapped_plan.display_value(item))
+        self.assertEqual(forms.content(ps[hint["outputSlot"]["paragraph"]-1]),item["value"])
         self.assertEqual(text.count(item["value"]),1)
 
     def test_ambiguous_or_actual_slots_stay_blank_and_appendix_visible(self):
@@ -118,8 +118,8 @@ class PrimaryWorkRequest(unittest.TestCase):
         d=self.draft("Создай карточку контроля монтажа на монтаж решёток Р-82")
         self.assertEqual(d["mappedPlan"]["slots"],{})
         expected=d["mappedPlan"]["appendix"]
-        self.assertTrue(any("Предмет поручения / НЕ ПОДТВЕРЖДЕНО: монтаж решёток Р-82"==v for v in expected))
-        self.assertTrue(any("17 шт" in v and "ПРОЕКТ" in v for v in expected))
+        self.assertTrue(any("Предмет поручения: монтаж решёток Р-82"==v for v in expected))
+        self.assertTrue(any("17 шт" in v and "по проекту" in v for v in expected))
         self.assertTrue(all(v is None for v in d["fields"].values()))
         ps,text=self.word(d)
         self.assertIn(mapped_plan.APPENDIX_TITLE,text)

@@ -27,7 +27,7 @@ test('Непроверенные сведения показаны отдель�
   const hint=page.getByTestId('provisional-field').filter({hasText:'УЧ-827'})
   await expect(hint).toContainText('не проверено')
   await expect(hint).toContainText('Договор.txt')
-  await expect(page.locator('.paper')).toContainText('⟦Договор⟧')
+  await expect(page.locator('.paper')).not.toContainText('⟦Договор⟧')
   await page.getByRole('button',{name:'Добавить предварительные значения в приложение к черновику'}).click()
   await expect(page.getByRole('button',{name:'Скачать Word'})).toBeVisible()
   const download=page.waitForEvent('download')
