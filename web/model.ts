@@ -145,7 +145,7 @@ export type FormFieldHint = {
   choices: { id: string; key: string; participant: string | null; sourceRole: string }[];
 }
 type PreliminaryParty = Source & {key: string; value: string; formalRole: string; ownParty: boolean; inCell?: boolean}
-type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan'; sourceType?: 'cover' | 'contract'; partialAddress?: boolean; doc: string; name: string; ref: string }
+type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan'; sourceType?: 'cover' | 'contract'; partialAddress?: boolean; diagramRole?: string; formalRole?: string; doc: string; name: string; ref: string }
 export type Draft = Order & {
   formFieldMap?: FormFieldHint[]
   autoDraft?: {method: string; provenance?: string; edited?: boolean; neutral?: boolean; literal?: boolean; grounded?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null

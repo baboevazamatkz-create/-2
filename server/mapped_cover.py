@@ -14,6 +14,7 @@ CODE = re.compile(r"(?=.{4,50}$)(?=.*\d)(?=.*[-/])[А-ЯЁA-Z0-9][А-ЯЁA-Z0-9.
 LEGAL_PREFIX = re.compile(r"^(?:" + "|".join(sorted(party_names.FULL, key=len, reverse=True)) + r"|" + party_names.SHORT + r")(?=\s|$)", re.I)
 ADDRESS_CAPTION = re.compile(r"^наименование проектной документации,?\s+почтовый или строительный адрес объекта капитального строительства$")
 DESIGNER_CAPTION = re.compile(r"^лицо,? осуществляющее подготовку проектной документации$")
+CONSTRUCTION_CAPTION = re.compile(r"^лицо,? осуществляющее строительство$")
 
 
 def safe(text, limit=240):
@@ -123,6 +124,13 @@ def allowed_hint(h, item):
     if h.get("placement") == "label_cell" or not h.get("outputSlot"):
         return False
     label = norm(h["label"]).strip(" :.,()")
+    if item.get("sourceType") == "contract":
+        # User-selected own general contractor and an exact independent
+        # contract legal-name match, not a guessed formal legal role. This is
+        # a tentative diagram identity in an exact generic header only.
+        return bool(item.get("diagramRole") == "Генподрядчик"
+                    and CONSTRUCTION_CAPTION.fullmatch(label)
+                    and set(h.get("participantRoles",[])) == {"Генподрядчик","Подрядчик"})
     if item["key"] == "Объект":
         return bool(
             (item.get("partialAddress") and ADDRESS_CAPTION.fullmatch(label))

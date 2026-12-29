@@ -888,7 +888,7 @@ export function DraftView({ id }: { id: string }) {
                 <button className="source" onClick={()=>open({type:'document',id:d.mappedParticipants!.slots![k].doc,ref:d.mappedParticipants!.slots![k].ref})}>{d.mappedParticipants.slots[k].name} · {d.mappedParticipants.slots[k].ref}</button>
               </div>}
               {!v && d.mappedPlan?.slots?.[k] && <div className="notice">
-                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : d.mappedPlan.slots[k].sourceType === 'cover' ? 'ТИТУЛ РД · сверить' : 'ПРОЕКТ · не факт'}</b>
+                <b>В черновике · {d.mappedPlan.slots[k].basisType === 'request' ? 'ПОРУЧЕНИЕ' : d.mappedPlan.slots[k].sourceType === 'cover' ? 'ТИТУЛ РД · сверить' : d.mappedPlan.slots[k].diagramRole ? 'ПО СХЕМЕ · ' + d.mappedPlan.slots[k].diagramRole + ' / договор: ' + d.mappedPlan.slots[k].formalRole + ' · сверить' : 'ПРОЕКТ · не факт'}</b>
                 <span>{d.mappedPlan.slots[k].value}{d.mappedPlan.slots[k].partialAddress && '; адрес не подтверждён'}</span>
               </div>}
               {v?.confirmed && (

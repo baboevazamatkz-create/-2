@@ -72,3 +72,15 @@ class CoverPlacement(unittest.TestCase):
         self.assertTrue(mapped_cover.fits(h,mapped_plan.display_value(item),{"widthTwips":10000,"fontHalfPoints":22,"exactHeightTwips":None}))
         self.assertFalse(mapped_cover.fits(h,mapped_plan.display_value(item),{"widthTwips":10000,"fontHalfPoints":22,"exactHeightTwips":249}))
         self.assertFalse(mapped_cover.fits(h,mapped_plan.display_value(item),{"widthTwips":1500,"fontHalfPoints":22,"exactHeightTwips":None}))
+
+    def test_diagram_general_contractor_candidate_never_applies_to_other_role_or_signature(self):
+        item={"key":"Субподрядчик по договору","value":"ООО «Условный Луг»","sourceType":"contract",
+              "diagramRole":"Генподрядчик","formalRole":"Субподрядчик"}
+        hint={"label":"Лицо, осуществляющее строительство","placement":"right","outputSlot":{"id":"a"},
+              "participantRoles":["Подрядчик","Генподрядчик"]}
+        self.assertTrue(mapped_cover.allowed_hint(hint,item))
+        self.assertIn("Генподрядчик; договор: Субподрядчик",mapped_plan.display_value(item))
+        self.assertFalse(mapped_cover.allowed_hint(dict(hint,label="Представитель лица, осуществляющего строительство"),item))
+        self.assertFalse(mapped_cover.allowed_hint(dict(hint,label="Застройщик"),item))
+        self.assertFalse(mapped_cover.allowed_hint(hint,dict(item,diagramRole="Заказчик")))
+        self.assertFalse(mapped_cover.allowed_hint(hint,{k:v for k,v in item.items() if k!="diagramRole"}))

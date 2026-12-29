@@ -10,7 +10,7 @@ from collections import OrderedDict
 from hashlib import sha256
 from threading import Lock
 
-from . import estimate_grid, draft_suggestions, mapped_fields, mapped_provisional, matching, provisional, mapped_cover, mapped_participants, letter_addressee
+from . import estimate_grid, draft_suggestions, mapped_fields, mapped_provisional, matching, provisional, mapped_cover, mapped_participants, letter_addressee, party_names
 from .documents import is_original_fact, series
 from .evidence import acceptable, current_document, norm, ref
 from .quantities import show, volume
@@ -343,6 +343,8 @@ def display_value(item):
     if item.get("sourceType") == "cover":
         return "[ТИТУЛ РД · сверить] " + item["value"] + ("; адрес не подтверждён" if item.get("partialAddress") else "")
     if item.get("sourceType") == "contract":
+        if item.get("diagramRole"):
+            return "[СХЕМА · "+item["diagramRole"]+"; договор: "+item["formalRole"]+" · сверить] "+item["value"]
         return "[ДОГОВОР · НЕ ПРОВЕРЕНО] " + item["value"]
     prefix = "[ПОРУЧЕНИЕ · НЕ ПОДТВЕРЖДЕНО] " if item["basisType"] == "request" else "[ПРОЕКТ · не факт] "
     return prefix + item["value"]
@@ -515,6 +517,13 @@ def resolve(graph, template, fields, earlier, jobs):
                 doc, _, raster, parties = proof
                 contract_proof = dict(**ref(doc,raster["headingRef"]), sourceDigest=doc["digest"],
                                       proofKind="pdf-first-raster",proof=raster)
+                own=graph.blocks.get(graph.p.get("own"),{})
+                own_identity = party_names.exact_identity(own.get("name",""))
+                own_role_unique = own.get("kind") == "Генподрядчик" and len([
+                    b for b in graph.blocks.values() if b["type"] == "organization" and b["kind"] == own["kind"]
+                ])==1
+                matched_own=[party for party in parties if own_identity and own_identity in {
+                    party_names.exact_identity(alias) for alias in party["companyAliases"]}]
                 for party in parties:
                     value = party["displayCompany"]
                     if not mapped_cover.safe(value):
@@ -524,13 +533,12 @@ def resolve(graph, template, fields, earlier, jobs):
                                  sourceDigest=doc["digest"],sourceState=doc["status"]) for loc in party["refs"]]
                     context.append(dict(**ref(doc,party["refs"][0]),key=party["role"]+" по договору",
                                         value=value,basisType="plan",sourceType="contract",references=refs,
-                                        sourceDigest=doc["digest"]))
-                notes.append("Роли по договору вынесены отдельно, поскольку нет согласованного назначения участников акта. Не перенесены подписи, полномочия и реквизиты.")
+                                        sourceDigest=doc["digest"],formalRole=party["role"],
+                                        **({"diagramRole":own["kind"]} if own_role_unique and len(matched_own)==1 and party is matched_own[0] else {})))
+                notes.append("Роли по договору и на схеме проекта показаны явно. Не подтверждают назначение участников акта, подпись или полномочия; реквизиты не перенесены.")
     slots = {}
     for item in context:
-        if item.get("sourceType") == "contract":
-            continue
-        if item.get("sourceType") == "cover":
+        if item.get("sourceType") in {"contract","cover"}:
             candidates = [h for h in hints if mapped_cover.allowed_hint(h,item)]
             hint = candidates[0] if len(candidates)==1 else None
             if (hint and not fields.get(hint["field"]) and hint["field"] not in earlier and hint["field"] not in slots
