@@ -33,7 +33,7 @@ export function ChatHistory() {
         <div className="chat-user"><small>Вы</small><div>{turn.query}</div></div>
         <div className="chat-assistant"><small>Помощник</small>
           {turn.pending ? <div role="status">Выполняю поручение… Можно продолжать работу в других разделах.</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
-            <div className="reply-body">{result.expanded ? result.answer : result.summary || result.answer}</div>
+            <div className="reply-body">{(result.expanded ? result.answer : result.summary || result.answer) || (draft ? (draft.artifact.sha256 ? 'Черновик подготовлен.' : 'Черновик создан.') : '')}</div>
             {turn.notice && <div role="status">{turn.notice}</div>}
             {draft && <div className="chat-draft"><b>{draft.title}<small>{draft.stage === 'blocked' ? 'Не хватает оснований' : 'Текущая редакция черновика'}</small></b><button className="btn" onClick={()=>{
               open({type:'draft',id:draft.id})
