@@ -4,6 +4,7 @@ import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
 import { VisualTables } from './VisualTables'
+import { draftProvenanceNotice } from './draftProvenance'
 import { request, useApp, type Detail, type Fact, type Order, sharedOutputBlocked, readingIncomplete } from './model'
 
 function Scan({ doc, active }: { doc: Detail; active: string }) {
@@ -606,11 +607,7 @@ export function DraftView({ id }: { id: string }) {
           )}
           {type === 'correspondence' && <div className="stack map-panel">
             <b>Бланк: {d.templates.find(t => t.id === d.activeTemplate)?.name || 'не выбран'}</b>
-            {d.autoDraft && <p role="status" className="notice">{d.autoDraft.edited
-              ? 'Текст изменён после автоматического составления.'
-              : d.autoDraft.neutral ? 'Нейтральный черновик составлен по точной теме, без утверждения фактов.'
-              : d.autoDraft.literal ? 'Черновик составлен из дословной просьбы пользователя, без подстановки фактов.'
-                : 'Локальная модель автоматически составила черновик по вашему поручению.'} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
+            {d.autoDraft && <p role="status" className="notice">{draftProvenanceNotice(d.autoDraft)} Проверьте содержание и пропуски. Подписание и отправка не выполнялись.
             </p>}
             {!!d.autoDraft?.omittedTerms?.length && <p role="status" className="notice issue">Проверьте полноту поручения: в текст могли не войти {d.autoDraft.omittedTerms.join(', ')}.</p>}
             {!!d.autoDraft?.sources.length && <div className="stack"><small>Выдержки для сверки:</small>

@@ -99,7 +99,7 @@ function CopyButton({ value }: { value: string }) {
   )
 }
 export function Integrations({ initial }: { initial: string }) {
-  const { p, base, open, connected, command, tell } = useApp()
+  const { p, base, open, go, connected, command, tell, chatBusy } = useApp()
   const url = base + '/integrations'
   const [config, setConfig] = useState<Config>()
   const externalAllowed = !acceptance && !accountMode
@@ -461,6 +461,7 @@ export function Integrations({ initial }: { initial: string }) {
                       <Send />
                       {mcp ? 'Вызвать инструмент' : agent ? 'Передать поручение' : 'Отправить модели'}
                     </button>
+                    {link && !mcp && !sources && question.length<=600 && <><button className="btn primary" disabled={busy||chatBusy||!question.trim()} onClick={()=>{go('orders');void command(question,undefined,undefined,undefined,false,link.id)}}><Bot/>Выполнить через внешний ИИ в BIS</button><small>В API передаётся только введённый текст. Документы и проверка результата остаются внутри BIS. Запрос может быть платным.</small></>}
                     {link?.usage?.structured === false && (
                       <small>
                         Модель отвечает текстом. Выбор действия доступен в локальной строке поручения.

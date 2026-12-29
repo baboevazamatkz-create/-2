@@ -974,6 +974,11 @@ def visual_technical_command(pid, data, owner, request, intent):
 
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
+    return _command(pid, data, owner, request)
+
+
+def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
+             allow_local_llm=True):
     query = data.query.strip()
     if conversation.requested(query):
         # Explicit contextual references cannot fall through to a broad search,
@@ -1007,7 +1012,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 and correspondence.prefer_native_stationery(workflow.Evidence(p, query), intent)):
             intent, method = "correspondence", "Подбор собственного бланка письма независимо от темы"
         enabled = (
-            p.get("localPlanner", False)
+            allow_local_llm
+            and p.get("localPlanner", False)
             and data.automatic
             and not data.proposal
             and not data.task
@@ -1016,7 +1022,8 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             and local_intent.available()
         )
         excerpt_enabled = bool(
-            p.get("localExcerpt", False)
+            allow_local_llm
+            and p.get("localExcerpt", False)
             and data.automatic
             and not data.proposal
             and not data.task
@@ -1070,11 +1077,13 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     form_suggestion = (
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
-    proposal = local_intent.propose(query) if use_model and not form_candidates else []
+    proposal = (external_mentions or
+                (local_intent.propose(query) if use_model and not form_candidates else []))
     letter_fallback = (letter_drafting.neutral_plan(query) or letter_drafting.literal_plan(query)
                        if not letter_enabled and intent == "correspondence" and data.automatic
                        and not data.task and not data.proposal and not data.formChoice else None)
-    letter_plan = (letter_drafting.propose(query, letter_items) if letter_enabled else letter_fallback)
+    letter_plan = (external_letter if external_letter and not letter_items else
+                   (letter_drafting.propose(query, letter_items) if letter_enabled else letter_fallback))
     excerpt_candidates = []
     if excerpt_enabled and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
@@ -1184,7 +1193,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                         and (not matching.form_reference(query) or matching.named_form(d,query)))
                 )
                 for d in specimen_graph.docs
-            ) or matching.pending_layouts(specimen_graph)
+            ) or matching.pending_layouts(specimen_graph) or correspondence.typed_blank_layouts(specimen_graph,intent)
             if not direct and order_sample.wants(query):
                 specimen=order_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
@@ -1252,12 +1261,14 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 correspondence_template=correspondence_template,
                 table_template=table_template,
                 letter_plan=letter_plan,
-                letter_attempted=letter_enabled or bool(letter_fallback),
+                letter_attempted=letter_enabled or bool(letter_plan),
             )
         if result.intent == "correspondence" and result.kind == "draft" and not result.answer and not letter_enabled:
             active_letter = next((d for d in view["drafts"] if d["id"] == result.draft), None)
             if active_letter and not active_letter.get("correspondenceText"):
-                if not local_intent.available():
+                if not allow_local_llm:
+                    result.answer = "Не удалось безопасно составить текст без дополнительных оснований. Уточните просьбу или добавьте текст вручную."
+                elif not local_intent.available():
                     result.answer = "Локальная модель недоступна. На Windows запустите START-BIS-AI.cmd для установки проверенной бесплатной модели; текст можно ввести вручную."
                 elif not p.get("localPlanner"):
                     result.answer = "Для автоматического составления письма включите локальную модель в разделе «Три базы», затем повторите поручение."
@@ -1288,6 +1299,11 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
                 )
                 if view.get("journey"):
                     view["journey"][-1]["method"] = excerpt_intent.METHOD
+        if (not allow_local_llm and result.intent == "search" and
+                result.answer == rag.UNKNOWN and not result.sources):
+            result.kind = "clarify"
+            result.answer += (" Уточните номер или раздел документа, работу либо конкретное условие. "
+                              "Дополнительная локальная модель не запускалась.")
         # Only warn about partial coverage for sources actually used by this result.
         used = {source.get("doc") for source in result.sources}
         coverage_notes = []

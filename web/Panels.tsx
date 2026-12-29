@@ -94,7 +94,9 @@ export function Modal({
 function Projects({ create }: { create: boolean }) {
   const { p, state, save, open, close, go, busy, tell } = useApp()
   const [name, setName] = useState(''),
-    [city, setCity] = useState('')
+    [city, setCity] = useState(''),
+    [own, setOwn] = useState(''),
+    [ownRole, setOwnRole] = useState(state.role)
   const input = useRef<HTMLInputElement>(null)
   const switching = useRef(false)
   const submit = async (path: string, data?: unknown) => {
@@ -124,7 +126,7 @@ function Projects({ create }: { create: boolean }) {
           className="pad stack"
           onSubmit={(e) => {
             e.preventDefault()
-            submit('/projects', { project: { name, city } })
+            submit(own.trim() ? '/projects?own=own' : '/projects', { project: { name, city }, ...(own.trim() ? { blocks: [{id:'own', type:'organization', kind:ownRole, name:own.trim(), pinned:true}] } : {}) })
           }}
         >
           <label>
@@ -147,6 +149,16 @@ function Projects({ create }: { create: boolean }) {
               placeholder="Город строительства"
             />
           </label>
+          <label>
+            Моя организация (необязательно)
+            <input value={own} maxLength={100} onChange={(e) => setOwn(e.target.value)} />
+          </label>
+          {own.trim() && <label>
+            Моя роль
+            <select value={ownRole} onChange={(e) => setOwnRole(e.target.value)}>
+              {state.roles.map(r => <option key={r}>{r}</option>)}
+            </select>
+          </label>}
           <button className="btn primary" disabled={busy || !name.trim()}>
             Создать проект
           </button>

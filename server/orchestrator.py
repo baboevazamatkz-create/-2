@@ -137,6 +137,8 @@ def select_form(graph, order):
     ranked = []
     reference = matching.form_reference(order["query"])
     pending = (correspondence.recognized_layouts(graph, order["template"]) + correspondence.derived_layouts(graph, order["template"])) if kind == "correspondence" else matching.pending_layouts(graph) + table_sample.derived_layouts(graph,order["template"]) + order_sample.derived_layouts(graph,order["template"]) if kind == "custom" else []
+    typed_pending = correspondence.typed_blank_layouts(graph, kind)
+    pending += typed_pending
     derived_ids={d["id"] for d in pending if d.get("derivedTable") or d.get("derivedOrder")}
     for d in [d for d in graph.docs if d["id"] not in derived_ids] + pending:
         if reference and not matching.named_form(d, order["query"]):
@@ -168,7 +170,7 @@ def select_form(graph, order):
             len(orgs) != 1 or (graph.p.get("own") or graph.company) not in orgs
         ):
             continue
-        if kind == "offer" and not correspondence.own_scope_document(graph,d):
+        if kind == "offer" and not correspondence.own_layout_document(graph,d):
             # Never infer the vendor/other participant's commercial form
             # from an organization-scope tag alone.
             continue
@@ -186,15 +188,15 @@ def select_form(graph, order):
         # Multiple incompatible own blanks retain the same rank and clarify;
         # an explicitly selected file is resolved by ID below as before.
         if kind == "aosr":
-            own_blank = (correspondence.own_scope_document(graph,d)
-                         and d["status"] == "confirmed" and not d.get("facts")
+            own_blank = (correspondence.own_layout_document(graph,d)
+                         and (d["status"] == "confirmed" or d in typed_pending) and not d.get("facts")
                          and bool(d.get("slots")) and not d.get("warnings")
                          and all(s.get("key") and s.get("raw","").startswith(("{{","[[","_"))
                                  for s in d["slots"])
-                         and table_sample._plausible(d,order["query"]))
+                         and (d in typed_pending or table_sample._plausible(d,order["query"])))
             priority=(priority[0],0 if own_blank else priority[1]+1)
         org_priority = 0 if (
-            correspondence.own_scope_document(graph, d) or (
+            correspondence.own_layout_document(graph, d) or (
                 d["scope"] == "organization"
                 and (graph.p.get("own") or graph.company) in d["blocks"]
             )
@@ -208,6 +210,8 @@ def select_form(graph, order):
         selected = next((d for _, d in ranked if d["id"] == supplied), None)
         if not selected:
             error = "Выбранная форма недоступна или отозвана. Выберите форму заново."
+    elif not supplied and len(typed_pending) > 1:
+        error = "Найдено несколько подходящих чистых бланков. Уточните нужную форму."
     elif not supplied and ranked:
         if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
             error = "Найдено несколько подходящих форм. Выберите одну."
@@ -326,6 +330,7 @@ def assemble(p, order):
         ("Приказ" if template.get("derivedOrder") else template["tableDerived"]["title"] if template.get("derivedTable") else matching.heading(template)) if kind == "custom" and template else TITLES[kind]
     )
     layout_only = kind == "custom" and bool(template and template["status"] == "review")
+    typed_layout = kind in {"aosr", "offer"} and bool(template and template["status"] == "review")
     profiled = kind == "custom" and bool(template and template.get("formProfile"))
     profile_values, profile_evidence = {}, []
     profile = form_profiles.profile_for(template) if profiled else None
@@ -436,8 +441,9 @@ def assemble(p, order):
                 return [executive["confirmed"]] if executive.get("confirmed") else []
             if key == "Тема" and template and template.get("derivedLayout"):
                 return request_value(key,letter_drafting.nominal_topic(order["query"]),"Дословная тема поручения")
-            if key == "Дата" and template and template.get("derivedLayout"):
-                return request_value(key,order.get("letterDate",""),"Дата создания черновика · местное время")
+            if key == "Дата" and template:
+                value, label = correspondence.issue_date(order["query"],order.get("letterDate",""))
+                return request_value(key,value,label)
             # No guessed outgoing number, signer, person or contract amount.
             if key not in correspondence.CONTEXT:
                 return []
@@ -625,10 +631,7 @@ def assemble(p, order):
             auto_invalid = True
             value = ""
         body_value = correspondence.assertion(
-            value, automatic=bool(automatic_meta), edited=bool(automatic_meta and automatic_meta.get("edited")),
-            neutral=bool(automatic_meta and automatic_meta.get("neutral")),
-            literal=bool(automatic_meta and automatic_meta.get("literal")),
-            grounded=bool(automatic_meta and automatic_meta.get("grounded"))
+            value, provenance=letter_drafting.provenance(automatic_meta)
         ) if value else None
         fields[correspondence.BODY] = body_value
         values[correspondence.BODY] = [body_value] if body_value else []
@@ -663,6 +666,8 @@ def assemble(p, order):
             warning.append("Не распознано ни одного поля для автозаполнения. Это только редактируемый пустой макет, заполните ячейки вручную.")
     elif template and template.get("derivedOrder"):
         warning.append("Производная разметка приказа собственной организации. Старые распоряжения, номер, даты, имена, изображения, печати и подписи не перенесены. Тема и явный текст распоряжений взяты из поручения пользователя. При отсутствии явного текста поле остаётся пустым. Приказ не подписан и не издан.")
+    elif typed_layout:
+        warning.append("Автоматически распознан чистый бланк собственной организации. Форма использована только как разметка; значения берутся из независимых оснований.")
     elif layout_only:
         warning.append("Автоматически распознан пустой бланк собственной организации. Значения полей и смысл назначения не подтверждены; создан только незаполненный черновик.")
     if template:
@@ -728,14 +733,16 @@ def assemble(p, order):
         elif template and template["status"] == "review":
             warning.append("Автоматически распознано место текста на собственном бланке. Факты бланка не подтверждены.")
         warning.append(
-            (("Нейтральный текст составлен по теме поручения; нет подтверждения фактов или конкретного решения. "
-              if order["autoDraft"].get("neutral") else
-              "Текст составлен из дословной просьбы пользователя, без подстановки фактов. "
-              if order["autoDraft"].get("literal") else
-              "Текст составлен из точных просьб и найденных выдержек; применимость оснований требует сверки. "
-              if order["autoDraft"].get("grounded") else
-              "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ")
-             if order.get("autoDraft") else "Текст письма предоставлен пользователем, не подтверждён источниками. ")
+            {
+                "edited": "Текст изменён пользователем после автоматического предложения; факты не подтверждены. ",
+                "neutral": "Нейтральный текст составлен по теме поручения; нет подтверждения фактов или конкретного решения. ",
+                "literal": "Текст составлен из дословной просьбы пользователя, без подстановки фактов. ",
+                "grounded": "Текст составлен из точных просьб и найденных выдержек; применимость оснований требует сверки. ",
+                "local_model": "Текст предложен локальной моделью, не является подтверждённым выводом. Выдержки приведены только для сверки. ",
+                "external_model": "Текст предложен внешней моделью, проверена допустимость формулировки; факты не подтверждены. ",
+                "user": "Текст письма предоставлен пользователем, не подтверждён источниками. ",
+            }.get(letter_drafting.provenance(order.get("autoDraft")),
+                  "Текст составлен автоматически, но факты не подтверждены. ")
             + "Сверьте содержание и постоянные надписи бланка. Подписание и отправка не выполнялись."
         )
     if kind == "correspondence" and order.get("autoDraft") and order["autoDraft"].get("omittedTerms"):
@@ -852,6 +859,8 @@ def assemble(p, order):
         body = error
     return {
         **{k:v for k,v in order.items() if k not in {"letterRequisiteProof","letterRequisiteAttempt"}},
+        **({"autoDraft": {**order["autoDraft"], "provenance": letter_drafting.provenance(order["autoDraft"])}}
+           if kind == "correspondence" and order.get("autoDraft") and not auto_invalid else {}),
         **({"correspondenceText": "", "autoDraft": None, "autoDraftInvalid": True} if auto_invalid else {}),
         "artifact": artifact,
         "basis": basis,
@@ -893,7 +902,7 @@ def assemble(p, order):
             else []
         ),
         "activeTemplate": template_id,
-        "layoutOnly": layout_only,
+        "layoutOnly": layout_only or typed_layout,
         "formFieldMap": template["tableDerived"].get("fieldMap", []) if template and template.get("derivedTable") else [],
         "activeBlock": graph.site,
         "activeCompany": graph.company,

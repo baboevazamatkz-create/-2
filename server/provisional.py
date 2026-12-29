@@ -54,6 +54,68 @@ _MODIFIER_ROOTS = (
     "допуст", "необходим", "основан", "размер", "количеств", "расчет",
     "мест", "действ", "состоя",
 )
+# Common construction operations are not evidence of the requested member or
+# material. Unlike an unrestricted fuzzy search, a named work target must
+# appear in the excerpt itself, including when embeddings give a high score.
+_WORK_ACTIONS = (
+    ("remove", r"демонтаж|разбор|снос"),
+    ("install", r"монтаж|установ|устрой"),
+    ("lay", r"уклад|проклад"),
+    ("fabricate", r"изготавл|изготов|сборк"),
+    ("repair", r"ремонт|восстанов"),
+    ("replace", r"замен"),
+    ("test", r"испыт|опробыв|опроб"),
+    ("weld", r"свар"),
+    ("paint", r"окрас|покрас"),
+    ("concrete", r"бетонир"),
+    ("excavate", r"разработ|выемк"),
+)
+_WORK_ACTION = re.compile(r"\b(?:" + "|".join(pattern for _, pattern in _WORK_ACTIONS) + r")\w*\b", re.I)
+_WORK_CONTEXT = re.compile(r"\b(?:согласно|в соответствии|по (?:проекту|нормам|требованиям|документам)|"
+                           r"на объекте|по объекту|из документов)\b", re.I)
+_WORK_LABEL = re.compile(r"^\s*(?:(?:вид|виды)\s+)?работ\w*\s*[:—-]", re.I)
+_WORK_WRAPPERS = ("обязател", "соответств", "долж", "требуем", "качеств", "норматив", "правил")
+
+
+def _action_tag(word):
+    return next((tag for tag, pattern in _WORK_ACTIONS if re.match(pattern, word, re.I)), None)
+
+
+def _target_words(text):
+    # Matching already folds common endings. Fold the remaining genitive /
+    # plural suffixes locally (кабелей / кабели, линий / линии). Keep IDs exact.
+    words = matching.terms(text)
+    return {re.sub(r"(?<=[а-я]{3})(?:ей|ий)$", "", w) if w.isalpha() else w
+            for w in words}
+
+
+def _work_focus(query):
+    action = _WORK_ACTION.search(query)
+    if not action:
+        return None, set()
+    tail = _WORK_CONTEXT.split(query[action.end():], maxsplit=1)[0]
+    words = {w for w in _target_words(tail) - STOP
+             if not w.startswith(_MODIFIER_ROOTS + _WORK_WRAPPERS) and not _action_tag(w)}
+    return _action_tag(action[0]), words
+
+
+def _matches_work(excerpt, action, targets):
+    if not targets:
+        return True
+    words = _target_words(excerpt)
+    anchors = _anchors(targets, _topic_groups(targets), words)
+    if not targets <= {term for term, strength in anchors.items() if strength >= 0.82}:
+        return False
+    # An explicitly different operation on the same member is not an
+    # alternative work record. A clause without a work label may still be a
+    # relevant requirement for the named member, provided its target matches.
+    if _WORK_LABEL.match(excerpt):
+        actual = {_action_tag(m[0]) for m in _WORK_ACTION.finditer(excerpt)}
+        if actual and action not in actual:
+            return False
+    return True
+
+
 _SEMANTIC_LIMIT = 96
 _PAGE_LINE = re.compile(r"^Стр\. (\d+) · (\d+)$")
 _PAGE = re.compile(r"^Стр\. (\d+)(?:$| · )")
@@ -221,6 +283,7 @@ def retrieve(graph, limit=5):
     topics = {w for w in wanted
               if _identifier(w) or not w.startswith(_MODIFIER_ROOTS)} or wanted
     identifiers = {w for w in topics if _identifier(w)}
+    work_action, work_targets = _work_focus(query)
     groups = _topic_groups(topics)
     tokens = knowledge.terms(knowledge.mask(query))
     topic_tokens = knowledge.terms(knowledge.mask(" ".join(sorted(topics))))
@@ -238,6 +301,8 @@ def retrieve(graph, limit=5):
                 continue
             for start in range(0, len(raw), 500):
                 excerpt = raw[start:start+560]
+                if not _matches_work(excerpt, work_action, work_targets):
+                    continue
                 clean = knowledge.contextual_text(line, excerpt)
                 literal_words = matching.terms(knowledge.mask(excerpt))
                 if identifiers:

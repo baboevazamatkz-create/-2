@@ -137,16 +137,18 @@ async def ask(config, key, question, fragments):
         prompt += " Доступа к файлам проекта нет. Не придумывай факты о проекте."
     headers = {"Authorization": "Bearer " + key} if key else {}
     data = {"model": config["model"]}
+    # Only the explicitly authorized structured adapter sets this internal cap.
+    limit = config.get("_output_limit", 1600) if isinstance(config, dict) else 1600
     if protocol == "anthropic":
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
         data.update(
             system=prompt,
-            max_tokens=1600,
+            max_tokens=limit,
             messages=[{"role": "user", "content": question}],
         )
     elif protocol == "responses":
         data.update(
-            input=question, instructions=prompt, max_output_tokens=1600, store=False
+            input=question, instructions=prompt, max_output_tokens=limit, store=False
         )
     else:
         data.update(
@@ -155,6 +157,8 @@ async def ask(config, key, question, fragments):
                 {"role": "user", "content": question},
             ]
         )
+    if protocol == "chat" and isinstance(config, dict) and "_output_limit" in config:
+        data["max_tokens"] = limit
     try:
         async with (
             asyncio.timeout(55),

@@ -226,7 +226,7 @@ def pending_layouts(graph):
     """
     if graph.blocked or graph.conflicts or not creation(graph.query):
         return []
-    from .correspondence import own_scope_document
+    from .correspondence import own_layout_document
     from .evidence import current_document
     replaced = {d.get("replaces") for d in graph.p["docs"]}
     result = []
@@ -239,7 +239,7 @@ def pending_layouts(graph):
             or doc["kind"] != "custom_form"
             or doc["scope"] != "organization"
             or not doc["name"].lower().endswith(".docx")
-            or not own_scope_document(graph, doc)
+            or not own_layout_document(graph, doc)
             or not current_document(graph.p["id"], doc)
             or doc["facts"]
             or doc.get("formProfile")

@@ -18,7 +18,7 @@ from .projects import require
 
 POSITION = "Генеральный директор"
 REVIEW_LABEL = "[НЕ ПРОВЕРЕНО]"
-CARD_CUE = re.compile(r"\bкарточка\s+(?:организации|предприятия|компании)\b", re.I)
+CARD_CUE = re.compile(r"\bкарточка\s+(?:(?:своей|собственной)\s+)?(?:организации|предприятия|компании)\b", re.I)
 # Explicitly reject filled letters, appointments, agreements, or historical
 # references that have merely been named/typed as a card.
 BAD_SOURCE = re.compile(

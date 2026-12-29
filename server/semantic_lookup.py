@@ -446,12 +446,14 @@ def try_answer(graph, *, principal, model_proposal=()):
         rendered = render(result, fresh)
         if model_fields:
             rendered["answer"] = (
-                "Локальная модель распознала: "
+                ("Внешняя модель распознала: " if getattr(model_proposal, "external", False)
+                 else "Локальная модель распознала: ")
                 + ", ".join(field.key for field in fields)
                 + ".\n"
                 + rendered["answer"]
             )
-            rendered["method"] = local_intent.METHOD
+            rendered["method"] = ("Внешняя модель · проверенный план и подтверждённые источники"
+                                  if getattr(model_proposal, "external", False) else local_intent.METHOD)
         return rendered
     except planner.ContractError:
         return clarification(

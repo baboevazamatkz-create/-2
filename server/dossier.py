@@ -21,6 +21,9 @@ def delivery_index(p, draft):
     if draft["type"] == "correspondence":
         graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
         layout_only = {d["id"]: d for d in correspondence.recognized_layouts(graph, draft["activeTemplate"]) + correspondence.derived_layouts(graph, draft["activeTemplate"])}
+    elif draft["type"] in {"aosr", "offer"} and draft.get("layoutOnly"):
+        graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
+        layout_only = {d["id"]: d for d in correspondence.typed_blank_layouts(graph, draft["type"])}
     elif draft["type"] == "custom" and draft.get("layoutOnly"):
         graph = Evidence(p, draft["query"], draft["activeBlock"], draft["activeCompany"])
         layout_only = {d["id"]: d for d in matching.pending_layouts(graph) + table_sample.derived_layouts(graph,draft["activeTemplate"]) + order_sample.derived_layouts(graph,draft["activeTemplate"])}
