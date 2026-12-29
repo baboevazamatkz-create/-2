@@ -39,9 +39,16 @@ test('Три базы · новый проект, девять Word и Excel, о
         await page.locator('input[accept^=".pdf"]').setInputFiles(join(dir, f))
         await openUploadedReview(page,f)
         await page.getByText('Подтвердить данные', { exact: true }).click({ timeout: 45000 })
-        await expect(page.locator('.base-file').filter({ hasText: f })).toContainText('Векторов ·', {
-          timeout: 50000,
-        })
+        await expect(page.locator('.base-file').filter({ hasText: f })).toBeVisible()
+        // The registry no longer displays technical vector counts. Check the
+        // underlying index for the exact uploaded revision instead.
+        await expect.poll(async()=>page.evaluate(async name=>{
+          const token=localStorage.getItem('stroysvod.session')||localStorage.getItem('stroysvod.acceptance.v1')||localStorage.getItem('stroysvod.bis2.lab')
+          const response=await fetch('/api/workspace',{headers:{Authorization:'Bearer '+token}})
+          const {project}=await response.json()
+          const doc=project.docs.find((d:{name:string})=>d.name===name)
+          return doc ? (project.vectors?.[doc.id]||0) : 0
+        },f),{timeout:50000}).toBeGreaterThan(0)
       }
     }
     await page.locator('nav').getByText('Схема проекта').click()
@@ -89,6 +96,7 @@ test('Терминал · телефон, загрузка примера и ч�
   await page.getByTitle('Меню').click()
   await page.locator('.base-launch').click()
   await page.getByText('Открыть учебный проект «Терминал»').click()
+  await expect(page.getByRole('heading',{name:'Схема проекта'})).toBeVisible()
   await page.getByLabel('Поручение',{exact:true}).click()
   const rail = page.locator('.phone .shortcuts')
   await expect(rail).toBeVisible()

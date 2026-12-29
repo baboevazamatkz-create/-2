@@ -23,7 +23,6 @@ import {
   ChevronUp,
   Minimize2,
   Network,
-  Link2,
   List,
   Mail,
   MapPin,
@@ -38,10 +37,9 @@ import {
   Banknote,
 } from 'lucide-react'
 import { type Block, count, describe, useApp, hasSharedSources, sharedOutputBlocked } from './model'
-import { RoutedEdge } from './GraphRouting'
 
 type Card = Node<{ b: Block }, 'card'>
-const anchors = [ ['l',Position.Left], ['r',Position.Right], ['t',Position.Top], ['b',Position.Bottom] ] as const
+const anchors = ['l', 'r']
 function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
   const { p, open } = useApp(),
     b = data.b
@@ -49,8 +47,6 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
   const project = b.type === 'project'
   const docs = project ? p.docs : p.docs.filter((d) => d.blocks.includes(b.id))
   const pending = docs.filter((d) => d.status === 'review').length
-  // React Flow measures all fixed anchors; show only endpoints used by a live edge.
-  const linked = useStore(store => store.edges.flatMap(e=>[e.source===b.id?e.sourceHandle:'',e.target===b.id?e.targetHandle:'']).filter(Boolean).join('|')).split('|')
   const text =
     b.type === 'organization'
       ? b.name
@@ -71,15 +67,30 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
       aria-label={b.name}
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && e.target===e.currentTarget) { e.preventDefault(); e.currentTarget.click() }
+        if (e.key === 'Enter') open({ type: 'block', id: b.id })
       }}
     >
-      {anchors.flatMap(([side,position])=>[-1,0,1].map(k=>{
-        const anchor=side+k
-        return <Handle key={anchor} id={anchor} className={linked.includes(anchor)?'linked':''}
-          type="source" position={position} isConnectable={false}
-          style={side==='l'||side==='r'?{top:50+k*29+'%'}:{left:50+k*29+'%'}}/>
-      }))}
+      {anchors.flatMap((a) =>
+        (project ? [-1, 0, 1] : [0]).map((k) => (
+          <Handle
+            key={a + k}
+            id={a + k}
+            className={
+              p.links.some((l) => {
+                const other = p.blocks.find(
+                  (n) => n.id === (l.from === b.id ? l.to : l.to === b.id ? l.from : ''),
+                )
+                return other && (other.x > b.x ? 'r' : 'l') === a
+              })
+                ? 'linked'
+                : ''
+            }
+            type="source"
+            position={a === 'l' ? Position.Left : Position.Right}
+            style={{ top: 50 + k * 29 + '%' }}
+          />
+        )),
+      )}
       <button
         className="icon more nodrag"
         title="Изменить блок"
@@ -137,7 +148,6 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
 import { Voice } from './Voice'
 import { ChatHistory } from './Chat'
 const nodeTypes = { card: CardNode }
-const edgeTypes = { routed: RoutedEdge }
 export function Composer({ full = false }: { full?: boolean }) {
   const { open, go, chat, command, busy: saving, chatBusy, p, state, chatText: text, setChatText: setText } = useApp()
   const busy = saving || chatBusy
@@ -288,19 +298,8 @@ export function Composer({ full = false }: { full?: boolean }) {
   )
 }
 function Board() {
-  const { p, open, save, tell, busy } = useApp()
+  const { p, open, save } = useApp()
   const [hand, setHand] = useState(false)
-  const [linkMode,setLinkMode] = useState(false)
-  const [linkFrom,setLinkFrom] = useState<string|null>(null)
-  const stopLink=()=>{setLinkMode(false);setLinkFrom(null)}
-  useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){setLinkMode(false);setLinkFrom(null)}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape)},[])
-  const linkTo=async (id:string)=>{
-    if (busy) return
-    if (!linkFrom) {setLinkFrom(id);return}
-    if (id===linkFrom) {setLinkFrom(null);return}
-    if (p.links.some(l=>(l.from===linkFrom&&l.to===id)||(l.to===linkFrom&&l.from===id))) {tell('Связь уже существует');return}
-    if(await save('/links',[...p.links,{from:linkFrom,to:id,relation:'связь'}])) stopLink()
-  }
   const [nodes, setNodes, onChange] = useNodesState<Card>([])
   const { zoomIn, zoomOut, setViewport, zoomTo } = useReactFlow()
   const zoom = useStore((s) => s.transform[2])
@@ -348,16 +347,10 @@ function Board() {
         const s = nodes.find((n) => n.id === l.from),
           t = nodes.find((n) => n.id === l.to)
         if (!s || !t) return []
-        function port(a: Card,b: Card) {
-          const dx=b.position.x+(b.width||242)/2-a.position.x-(a.width||242)/2
-          const dy=b.position.y+(b.height||126)/2-a.position.y-(a.height||126)/2
-          // Compare relative separation of bounding boxes: horizontal or vertical
-          // depending on actual live node positions, including during dragging.
-          const horizontal=Math.abs(dx)/((a.width||242)+(b.width||242))>=Math.abs(dy)/((a.height||126)+(b.height||126))
-          const offset=horizontal?dy:dx
-          const span=horizontal?(a.height||126):(a.width||242)
-          const slot=Math.abs(offset)>span*.28?Math.sign(offset):0
-          return (horizontal?(dx>=0?'r':'l'):(dy>=0?'b':'t'))+slot
+        function port(a: Card, b: Card) {
+          const pos = b.position.x > a.position.x ? 'r' : 'l'
+          const delta = b.position.y + b.height! / 2 - a.position.y - a.height! / 2
+          return pos + (a.data.b.type === 'project' && Math.abs(delta) > 60 ? Math.sign(delta) : 0)
         }
         return [
           {
@@ -366,8 +359,7 @@ function Board() {
             id: String(i),
             sourceHandle: port(s, t),
             targetHandle: port(t, s),
-            type: 'routed',
-            data: {rectangles:nodes.map(n=>({x:n.position.x,y:n.position.y,width:n.width||242,height:n.height||126}))},
+            type: 'default',
             interactionWidth: 18,
           },
         ]
@@ -375,29 +367,27 @@ function Board() {
     [nodes, p.links],
   )
   return (
-    <div className={'board ' + (hand ? 'grabbing' : '') + (linkMode?' linking':'')}>
+    <div className={'board ' + (hand ? 'grabbing' : '')}>
       <ReactFlow
-        nodes={nodes.map(n=>({...n,className:linkMode&&linkFrom===n.id?'link-source':''}))}
+        nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
         onNodesChange={onChange}
         minZoom={0.16}
         maxZoom={2}
         attributionPosition="bottom-right"
-        nodesDraggable={!hand&&!linkMode}
-        nodesConnectable={false}
+        nodesDraggable={!hand}
+        nodesConnectable={!hand}
         elementsSelectable={false}
         deleteKeyCode={null}
         panOnDrag={hand ? true : [0, 1]}
         zoomOnDoubleClick={false}
         nodeClickDistance={4}
         connectionMode={ConnectionMode.Loose}
-        onEdgeClick={(_, e) => {if(!linkMode)open({ type: 'link', id: e.id })}}
-        onPaneClick={()=>{if(linkMode)setLinkFrom(null)}}
+        onConnect={(c) => save('/links', [...p.links, { from: c.source, to: c.target, relation: 'связь' }])}
+        onEdgeClick={(_, e) => open({ type: 'link', id: e.id })}
         onNodeClick={(_, n) => {
-          if(linkMode)void linkTo(n.id)
-          else if (!hand) open({ type: 'block', id: n.id })
+          if (!hand) open({ type: 'block', id: n.id })
         }}
         onNodeDragStop={(_, n) =>
           save('/positions', [{ id: n.id, ...n.position }]).then((r) => {
@@ -412,18 +402,16 @@ function Board() {
       </ReactFlow>
       <div className="tools mode">
         <button
-          className={!hand&&!linkMode ? 'selected' : ''}
+          className={!hand ? 'selected' : ''}
           title="Выбор и перемещение блоков"
-          onClick={() => {setHand(false);stopLink()}}
+          onClick={() => setHand(false)}
         >
-          <MousePointer2 fill={!hand&&!linkMode ? 'currentColor' : 'none'} />
+          <MousePointer2 fill={!hand ? 'currentColor' : 'none'} />
         </button>
-        <button className={hand ? 'selected' : ''} title="Перемещение холста" onClick={() => {setHand(true);stopLink()}}>
+        <button className={hand ? 'selected' : ''} title="Перемещение холста" onClick={() => setHand(true)}>
           <Hand />
         </button>
-        <button className={linkMode?'selected':''} title="Связать блоки" aria-label="Связать блоки" aria-pressed={linkMode} onClick={()=>{setHand(false);if(linkMode)stopLink();else setLinkMode(true)}}><Link2 /></button>
       </div>
-      {linkMode&&<div className="link-mode-caption" role="status">{linkFrom?'Выберите второй блок':'Выберите первый блок'}</div>}
       <div className="tools zoom">
         <button onClick={() => zoomOut({ duration: 180 })} title="Отдалить">
           <Minus />

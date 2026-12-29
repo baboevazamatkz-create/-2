@@ -1947,11 +1947,3 @@ td .source {
 .chat-spec { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 @media(max-width:950px){.bases-page{padding:16px}.base-register .register-row,.register-table-head{grid-template-columns:minmax(160px,1fr) minmax(90px,.5fr) 112px;gap:8px}.register-date,.register-table-head>span:nth-child(3){display:none}}
 @media(max-width:700px){.bases-page{padding:12px}.bases-workspace{gap:12px}.base-tabs{grid-template-columns:1fr;gap:7px}.base-tabs .base-card{min-height:54px;padding:4px 10px}.register-head h2{font-size:17px}.register-head .btn{font-size:12px;padding:8px}.base-register .register-row,.register-table-head{grid-template-columns:minmax(140px,1fr) 98px;padding:10px 9px;gap:5px}.register-kind,.register-table-head>span:nth-child(2){display:none}.register-filters select{font-size:12px}.register-row .status{font-size:10px;white-space:normal}.bases-toolbar .btn{font-size:11px}.base-tabs .base-info small{display:inline;margin-left:8px}}
-
-/* Keep measured anchors invisible unless an actual edge uses that endpoint. */
-.card .react-flow__handle:not(.linked),.card:hover .react-flow__handle:not(.linked),.project-card .react-flow__handle:not(.linked){visibility:hidden;opacity:0;pointer-events:none}
-.card .react-flow__handle.linked {visibility:visible;opacity:1;pointer-events:none}
-.board.linking .card {cursor:crosshair}
-.board.linking .link-source .card {outline:3px solid #397bf4;outline-offset:3px}
-.link-mode-caption {position:absolute;left:25px;top:68px;background:white;padding:7px 10px;border:1px solid #dbe5f2;border-radius:8px;font-size:12px;color:#2c61bd;z-index:3}
-@media(max-width:700px){.link-mode-caption{left:12px;top:59px}}

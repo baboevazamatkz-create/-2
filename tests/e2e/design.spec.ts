@@ -69,40 +69,6 @@ test('Microphone level reflects captured samples instead of a timed animation', 
 })
 
 
-test('Automatic links use only actual endpoints and route around intervening blocks', async({page})=>{
-  await page.goto('/')
-  await page.locator('nav').getByText('Три базы',{exact:true}).click()
-  await page.getByText('Свой проект',{exact:true}).click()
-  await page.getByLabel('Моя организация').fill('Организация теста')
-  await page.getByLabel('Название проекта').fill('Проверка маршрутов')
-  await page.getByLabel('Заказчик',{exact:true}).fill('Заказчик теста')
-  await page.getByText('Создать и подключить базы').click()
-  await page.locator('nav').getByText('Схема проекта').click()
-  await expect(page.locator('.react-flow__edge')).toHaveCount(4)
-  await expect(page.locator('.react-flow__handle:not(.linked)').first()).toBeHidden()
-  await page.getByRole('button',{name:'Связать блоки'}).click()
-  await page.locator('[data-card=own]').click()
-  await page.locator('[data-card=customer]').click()
-  await expect(page.locator('.react-flow__edge')).toHaveCount(5)
-  const crossings=await page.evaluate(async()=>{
-    const token=localStorage.getItem('stroysvod.session')||localStorage.getItem('stroysvod.acceptance.v1')||localStorage.getItem('stroysvod.bis2.lab')
-    const project=(await(await fetch('/api/workspace',{headers:{Authorization:'Bearer '+token}})).json()).project
-    const cards=[...document.querySelectorAll<HTMLElement>('[data-card]')].map(el=>({id:el.dataset.card,rect:el.getBoundingClientRect()}))
-    const hits=[]
-    for(let i=0;i<project.links.length;i++){
-      const path=document.querySelector<SVGPathElement>('.react-flow__edge[data-id="'+i+'"] .react-flow__edge-path')!
-      const matrix=path.getScreenCTM()!
-      const link=project.links[i]
-      for(let d=0;d<=path.getTotalLength();d+=4){
-        const p=path.getPointAtLength(d).matrixTransform(matrix)
-        for(const card of cards)if(card.id!==link.from&&card.id!==link.to&&p.x>card.rect.left+2&&p.x<card.rect.right-2&&p.y>card.rect.top+2&&p.y<card.rect.bottom-2)hits.push([i,card.id])
-      }
-    }
-    return hits
-  })
-  expect(crossings).toEqual([])
-  await expect(page.getByRole('button',{name:'Связать блоки'})).toHaveAttribute('aria-pressed','false')
-})
 test('Upload failure is shown in its own registry without a queue window', async({page})=>{
   await page.goto('/')
   await page.locator('nav').getByText('Три базы',{exact:true}).click()
