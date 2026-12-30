@@ -194,9 +194,12 @@ def mint(con, owner, p, graph, result):
             anchor = dict(query=graph.query, sources=fresh[1],selectedDoc=selected)
     receipt=secrets.token_hex(16)
     history=p.setdefault("chatReceipts",{})
+    typed_term=contract_terms.request(graph.query)
+    term_topic=(typed_term or {}).get("topic")
+    is_time=term_topic in {"start","end","duration","execution","general","payment","validity","notice","guarantee","guarantee_validity","warranty","obligation_deadline"}
     history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat,
                           **({"taxAnchor": anchor} if anchor else {}),
-                          termAnchor=bool(repeat and (getattr(graph,"term_request",False) or contract_terms.request(graph.query))),
+                          termAnchor=bool(repeat and (getattr(graph,"term_request",False) or is_time)),
                           contractAnchor=bool(repeat and len({s.get("doc") for s in result.sources})==1 and all(s.get("kind") in contract_clause.KINDS for s in result.sources)))
     for old in list(history)[:-MAX_RECEIPTS]:
         del history[old]
@@ -281,7 +284,7 @@ def resolve_tax(con, owner, p, view, cmd, mode):
     if any(s.get("provisional") for s in fresh[1]):
         answer += " По распознанному тексту; сверьте оригинал."
     graph.tax_anchor = anchor
-    graph.term_request=bool(saved.get("termAnchor"))
+    graph.term_request=False
     return workflow.Result(kind="clarify" if partial else "answer", intent="search", answer=answer, sources=fresh[1],
                            method=METHOD), graph
 
@@ -292,6 +295,8 @@ def contract_fact_subject(query):
         return ""
     if contract_clause.signing_date_requested(query, implicit=True):
         return "Дата договора"
+    if contract_terms.advance_amount_requested(query):
+        return "Размер аванса по договору"
     text=norm(query).strip(" ?.! ,")
     text=re.sub(r"^(?:(?:а|ну|и|тогда|теперь|а потом)\b[, ]+){1,3}","",text)
     rules=(
@@ -336,9 +341,14 @@ def resolve_contract_fact(con,owner,p,view,cmd):
         return clarify("Не удалось определить единственный договор. Уточните источник."),None
     selected=next(iter(used))
     graph.selected_contract=selected
-    # Retain a recent typed deadline topic while moving to other facts of
-    # exactly the same contract. Never carry it to a different source.
-    graph.term_request=bool(saved.get("termAnchor"))
+    # The source identity persists, but the last topic never dictates the
+    # next one. A price/amount/identity question is not a deadline question.
+    graph.term_request=False
+    if contract_terms.advance_amount_requested(canonical):
+        req=contract_terms.request(canonical)
+        found=contract_terms.readout(graph,request_data=req,selected_doc=selected)
+        if not found:return clarify("Размер аванса в выбранном договоре не найден."),None
+        return workflow.Result(intent="search",method=METHOD,**found),graph
     if contract_clause.total_requested(canonical):
         found=contract_clause.total_readout(graph,selected_doc=selected) or contract_clause.partial_total_readout(graph,selected_doc=selected)
         if not found and len(docs)==1:
@@ -350,7 +360,14 @@ def resolve_contract_fact(con,owner,p,view,cmd):
     else:
         found=contract_clause.information_readout(graph,con,selected_doc=selected)
     if not found:
-        return clarify("Не удалось подтвердить это поле в ранее выбранном договоре."),None
+        # Keep the validated contract identity after a missing field,
+        # without implying that its header proves the missing value.
+        doc=docs[selected]
+        from . import letter_addressee
+        rows=[r for r in letter_addressee.top_rows(doc)[:10] if letter_addressee.CONTRACT_TITLE.match(r["text"].strip())][:1]
+        sources=contract_terms._sources(doc,rows,unsafe=not contract_terms._complete(doc))
+        return workflow.Result(kind="clarify",intent="search",method=METHOD,
+            answer="Не удалось подтвердить это поле в выбранном договоре.",sources=sources),graph
     answer,sources=found
     if not sources or {s.get("doc") for s in sources}!={selected}:
         return clarify("Не удалось однозначно связать ответ с ранее выбранным договором."),None
@@ -363,14 +380,14 @@ def resolve_contract_followup(con, owner, p, view, cmd, req, fragment=False):
     receipt = cmd.context or p.get("lastCommand", {}).get("context")
     if not receipt:
         if fragment:
-            return clarify("Уточните, что именно нужно узнать о сроках договора."),None
+            return clarify("Уточните, что именно нужно узнать об указанном предмете."),None
         graph=Evidence(view,cmd.query)
         found=contract_terms.readout(graph,request_data=req)
     else:
         saved=p.get("chatReceipts", {}).get(receipt, {})
         repeat=saved.get("repeat")
         if fragment and not saved.get("termAnchor"):
-            return clarify("Уточните вопрос о сроках договора."),None
+            return clarify("Уточните, что именно нужно узнать: срок, объём, стоимость или другое условие."),None
         if not repeat:
             return clarify("Не удалось определить прежний договор. Уточните его номер или название."),None
         if repeat["signature"] != repeat_signature(con,owner,p,view):
@@ -394,6 +411,9 @@ def resolve(con, owner, p, view, cmd):
     text = norm(cmd.query)
     # The noun 'выполнения' is not an instruction to execute an action.
     # Only the strict, read-only term grammar can enter this special path.
+    if (contract_fact_context(p,cmd) and workflow.classify(text)!="restricted"
+            and not matching.creation(text) and not ACTION.search(text)):
+        return resolve_contract_fact(con,owner,p,view,cmd)
     term = contract_terms.followup_request(cmd.query)
     fragment = contract_terms.fragment_request(cmd.query) if not term else None
     if (term or fragment) and workflow.classify(text) != "restricted" and not (cmd.task or cmd.proposal or cmd.formChoice):

@@ -220,9 +220,9 @@ def classify(query):
         # Keep the model available for selecting an approved custom form.
         # No generic fixed-document choice from words in the work description.
         return "search"
-    from .contract_terms import read_only_contract_question
+    from .contract_terms import read_only_contract_question, actual_payment_question
     from .contract_clause import information_requested
-    if information_requested(query) or read_only_contract_question(query):
+    if information_requested(query) or read_only_contract_question(query) or actual_payment_question(query):
         return "search"
     # A question about when a document was signed is not a request for
     # the active draft's signatory permissions, even for an unknown form.
@@ -620,6 +620,11 @@ def contractual_timing(con, graph):
 
 
 def search_result(con, graph, principal, model_proposal=()):
+    from .contract_terms import actual_payment_question
+    if actual_payment_question(graph.query):
+        # No validated actual-payment reader is installed. Never substitute
+        # a contractual advance or payment promise for money received.
+        return Result(kind="clarify",intent="search",answer="Договор определяет условия оплаты, но не подтверждает фактическое поступление денег. Для суммы фактических платежей нужен платёжный документ или выписка.",method="Локально · проверка фактического источника")
     from . import technical_pages
     actual_only=technical_pages.actual_work_question(graph.query)
     from .execution_grid import readout, periodic_code

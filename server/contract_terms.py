@@ -54,7 +54,7 @@ _PAYMENT_SOURCE = re.compile(
 )
 _PAYMENT_ACTION = re.compile(
     r"\b(?:оплатить|оплачива\w*|подлеж\w*\s+оплате|перечислить|перечисля\w*|"
-    r"расчет\w*\s+за\s+[^.!?]{1,100}\s+(?:производ\w*|осуществ\w*)|"
+    r"(?:расчет\w*|оплат\w*|платеж\w*)\s+за\s+[^.!?]{1,100}\s+(?:производ\w*|осуществ\w*)|"
     r"(?:оплата|предоплата|платеж|аванс)\s*(?:[:—–]|производ\w*|"
     r"осуществ\w*|выплач\w*|перечисл\w*|поступ\w*|в\s+течение|не\s+позднее))"
 )
@@ -174,6 +174,28 @@ def _target_action(q):
     return key,roots
 
 
+def actual_payment_question(query):
+    """Actual receipt/payment is a record question, not a contract promise."""
+    q=norm(query)
+    return bool(_PAYMENT.search(q) and not _CREATION.search(q)
+                and re.search(r"\b(?:фактически|по\s+факту|уже|получил\w*|поступил\w*|перечислил\w*|перечислен\w*|оплатил\w*|оплачен\w*|уплатил\w*|остаток\s+аванс\w*)\b",q)
+                and not re.search(r"\b(?:должен\w*|обязан\w*|предусмотр\w*)\b",q)
+                and not _PERFORMED.search(q))
+
+
+def advance_amount_requested(query):
+    """Independent financial facet, never a guessed deadline refinement."""
+    if len(query)>150 or any(c in query for c in ";\n\r:«»"):
+        return False
+    q=_short_subject(query)
+    q=re.sub(r"\b(?:по\s+(?:этому\s+)?(?:договору|контракту)|в\s+(?:этом\s+)?(?:договоре|контракте)|согласно\s+(?:договору|контракту)|(?:договора|контракта))\b"," ",q)
+    q=" ".join(q.split())
+    if not _ADVANCE.search(q) or _FOLLOWUP_TIME.search(q) or _ACTUAL.search(q) or _CREATION.search(q):
+        return False
+    return all(re.fullmatch(r"(?:аванс\w*|предоплат\w*|платеж\w*|размер\w*|сумм\w*|процент\w*|рубл\w*|деньг\w*|сколько|како[йе]|кака[яю]|каков\w*|какие|предусмотр\w*|установл\w*|составля\w*|положен\w*|есть|ли|у|нас|нам|он|его|по|в|каком|величин\w*)",w)
+               for w in re.findall(r"[а-яa-z]+",q)) and not re.search(r"\d",q)
+
+
 def request(query):
     q = norm(query)
     actual_check=_PERFORMED.sub("",q) if _PAYMENT.search(q) and _EXPLICIT_TIME.search(q) else q
@@ -189,6 +211,8 @@ def request(query):
         topic = "obligations"
     elif _PENALTY.search(q):
         topic = "penalty"
+    elif advance_amount_requested(q):
+        topic = "advance_amount"
     elif (_PRICE_QUESTION.search(q) and not _EXPLICIT_TIME.search(q)) or (not _CLOCK.search(q) and not (_VALIDITY.search(q) and "до " in q)):
         return None
     elif _GUARANTEE.search(q):
@@ -273,7 +297,8 @@ def read_only_obligation_question(query):
 
 def read_only_contract_question(query):
     q=norm(query)
-    return bool(request(q) and re.match(
+    req=request(q)
+    return bool(req and req["topic"]!="advance_amount" and re.match(
         r"^(?:когда|како[йеяю]|каков\w*|какие|через\s+сколько|за\s+сколько|"
         r"в\s+какой|в\s+какие|до\s+какой|сколько\s+дней|срок\w*|дат[ауые]|"
         r"неустойк\w*|штраф\w*|пеня|пени|продолжительност\w*)\b", q
@@ -285,6 +310,8 @@ def _topic(topic, text):
         return bool(_OBLIGATION.search(text) and (_CLOCK.search(text) or _PENALTY.search(text)))
     if topic == "penalty":
         return bool(_PENALTY.search(text))
+    if topic == "advance_amount":
+        return bool(_ADVANCE.search(text) and not _PENALTY.search(text))
     if _PENALTY.search(text):
         return False  # a remedy for late payment is not a payment due date
     if topic == "obligation_deadline":
@@ -335,12 +362,36 @@ def _without_clause_numbers(text):
     return _POINT.sub("",text)
 
 
+_ADVANCE_NEGATIVE = re.compile(r"\b(?:аванс\w*|предоплат\w*)(?:\s+платеж\w*)?\s+не\s+(?:предусмотр\w*|выплач\w*|перечисл\w*|предостав\w*)\b")
+_ADVANCE_EXCLUDED = re.compile(r"\b(?:возврат\w*|возвратит\w*|зачет\w*|засчитыва\w*|удерж\w*|налог\w*|неустойк\w*|пеня|пени|штраф\w*|гарант\w*|страхов\w*)\b")
+_ADVANCE_LINK = re.compile(r"(?:^|\b)(?:(?:размер|сумма)\s+(?:аванса|предоплаты|авансового\s+платежа)|аванс|предоплата|авансовый\s+платеж)\s*(?:(?:[:—–-]|составля\w*|составит|равн\w*|установлен\w*|предусмотрен\w*|выплачива\w*|перечисля\w*|предоставля\w*|в\s+размере|в\s+сумме)\s*){0,4}$")
+
+
+def _advance_value(text):
+    if _ADVANCE_NEGATIVE.search(text) and not re.search(r"\bндс\b",text):
+        return True
+    # A bare reference to an earlier advance, tax or a recovery obligation
+    # is not a contractual amount. Keep the exact amount and conditions.
+    if _ADVANCE_EXCLUDED.search(text):
+        return False
+    for match in _RATE.finditer(text):
+        prefix=text[:match.start()].strip()
+        suffix=text[match.end():].strip()
+        if _ADVANCE_LINK.search(prefix) and not re.search(r"\bндс\b",prefix):
+            # Do not treat a VAT or interest rate as the amount.
+            if not re.match(r"^(?:ндс|годовых|за\s+каждый)", suffix):
+                return True
+    return False
+
+
 def _value(topic, text):
     text=_without_clause_numbers(text)
     if topic=="obligations":
         return bool(re.search(r"\b(?:обязан\w*|обязуется|должен|должна|должны|несет|несут|"
                               r"предусмотрено|вправе|требуется|не\s+допускается|уплач\w*)\b",text)
                     or (_PENALTY.search(text) and _RATE.search(text)))
+    if topic=="advance_amount":
+        return _advance_value(text)
     if topic=="penalty":
         return bool(_RATE.search(text) or ("каждый" in text and _DURATION.search(text)))
     if topic=="duration":
@@ -403,7 +454,7 @@ def _direct(topic, text):
         ))
     if topic=="payment":
         return bool(_PAYMENT_ACTION.search(text) or re.match(
-            r"^(?:срок\s+оплат\w*|оплат\w*|расчет\w*\s+за\s+[^.!?]{1,100})\s*(?:[:—–]|производ\w*|осуществ\w*|в\s+течение|не\s+позднее)",stripped
+            r"^(?:срок\s+оплат\w*|оплат\w*|(?:расчет\w*|оплат\w*|платеж\w*)\s+за\s+[^.!?]{1,100})\s*(?:[:—–]|производ\w*|осуществ\w*|в\s+течение|не\s+позднее)",stripped
         ))
     return True
 
@@ -609,6 +660,16 @@ def _short_subject(query):
 
 def _colloquial_schedule(query):
     q=_short_subject(query)
+    # These subjects are independent contract conditions, not a continuation
+    # of whichever topic the person happened to ask about last.
+    if re.fullmatch(r"(?:какие?\s+|какая\s+|каков\w*\s+|по\s+)?(?:неустойк\w*|штраф\w*|пеня|пени|пеню|пеней)",q):
+        return "неустойка"
+    if re.fullmatch(r"(?:какая\s+|какой\s+|по\s+)?гарант(?:ия|ии|ию)",q):
+        return "срок гарантии"
+    if re.fullmatch(r"(?:какая\s+|какой\s+|по\s+)?гарант\w*\s+(?:на\s+работ\w*|качества)",q):
+        return "гарантийный срок на работы"
+    if re.fullmatch(r"(?:по\s+)?(?:оплат(?:а|ы|е|у)|платеж(?:а|ей|ам|и|у))",q):
+        return "срок оплаты"
     if re.fullmatch(r"(?:по\s+)?срок(?:ам|и|у|ов)?(?:\s+(?:выполнения|исполнения)(?:\s+работ)?)?",q):
         return "срок выполнения работ"
     if re.fullmatch(r"(?:сколько\s+(?:по\s+)?времени|как\s+долго|сколько\s+(?:займут|занимают)\s+работы)(?:\s+(?:на\s+)?(?:работы|работу|выполнение\s+работ))?",q):
@@ -676,8 +737,6 @@ def fragment_request(query):
     subjects=(
         (r"(?:по\s+)?(?:работ(?:ам|ы|а|е)?|выполнени(?:я|ю|е)(?:\s+работ)?|исполнени(?:я|ю|е))", "срок выполнения работ"),
         (r"(?:по\s+)?монтаж(?:а|у|е)?", "срок монтажа"),
-        (r"(?:по\s+)?(?:оплат(?:а|ы|е|у)|платеж(?:а|ей|ам|и|у))", "срок оплаты"),
-        (r"(?:по\s+)?(?:аванс(?:а|у|е)?|предоплат(?:а|ы|е|у))", "срок оплаты аванса"),
         (r"(?:по\s+)?начал(?:а|о|у)(?:\s+работ)?", "срок начала работ"),
         (r"(?:по\s+)?(?:окончани|завершени|сдач)(?:я|е|ю|и|а)(?:\s+работ)?", "срок окончания работ"),
         (r"(?:по\s+)?действи(?:я|ю|е)(?:\s+договора)?", "срок действия договора"),
@@ -751,6 +810,12 @@ def readout(graph, *, request_data=None, selected_doc=None):
     if not groups and req.get("defaulted_work"):
         groups=_candidate_rows(doc,dict(req,topic="end"))
     if not groups:
+        if req["topic"]=="advance_amount" or req["topic"]=="payment" and req.get("qualifier")=="advance":
+            rows=[r for r in doc["lines"] if _safe(r) and _ADVANCE.search(norm(r["text"]))][:2]
+            if not rows:rows=[r for r in doc["lines"][:3] if _safe(r)][:1]
+            msg=("Размер аванса" if req["topic"]=="advance_amount" else "Срок перечисления аванса")+" в выбранном договоре однозначно не найден."
+            if not _complete(doc):msg+=" Документ прочитан не полностью."
+            return _clarify(msg,_sources(doc,rows,unsafe=not _complete(doc)))
         return _clarify("Однозначное условие по запросу в договоре не найдено. Уточните пункт или вид обязательства.")
     incomplete=not _complete(doc)
     chosen=groups[:3]
@@ -763,6 +828,10 @@ def readout(graph, *, request_data=None, selected_doc=None):
         if sources and sources[0].get("provisional"):
             why+=" Текст прочитан автоматически; сверьте оригинал."
         return _clarify(why+"\n"+_quote(chosen),sources)
+    if req["topic"]=="advance_amount" and (doc["status"]!="confirmed" or doc.get("ocr")) and not (incomplete or len(groups)>1):
+        detail=_quote(chosen)
+        return dict(kind="clarify",answer="Предварительное условие об авансе (не проверено):\n"+detail,
+                    summary="Предварительно: "+" ".join(r["text"] for r in chosen[0])[:230]+" (не проверено).",sources=sources)
     if incomplete or len(groups)>1 or req["interpret"]:
         why=("Договор прочитан не полностью; актуальность условий не установлена." if incomplete else
              ("Найдено "+str(len(groups))+" разных условий о неустойке. Уточните вид нарушения." if req["topic"]=="penalty" else

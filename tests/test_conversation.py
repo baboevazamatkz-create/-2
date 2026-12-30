@@ -235,6 +235,106 @@ class Conversation(unittest.TestCase):
             self.assertNotIn("27.02.2025",r["answer"])
             self.assertEqual({x["doc"] for x in r["sources"]},{doc["id"]})
 
+    def test_independent_contract_topics_randomized_order_and_source_pin(self):
+        from random import Random
+        from server.contract_terms import advance_amount_requested, _advance_value
+        from server.conversation import contract_fact_subject
+        from server.workflow import classify
+        amount_forms=("а аванс?", "размеры аванса", "каков размер предоплаты", "сколько процентов предоплаты?",
+                      "а сумма аванса?", "какой аванс по договору?", "аванс какой?", "предусмотрен ли аванс?", "предоплата какая?", "какая сумма аванса?")
+        for query in amount_forms:
+            self.assertTrue(advance_amount_requested(query),query)
+            self.assertEqual(contract_fact_subject(query),"Размер аванса по договору")
+        for query in ("когда перечислят аванс?", "срок оплаты аванса", "сколько дней до аванса",
+                      "составь письмо на заказчика об авансе", "фактически получили аванс?",
+                      "сколько аванс по другому договору?"):
+            self.assertFalse(advance_amount_requested(query),query)
+        for phrase,expected in (
+            ("Аванс установлен в размере 21%.",True),
+            ("Предоплата в сумме 1 245 000 руб.",True),
+            ("Аванс не предусмотрен.",True),
+            ("Возврат аванса в размере 90%",False),
+            ("НДС, уплаченный дополнительно к авансу в размере 20%",False),
+            ("Аванс перечисляется в течение 4 банковских дней.",False),
+            ("Банковская гарантия возврата аванса составляет 40%.",False)):
+            self.assertEqual(_advance_value(phrase.lower()),expected,phrase)
+        self.assertEqual(classify("составь письмо о дополнительном авансе"),"correspondence")
+        # Two different contracts with competing values, changed order and
+        # wording on each run. None of these are the user's original file.
+        fixtures=[
+            ("РТ-317","3 765 000","17","43","11","6","21.05.2024","ООО Веста"),
+            ("РТ-318","8 625 000","36","72","19","9","04.02.2025","ООО Альта"),
+        ]
+        docs=[]
+        for number,price,adv,days,pay,advance_days,date,party in fixtures:
+            body=(f"Договор строительного подряда № {number}\nг. Казань {date}\n"
+                  f"Заказчик: {party}\nГенподрядчик: ООО Учебный\n"
+                  f"1.1. Цена договора составляет {price} рублей, без учёта НДС.\n"
+                  f"2.1. Окончание выполнения работ: {days} календарных дней с момента подписания договора.\n"
+                  f"3.1. Аванс установлен в размере {adv}%.\n"
+                  f"3.2. Аванс перечисляется в течение {advance_days} банковских дней.\n"
+                  f"3.3. Оплата за выполненные работы производится в течение {pay} рабочих дней после подписания акта.\n"
+                  f"4.1. Гарантийный срок на работы составляет {int(advance_days)+15} месяцев.\n"
+                  f"4.2. Банковская гарантия предоставляется в течение {int(advance_days)+2} календарных дней.\n"
+                  f"5.1. Неустойка составляет {int(adv)/100:.2f}% за каждый день просрочки.\n")
+            docs.append(self.upload("Договор "+number+".txt",body))
+        for index,(number,price,adv,days,pay,advance_days,date,party) in enumerate(fixtures):
+            other=fixtures[1-index]
+            first=self.ask(f"Какая цена по договору № {number}?")["result"]
+            self.assertIn(price,first["answer"],first)
+            receipt=first["context"]
+            tasks=[
+                (amount_forms[index],adv+"%"),
+                ("какого числа подписан договор?",date),
+                ("а оплата?",pay+" рабочих"),
+                ("срок аванса",advance_days+" банковских"),
+                ("а ндс?","без учёта НДС"),
+                ("а сумма?",price),
+                ("а номер?",number),
+                ("а стороны?",party),
+                ("а сроки?",days+" календарных"),
+                (amount_forms[3+index],adv+"%"),
+                ("когда его подписали?",date),
+                ("а оплты?",pay+" рабочих"),
+                ("а неустойка?",f"{int(adv)/100:.2f}%"),
+                ("гарантия на работы",str(int(advance_days)+15)+" месяцев"),
+                ("срок банковской гарантии",str(int(advance_days)+2)+" календарных"),
+                ("а гарантия?", "банковскую гарантию"),
+            ]
+            Random(239+index).shuffle(tasks)
+            # Force advance directly after price in one chain; subsequent
+            # transitions deliberately mix amount, tax, date, parties, time.
+            tasks.insert(0,(amount_forms[5+index],adv+"%"))
+            for query,wanted in tasks:
+                r=self.ask(query,receipt)["result"]
+                self.assertIn(wanted,r["answer"],(query,r))
+                self.assertEqual({v["doc"] for v in r["sources"]},{docs[index]["id"]},(query,r))
+                self.assertTrue(r["context"],(query,r))
+                self.assertNotIn(other[1],r["answer"],(query,r))
+                receipt=r["context"]
+
+    def test_advance_amount_missing_does_not_inherit_deadline_or_lose_contract(self):
+        doc=self.upload("Договор Д-501.txt",
+            "Договор строительного подряда № Д-501\nЦена договора составляет 2 300 000 рублей.\n"
+            "Окончание выполнения работ: 18 календарных дней.\n"
+            "Заказчик требует возврат аванса при нарушении условий.\n")
+        first=self.ask("Какая цена по договору?")["result"]
+        r=self.ask("а размеры аванса?",first["context"])["result"]
+        self.assertIn("Размер аванса",r["answer"],r)
+        self.assertNotIn("Уточните вопрос о сроках",r["answer"])
+        self.assertTrue(r["context"],r)
+        self.assertEqual({v["doc"] for v in r["sources"]},{doc["id"]})
+        other=self.ask("а сроки?",r["context"])["result"]
+        self.assertIn("18 календарных",other["answer"],other)
+
+    def test_actual_advance_is_not_contracted_advance(self):
+        self.upload("Договор факты.txt","Договор строительного подряда № Ф-77\nЦена договора составляет 2 200 000 рублей.\nАванс: 35 %")
+        first=self.ask("Какая цена по договору?")["result"]
+        r=self.ask("сколько аванса фактически получили?",first["context"])["result"]
+        self.assertIn("фактическое поступление",r["answer"],r)
+        self.assertNotIn("35 %",r["answer"])
+        self.assertEqual(r["kind"],"clarify")
+
     def test_elliptical_contract_terms_do_not_authorize_actions(self):
         from server.contract_terms import followup_request
         from server.semantic_lookup import wants_model

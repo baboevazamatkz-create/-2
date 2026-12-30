@@ -20,7 +20,9 @@ CONTRACT_TOPICS = {
     "parties": "стороны", "requisites": "реквизиты",
     "work_schedule": "срок выполнения работ",
     "work_start": "начало работ", "work_end": "окончание работ",
-    "payment": "срок оплаты", "guarantee": "срок банковской гарантии",
+    "payment": "срок оплаты", "advance_amount":"размер аванса", "advance_deadline":"срок оплаты аванса",
+    "vat":"ндс", "penalty":"неустойка", "warranty":"гарантийный срок на работы",
+    "guarantee": "срок банковской гарантии", "guarantee_validity":"срок действия банковской гарантии",
 }
 CONTEXT_TOPICS = {"repeat": "повтори ответ", "details": "подробнее",
                   "same_source": "тот же документ; не изменять слова запроса"}
@@ -169,7 +171,8 @@ def plan(project, data):
     candidate=data.model_copy(update={"query":canonical,"context":prior})
     if not (conversation.contract_fact_context(project,candidate)
             or contract_terms.followup_request(canonical)
-            or contract_terms.fragment_request(canonical)):
+            or contract_terms.fragment_request(canonical)
+            or context_tax.requested(canonical)):
         return Plan(data.query, data.context, route="core-fallback")
     return Plan(canonical, prior, route="local-intent", attempted=True,model=local_intent.executed_model_name())
 

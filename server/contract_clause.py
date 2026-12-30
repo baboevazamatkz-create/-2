@@ -524,13 +524,25 @@ def information_readout(graph, con=None, *, selected_doc=None):
             parties = party_names.declared_parties(text)
             if (len(parties)!=2 or len({tuple(p["identity"]) for p in parties})!=2
                     or len({p["role"] for p in parties})!=2):
-                return None
-            rows, offset = [], 0
-            for row in head:
-                end = offset+len(row["text"])
-                if any(offset < party["end"] and party["start"] < end for party in parties):
-                    rows.append(row)
-                offset=end+1
+                # Some native contracts use explicit header labels instead
+                # of narrative definitions «далее — Заказчик». Only exact
+                # legal identities on unique role-labelled original rows.
+                pairs=[]
+                for row in head[:12]:
+                    m=re.fullmatch(r"\s*(Заказчик|Генподрядчик|Подрядчик|Субподрядчик|Поставщик|Покупатель|Исполнитель)\s*[:=]\s*(.+)",row["text"],re.I)
+                    if m and (identity:=party_names.card_identity(m[2])):
+                        pairs.append((m[1].capitalize(),m[2].strip(),tuple(identity),row))
+                if len(pairs)!=2 or len({v[0] for v in pairs})!=2 or len({v[2] for v in pairs})!=2:
+                    return None
+                parties=[dict(role=v[0],displayCompany=v[1]) for v in pairs]
+                rows=[v[3] for v in pairs]
+            else:
+                rows, offset = [], 0
+                for row in head:
+                    end = offset+len(row["text"])
+                    if any(offset < party["end"] and party["start"] < end for party in parties):
+                        rows.append(row)
+                    offset=end+1
         answer = ("Стороны прямо указаны в преамбуле договора:\n"
                   + "\n".join(f'{party["role"]}: {party["displayCompany"]}.' for party in parties)
                   + "\nРоли приведены так, как названы в самом договоре.")
