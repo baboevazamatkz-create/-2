@@ -89,10 +89,11 @@ def repeat_signature(con, owner, p, view):
     metadata = {
         "blocks": view["blocks"], "links": view["links"], "own": p.get("own"),
         "bindings": organizations.bindings(con, owner, p["id"]),
-        "blockRegisters": {k:v.get("revision") for k,v in view.get("blockRegister",{}).items()},
         "docs": [{k: d.get(k) for k in ("id", "revision", "version", "digest", "status", "blocks", "scope", "kind", "shared")}
                  for d in view["docs"]],
     }
+    if view.get("blockRegister"):
+        metadata["blockRegisters"] = {k:v.get("revision") for k,v in view["blockRegister"].items()}
     return hashlib.sha256(json.dumps(metadata, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

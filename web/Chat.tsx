@@ -47,6 +47,7 @@ function DraftAttachment({draft,result}: {draft: Draft; result: Outcome}) {
       {ready ? <button className="btn primary" disabled={sending || busy} onClick={saveWord}><Download size={16}/>{sending?'Скачивание…':'Скачать Word'}</button>
        : !newest ? null : <button className="btn" onClick={()=>open({type:'draft',id:draft.id})}>Уточнить форму</button>}
     </div>
+    {newest&&result.focus&&<button className="btn" onClick={()=>{open({type:'draft',id:draft.id});open({type:'document',id:result.focus!.doc,ref:result.focus!.ref,field:result.focus!.field})}}>Исправить источник</button>}
     {newest&&blanks.length>0&&<div className="draft-missing">
       <small>Не заполнено: {blanks.length}</small>
       <ul>{list(blanks.slice(0,5))}</ul>
@@ -75,7 +76,7 @@ export function ChatHistory() {
         <div className="chat-assistant"><small>Помощник</small>
           {turn.pending ? <div role="status">Выполняю поручение… Можно продолжать работу в других разделах.</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
             <div className="reply-body">{draft?.artifact.sha256 && result.kind==='draft'
-              ? (result.intent==='draft_fill' && result.answer ? result.answer : 'Документ подготовлен.')
+              ? ((result.intent==='draft_fill'||result.focus) && result.answer ? result.answer : 'Документ подготовлен.')
               : ((result.expanded ? result.answer : result.summary || result.answer) || (draft ? 'Черновик создан.' : ''))}</div>
             {turn.notice && turn.notice!=='Результат поручения получен с сервера.' && <div role="status">{turn.notice}</div>}
             {draft && <DraftAttachment draft={draft} result={result}/>}

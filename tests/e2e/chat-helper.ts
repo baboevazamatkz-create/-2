@@ -6,6 +6,8 @@ export async function openChatDraft(page: Page) {
   const card=turn.locator('.chat-file')
   await expect(card).toBeVisible({timeout:60000})
   const id=await card.getAttribute('data-draft-id')
+  const correction=turn.getByRole('button',{name:'Исправить источник'})
+  if(await correction.isVisible()){await correction.click();return}
   const clarify=card.getByRole('button',{name:'Уточнить форму'})
   if(await clarify.isVisible()){await clarify.click();return}
   await page.locator('nav').getByText('Поручения',{exact:false}).first().click()
