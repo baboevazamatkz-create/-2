@@ -242,7 +242,17 @@ def direct_value(graph,template,key,kind):
             return _combined(graph.p,own,key,("ИНН","КПП","ОГРН","Юридический адрес","Банк","БИК","Расчётный счёт","Корреспондентский счёт","Телефон","Электронная почта"))
         return []
     if len(slots)!=1:return None
-    label=" ".join(str(slots[0].get(k) or "") for k in ("label","raw"))
+    slot=slots[0]
+    label=" ".join(str(slot.get(k) or "") for k in ("label","raw"))
+    # A native placeholder often contains only a canonical key; the role is
+    # printed next to it in the same physical paragraph. Do not borrow nearby
+    # labels from other cells or from a paragraph with multiple placeholders.
+    same_ref=[s for s in template.get("slots",[]) if slot.get("ref") and s.get("ref")==slot["ref"]]
+    if len(same_ref)==1 and slot.get("raw"):
+        line=next((r.get("text","") for r in template.get("lines",[]) if r.get("ref")==slot["ref"]),"")
+        if line.count(slot["raw"])==1:
+            prefix=line.split(slot["raw"],1)[0]
+            if len(prefix)<=120:label=prefix+" "+label
     roles=participant_roles(label)
     qualifier=re.search(r"\b(?:директор\w*|представител\w*|адрес\w*|банк\w*|реквизит\w*|инн|кпп|огрн|бик|счет\w*|счёт\w*)\b|\b[рк]/с\b",label,re.I)
     if qualifier:

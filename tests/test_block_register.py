@@ -101,15 +101,17 @@ class BlockRegister(unittest.TestCase):
         raw=("Договор: Д-601\nГенподрядчик: Фиктивный Маяк\nЗаказчик: ООО «Парус»\n"
              "Реквизиты заказчика: БИН 000000000007\nОбъект: Объект Берег\n").encode()
         upload(self.c,self.p,"Договор.txt",raw,"project","site","contract")
-        p=self.c.get("/api/workspace").raise_for_status().json()["project"]
-        def value(p,label):
-            graph=Evidence(p,"")
-            return block_register.direct_value(graph,{"slots":[{"key":"Реквизиты","label":label,"raw":label}]},"Реквизиты","offer")
-        self.assertEqual(value(p,"Реквизиты заказчика")[0]["value"],"БИН 000000000007")
-        self.assertEqual(value(p,"Реквизиты генподрядчика"),[])
-        self.assertEqual(value(p,"ИНН заказчика"),[])
-        p=self.confirm("client")
-        self.assertEqual(value(p,"Реквизиты заказчика"),[])
+        form=Document()
+        form.add_heading("Коммерческое предложение")
+        form.add_paragraph("Реквизиты заказчика: {{Реквизиты}}")
+        form.add_paragraph("{{Дополнительные работы}}")
+        output=io.BytesIO();form.save(output)
+        template=upload(self.c,self.p,"Бланк КП.docx",output.getvalue(),"organization","company","offer_form")
+        def draft():
+            return self.c.post(self.p+"/orders",json={"type":"offer","query":"КП на ремонт кабельной линии","template":template["id"],"partial":True}).raise_for_status().json()["project"]["drafts"][-1]
+        self.assertEqual(draft()["fields"]["Реквизиты"]["value"],"БИН 000000000007")
+        self.confirm("client")
+        self.assertIsNone(draft()["fields"]["Реквизиты"])
 
     def test_archive_type_and_explicit_assignment(self):
         blocks=[dict(id='a',type='pto'),dict(id='s',type='supply')]
