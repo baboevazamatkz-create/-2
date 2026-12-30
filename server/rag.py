@@ -293,7 +293,7 @@ def clear(con, pid, key):
     con.execute("DELETE FROM local_index WHERE project=? AND doc=?", (pid, key))
 
 
-def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor=0.845):
+def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor=0.845, semantic_rank=False):
     if not query.strip() or not docs:
         return []
     lookup = source_lookup.parse(query)
@@ -372,9 +372,18 @@ def retrieve(con, p, query, docs, limit=8, *, lexical_floor=0.13, semantic_floor
             )
             if lexical < lexical_floor and semantic < semantic_floor and not bonus and not exact_source_id:
                 continue
+            # The general passage retriever needs a semantic shortlist as well
+            # as the existing hybrid shortlist. Do not let repeated words in a
+            # long contract swamp the semantic ranking. Legacy callers unchanged.
+            if semantic_rank and scores:
+                rank=semantic+0.06*lexical
+            elif semantic_rank:
+                rank=0.60+0.20*lexical
+            else:
+                rank=lexical+max(0,semantic-0.78)*5+bonus
             hits.append(
                 (
-                    lexical + max(0, semantic - 0.78) * 5 + bonus,
+                    rank,
                     dict(
                         doc=d["id"],
                         name=d["name"],

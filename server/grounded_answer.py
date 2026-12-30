@@ -153,7 +153,8 @@ def prompt(query,segments,context=""):
     value={
         "question":question,
         "context":context,
-        "passages":[{"id":"e"+str(i),"text":s.text} for i,s in enumerate(segments,1)],
+        "passages":[{"id":"e"+str(i),"type":s.sources[0].get("kind","other"),
+                     "base":s.sources[0].get("scope",""),"text":s.text} for i,s in enumerate(segments,1)],
     }
     data=json.dumps(value,ensure_ascii=False,separators=(",",":"))
     return data if len(data)<=MAX_PROMPT else ""
