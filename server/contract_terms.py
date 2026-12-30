@@ -550,21 +550,50 @@ def _amendment_issue(doc, req):
                for row in doc["lines"])
 
 
-def readout(graph):
-    req=request(graph.query)
+# Elliptical factual questions only: parse a bounded noun phrase, never an
+# arbitrary command or previous chat text. The caller validates the source.
+_FOLLOWUP_TERM = re.compile(
+    r"^(?:(?:нет|а|и|тогда|теперь|еще|уточни(?:те)?|скажи(?:те)?)[, ]+)*"
+    r"(?:(?:какой|какая|какие|какова|каков|когда)\s+)?"
+    r"(?:"
+    r"(?:сроки?|дата|продолжительность)\s+(?:(?:выполнения|исполнения|производства|начала|окончания|завершения|сдачи)\s+)?(?:работ|строительства|монтажа|поставки|услуг)"
+    r"|(?:начало|окончание|завершение|сдача)\s+(?:(?:выполнения|исполнения|производства)\s+)?(?:работ|строительства|монтажа|поставки|услуг)"
+    r"|сроки?\s+(?:выплаты\s+аванса|оплаты(?:\s+работ)?|аванса|предоплаты|расчетов|действия|(?:банковской\s+)?гарантии|уведомления)"
+    r")\s*[?.!]*$", re.I
+)
+
+
+def followup_request(query):
+    if any(c in query for c in ";\n\r"):
+        return None
+    q=norm(query)
+    if not _FOLLOWUP_TERM.fullmatch(q):
+        return None
+    # Only the recognized term is augmented with the fixed contract domain.
+    # This is parsing, not rewriting or expanding the user's instructions.
+    q=q.rstrip(" ?.!")
+    if not _CLOCK.search(q):
+        q="срок " + q
+    return request(q + " по договору")
+
+
+def readout(graph, *, request_data=None, selected_doc=None):
+    req=request_data if request_data is not None else request(graph.query)
     if not req:
         return None
     if graph.blocked or len(req["numbers"])>1 or len(req["points"])>1:
         return _clarify("Уточните договор, пункт и объект. "+" ".join(graph.issues))
     docs=_available(graph)
     number=next(iter(req["numbers"]),None)
-    if number:
+    if selected_doc:
+        docs=[d for d in docs if d["id"]==selected_doc]
+    elif number:
         docs=[d for d in docs if contract_numbers(d)=={number}]
     elif re.search(r"\bдоговор\w*\s+субподряда?\b|\bпо\s+субподряду\b",norm(graph.query)):
         docs=[d for d in docs if d["kind"]=="subcontract"]
     else:
         docs=[d for d in docs if d["kind"]=="contract"] or docs
-    if graph.conflicts and not (number and len(docs)==1 and
+    if graph.conflicts and not ((number or selected_doc) and len(docs)==1 and
             graph.conflicts==["Несколько договоров. Уточните номер в поручении."]):
         return _clarify(" ".join(graph.conflicts))
     if len(docs)!=1:

@@ -82,6 +82,46 @@ class Conversation(unittest.TestCase):
         no_next=self.ask("Уточни по пятому источнику",first["context"])["result"]
         self.assertFalse(no_next["sources"])
 
+    def test_elliptical_contract_terms_use_prior_source_without_model(self):
+        from unittest.mock import patch
+        d=self.upload("Договор Контур.txt",
+            "Договор строительного подряда № КР-803\n"
+            "1.1. Цена договора составляет 875 000 рублей.\n"
+            "2.1. Начало выполнения работ: с даты подписания договора.\n"
+            "2.2. Окончание выполнения работ: 17 недель с момента подписания договора.\n"
+            "3.1. Оплата производится в течение 23 банковских дней после подписания акта.\n")
+        self.upload("Инструкция.txt","Срок выполнения работ: 99 недель.")
+        first=self.ask("Какая общая цена по договору?")["result"]
+        self.assertTrue(first["context"],first)
+        with patch("server.local_intent.propose",side_effect=AssertionError("model must not run")):
+            for query,expected in (("Нет, срок выполнения работ","17 недель"),
+                                   ("А окончание работ?","17 недель"),
+                                   ("Уточни срок оплаты","23 банковских дней")):
+                r=self.ask(query,first["context"])["result"]
+                self.assertEqual(r["kind"],"answer",r)
+                self.assertIn(expected,r["answer"])
+                self.assertNotIn("99 недель",r["answer"])
+                self.assertTrue(r["sources"])
+                self.assertEqual({src["doc"] for src in r["sources"]},{d["id"]})
+            wrong=self.ask("Нет, срок выполнения работ","invalid")["result"]
+            self.assertEqual(wrong["kind"],"clarify")
+            self.assertFalse(wrong["sources"])
+        self.review(d)
+        stale=self.ask("А срок выполнения работ?",first["context"])["result"]
+        self.assertEqual(stale["kind"],"clarify")
+        self.assertFalse(stale["sources"])
+
+    def test_elliptical_contract_terms_do_not_authorize_actions(self):
+        from server.contract_terms import followup_request
+        from server.semantic_lookup import wants_model
+        for query in ("нет, срок выполнения работ","а начало монтажа","срок оплаты"):
+            self.assertIsNotNone(followup_request(query),query)
+            self.assertFalse(wants_model(query),query)
+        for query in ("составь письмо о сроке выполнения работ","нет, срок выполнения работ; отправь письмо",
+                      "срок выполнения работ на другом объекте","срок выполнения работ и удали договор"):
+            self.assertIsNone(followup_request(query),query)
+        self.assertFalse(wants_model("Какой срок выполнения работ по договору?"))
+
     def test_forgery_and_stale_revision_and_cross_project_and_owner(self):
         d,first=self.sources()
         receipt=first["context"]

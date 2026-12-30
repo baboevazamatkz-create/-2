@@ -435,10 +435,17 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = 'Bearer ' + token
   if (data && !(data instanceof FormData)) headers['Content-Type'] = 'application/json'
+  // A vanished connection must not leave an assistant turn pending forever.
+  // Aborting the browser request does not guarantee server cancellation.
+  const commandRequest = method === 'POST' && /\/(?:integrations\/)?command$/.test(path)
+  const controller = commandRequest ? new AbortController() : undefined
+  const deadline = controller ? window.setTimeout(() => controller.abort(), 180_000) : undefined
+  try {
   const res = await fetch('/api' + path, {
     method,
     headers,
     body: data instanceof FormData ? data : JSON.stringify(data),
+    ...(controller ? {signal:controller.signal} : {}),
   })
   if (!res.ok) {
     if (res.status === 401 && authStore.getItem(auth) === token) {
@@ -449,7 +456,14 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
     const body = await res.json().catch(() => null)
     throw new Error(body?.detail || 'Не удалось выполнить запрос')
   }
-  return binary ? res.blob() : res.json()
+  return await (binary ? res.blob() : res.json())
+  } catch (error) {
+    if (controller?.signal.aborted)
+      throw new Error('Ответ не получен за 3 минуты. Проверьте список поручений: сервер мог завершить работу. Не отправляйте поручение повторно вслепую.')
+    throw error
+  } finally {
+    if (deadline !== undefined) window.clearTimeout(deadline)
+  }
 }
 // XMLHttpRequest is used specifically for the file transfer, because fetch
 // does not expose browser upload-byte progress. Server processing is separate.

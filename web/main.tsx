@@ -379,6 +379,8 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
         append({notice:ok ? 'Файл передан браузеру для скачивания.' : 'Не удалось скачать файл. Откройте текущую редакцию черновика и повторите попытку.'})
       }
     }
+    } catch (err) {
+      append({pending:false,error:err instanceof Error ? err.message : 'Не удалось выполнить поручение. Проверьте список поручений.'})
     } finally { chatRunning.current = false; if (live.current) setChatBusy(false) }
   }
   useEffect(() => {

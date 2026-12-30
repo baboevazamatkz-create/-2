@@ -8,7 +8,7 @@ import secrets
 import hashlib
 import json
 from fastapi import HTTPException
-from . import context_tax, contract_clause, matching, knowledge, organizations, shared_library, workflow
+from . import context_tax, contract_clause, contract_terms, matching, knowledge, organizations, shared_library, workflow
 from .documents import FORMS, MANUAL_REFERENCE
 from .evidence import Evidence, current_document, indexed_records, norm, referenced_scope, ref
 
@@ -38,7 +38,7 @@ def continuation(query):
 
 def requested(query):
     text = norm(query)
-    return bool(continuation(text) or context_tax.requested(text) or ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
+    return bool(continuation(text) or context_tax.requested(text) or contract_terms.followup_request(query) or ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
 
 
 def present(result):
@@ -264,8 +264,40 @@ def resolve_tax(con, owner, p, view, cmd, mode):
                            method=METHOD), graph
 
 
+def resolve_contract_followup(con, owner, p, view, cmd, req):
+    """Use the prior authorized contract, not the last free-text answer."""
+    receipt = cmd.context or p.get("lastCommand", {}).get("context")
+    if not receipt:
+        graph=Evidence(view,cmd.query)
+        found=contract_terms.readout(graph,request_data=req)
+    else:
+        saved=p.get("chatReceipts", {}).get(receipt, {})
+        repeat=saved.get("repeat")
+        if not repeat:
+            return clarify("Не удалось определить прежний договор. Уточните его номер или название."),None
+        if repeat["signature"] != repeat_signature(con,owner,p,view):
+            return clarify("Источники или проект изменились. Повторите исходный вопрос."),None
+        graph=Evidence(view,cmd.query,repeat.get("site"),repeat.get("company"))
+        previous=workflow.Result(**repeat["result"])
+        if graph.blocked or not repeat_receipt(con,owner,p,graph,previous):
+            return clarify("Прежний источник изменился или недоступен. Уточните договор."),None
+        docs={d["id"]:d for d in graph.docs+graph.pending if d["kind"] in contract_clause.KINDS}
+        used={s.get("doc") for s in previous.sources}
+        if len(used)!=1 or not used <= docs.keys():
+            return clarify("В предыдущем ответе нет единственного договора. Уточните источник: договор или график."),None
+        found=contract_terms.readout(graph,request_data=req,selected_doc=next(iter(used)))
+    if not found:
+        return clarify("Однозначное договорное условие не найдено. Уточните источник."),None
+    return workflow.Result(intent="search",method=METHOD,**found),graph
+
+
 def resolve(con, owner, p, view, cmd):
     text = norm(cmd.query)
+    # The noun 'выполнения' is not an instruction to execute an action.
+    # Only the strict, read-only term grammar can enter this special path.
+    term = contract_terms.followup_request(cmd.query)
+    if term and workflow.classify(text) != "restricted" and not (cmd.task or cmd.proposal or cmd.formChoice):
+        return resolve_contract_followup(con,owner,p,view,cmd,term)
     if workflow.classify(text) == "restricted" or ACTION.search(text) or matching.creation(text) or cmd.task or cmd.proposal or cmd.formChoice:
         return clarify("Уточнение ссылки на источник доступно только для чтения. Для нового поручения укажите источник и действие явно."), None
     if continuation(text):

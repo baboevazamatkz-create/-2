@@ -357,6 +357,12 @@ def render(result, graph):
 
 
 def wants_model(query):
+    # Recognized contract questions are deterministic, including missing or
+    # ambiguous facts. A language model cannot improve source verification.
+    from . import contract_clause, contract_terms
+    if (contract_clause.total_requested(query) or contract_terms.request(query)
+            or contract_terms.followup_request(query)):
+        return False
     hints = source_hints(query)
     return (
         not matching.creation(query)

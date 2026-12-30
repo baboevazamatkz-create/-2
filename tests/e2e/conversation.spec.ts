@@ -99,3 +99,24 @@ test('concise pending contract answer expands on request and survives opening a 
   await expect(detail.locator('.chat-sources .source').first()).toBeVisible()
   await newPage.close()
 })
+
+test('a stuck command stops showing pending and permits a new question',async({page})=>{
+  await page.clock.install()
+  await page.goto('/')
+  await expect(page.locator('.switch')).toBeVisible()
+  // This request is deliberately never answered. No server-side mutation is sent.
+  let held: import('@playwright/test').Route | undefined
+  await page.route('**/api/p/*/command',route=>{held=route})
+  const input=page.getByLabel('Поручение',{exact:true}).last()
+  await input.fill('Какой срок выполнения работ по договору?')
+  const issued=page.waitForRequest(r=>r.url().endsWith('/command')&&r.method()==='POST')
+  await input.press('Enter')
+  await issued
+  const turn=page.getByTestId('chat-turn').last()
+  await expect(turn.getByRole('status')).toContainText('Выполняю поручение')
+  await page.clock.fastForward(180_001)
+  await expect(turn.getByRole('alert')).toContainText('Ответ не получен за 3 минуты')
+  await expect(turn.getByRole('status')).toHaveCount(0)
+  await expect(input).toBeEnabled()
+  if(held) await held.abort().catch(()=>{})
+})
