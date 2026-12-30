@@ -34,8 +34,8 @@ def revision(p,b):
     return current(p,b).get('revision') or sha256('\0'.join(binding(b)).encode()).hexdigest()
 
 
-def suggestions(p, b):
-    """Offer only exact original, native, identity-associated fields. No OCR digit guesses."""
+def suggestions(p, b, con=None):
+    """Exact original identity and spatially proven contract fields, still provisional."""
     from .evidence import current_document, records, norm, ref
     from . import mapped_participants, draft_visible_word
     placeholder = b['type']=='organization' and norm(b['name']) in {norm(b['kind']), 'организация'}
@@ -70,10 +70,31 @@ def suggestions(p, b):
         if b['type']=='organization' and doc['kind'] in ('contract','subcontract'):
             if doc.get('ocr'):
                 from .letter_addressee import pdf_preamble
+                from . import register_requisites
+                from fastapi import HTTPException
                 proof = pdf_preamble(doc)
-                for party in (proof or {}).get('parties',[]):
-                    if (not placeholder or party['role']==b['kind']) and matches(party['displayCompany']) and not party.get('lowConfidence'):
-                        results['Наименование'].append({**ref(doc,' · '.join(party['refs'])),'value':party['displayCompany']})
+                parties=(proof or {}).get('parties',[])
+                party=register_requisites.party_for(b,parties,placeholder)
+                if party:
+                    try:
+                        spatial=register_requisites.source_fields(con,p,doc,parties).get(party['role'],{}) if doc['scope']=='project' else {}
+                    except HTTPException:
+                        spatial={}
+                    if spatial or not party.get('lowConfidence'):
+                        # Keep an existing exact alias in its project card. The
+                        # formal contractual role is provenance, not a role edit.
+                        val=party.get('company',party['displayCompany']) if placeholder else b['name']
+                        results['Наименование'].append({**ref(doc,' · '.join(party['refs'])),'value':val})
+                    location=register_requisites.lr.section(doc)
+                    if spatial and location:
+                        address=next((key for key in ('Юридический адрес','Место нахождения') if key in spatial),None)
+                        for key,v in spatial.items():
+                            label='Юридический адрес' if key==address else key
+                            if label not in results or (key!='Юридический адрес' and key in ('Место нахождения','Адрес из реквизитов договора') and key!=address):
+                                continue
+                            source=f"Стр. {location['page']} · {party['role']} по договору"
+                            results[label].append({**ref(doc,source),'value':v['value'],'formalRole':party['role'],
+                                                   'spatialProof':True,'page':location['page'],'side':v['side']})
             else:
                 pairs=mapped_participants._native_pairs(doc,{b['kind']} if placeholder else set(mapped_participants.ROLES) if hasattr(mapped_participants,'ROLES') else {'Заказчик','Подрядчик','Генподрядчик','Субподрядчик','Застройщик','Проектировщик','Технический заказчик','Поставщик'}) or []
                 for f in pairs:
@@ -121,15 +142,16 @@ def suggestions(p, b):
         if (not candidates or norm(candidates[0]['value']) in {norm(b['kind']), 'организация'}
                 or any(not equal_identity(v['value'],candidates[0]['value']) for v in candidates)):
             return {}
-        return suggestions(p,{**b,'name':candidates[0]['value']})
+        return suggestions(p,{**b,'name':candidates[0]['value']},con)
     return {k: {'value': vals[0]['value'], 'source': vals[0]['name']+' · '+vals[0]['ref'],
-                'doc': vals[0]['doc'], 'revision': vals[0]['revision']}
+                'doc': vals[0]['doc'], 'revision': vals[0]['revision'],
+                **{key:vals[0][key] for key in ('formalRole','spatialProof','page','side') if key in vals[0]}}
             for k,vals in results.items() if vals and len({norm(v['value']) for v in vals})==1}
 
 
-def read(p,b):
+def read(p,b,con=None):
     rec=current(p,b)
-    hints=suggestions(p,b)
+    hints=suggestions(p,b,con)
     vals={k: (rec.get('values',{}).get(k) or hints.get(k,{}).get('value',b['name'] if k=='Наименование' else ''))
           if rec.get('rejected',{}).get(k)!=hints.get(k) or not rec else rec.get('values',{}).get(k,'') for k in schema(b)}
     return {'values':vals,'revision':revision(p,b),'suggestions':hints,'confirmed':bool(rec and vals==rec.get('values'))}

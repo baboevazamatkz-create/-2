@@ -62,8 +62,11 @@ def rows_for(image,region,method,deadline):
         if bottom>top:
             strips=[crop.crop((0,top,4,bottom)),crop.crop((crop.width-4,top,crop.width,bottom))]
             clipped=clipped or any(sum(strip.convert("L").histogram()[:120])>=max(7,(bottom-top)*.25) for strip in strips)
+        # Retain confidence of exact numeric tokens separately. A faint «Р/с»
+        # label must not depress a clearly read, checksum-valid account number.
+        numeric={w[0]:round(w[1],1) for w in words if w[0].isascii() and w[0].isdigit() and len(w[0]) in {9,20}}
         result.append({"text":" ".join(w[0] for w in words),"bbox":bbox,
-                       "confidence":round(min(w[1] for w in words),1),"clipped":clipped})
+                       "confidence":round(min(w[1] for w in words),1),"clipped":clipped,"numericConfidence":numeric})
     if len(result)>70:
         raise ValueError("Too many OCR rows")
     return result

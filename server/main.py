@@ -583,7 +583,7 @@ def read_block_register(pid: str, key: str, owner: Owner):
     with database() as con:
         p = project(con, owner, pid)
         b = find(p["blocks"], key)
-        result = block_register.read(p, b)
+        result = block_register.read(p, b, con)
         view = shared_library.project_view(con, owner, p)
         result['archive'] = [{'id': d['id'], 'title': assembled['title'], 'sha': d['artifact']['sha256']}
                              for d in block_register.archive(p,b)

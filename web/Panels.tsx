@@ -339,15 +339,16 @@ function RegisterValueInput({label,value,onChange}:{label:string;value:string;on
 }
 
 function BlockView({ b }: { b: Block }) {
-  const { p, state, open, save, base, tell, busy } = useApp()
-  const binding = state.organizationBindings?.find((item) => item.block === b.id)
+  const { p, open, save, base, tell, busy } = useApp()
   const [title, Icon, color] = describe(b)
 
-  type Register = { values: Record<string,string>; suggestions: Record<string,{source:string}>; revision:string; confirmed: boolean; archive: {id:string;title:string;sha:string}[] }
+  type Register = { values: Record<string,string>; suggestions: Record<string,{source:string;value:string}>; revision:string; confirmed: boolean; archive: {id:string;title:string;sha:string}[] }
   const [register,setRegister] = useState<Register|null>(null)
+  const [loading,setLoading]=useState(true)
   useEffect(()=>{
     let valid=true
-    request(base+'/blocks/'+b.id+'/register').then(r=>{if(valid)setRegister(r)}).catch(e=>{if(valid)tell(String(e))})
+    setRegister(null);setLoading(true)
+    request(base+'/blocks/'+b.id+'/register').then(r=>{if(valid)setRegister(r)}).catch(e=>{if(valid)tell(String(e))}).finally(()=>{if(valid)setLoading(false)})
     return ()=>{valid=false}
   },[base,b.id])
   const types = b.type==='pto' ? ['act','aosr'] : b.type==='supply' ? ['offer'] : []
@@ -373,14 +374,6 @@ function BlockView({ b }: { b: Block }) {
             Изменить
           </button>
         </div>
-        {b.type === 'organization' && (
-          <button
-            className="btn registry-entry"
-            onClick={() => open({ type: 'organization-registry', id: b.id })}
-          >
-            <Link2 /> {binding ? 'Посмотреть привязку к реестру' : 'Привязать к реестру организаций'}
-          </button>
-        )}
         {related.length > 0 && (
           <div className="tags">
             {related.map((l) => (
@@ -395,6 +388,7 @@ function BlockView({ b }: { b: Block }) {
             ))}
           </div>
         )}
+        {loading&&<small role="status">Подбираю данные по документам…</small>}
         {register && <form className="stack" onSubmit={async e=>{
           e.preventDefault()
           if(await save('/blocks/'+b.id+'/register',{values:register.values,expectedRevision:register.revision})){
@@ -407,7 +401,7 @@ function BlockView({ b }: { b: Block }) {
             {label}
             <RegisterValueInput label={label} value={value}
               onChange={next=>setRegister({...register,confirmed:false,values:{...register.values,[label]:next}})}/>
-            {register.suggestions[label]&&<small>{register.suggestions[label].source}</small>}
+            {register.suggestions[label]?.value===value&&<small>{register.confirmed?'Источник · ':'Предложение · '}{register.suggestions[label].source}</small>}
           </label>)}
           <button className="btn primary" disabled={busy}><Check/>Подтвердить данные</button>
         </form>}
