@@ -37,14 +37,14 @@ def revision(p,b):
 def suggestions(p, b, con=None):
     """Exact original identity and spatially proven contract fields, still provisional."""
     from .evidence import current_document, records, norm, ref
-    from . import mapped_participants, draft_visible_word
+    from . import mapped_participants, draft_visible_word, source_scope
     placeholder = b['type']=='organization' and norm(b['name']) in {norm(b['kind']), 'организация'}
     def matches(value):
         return placeholder or equal_identity(value,b['name'])
     results = {k: [] for k in schema(b)}
     replaced = {d.get('replaces') for d in p['docs']}
     for doc in p['docs']:
-        if (doc.get('shared') or doc.get('demoSource') or doc['id'] in replaced
+        if (not source_scope.eligible(p,doc) or doc.get('shared') or doc.get('demoSource') or doc['id'] in replaced
                 or doc['status'] not in ('review', 'confirmed') or not current_document(p['id'], doc)
                 or doc['scope'] not in ('organization','project') or doc['kind'] not in ('card','contract','subcontract')):
             continue
