@@ -642,7 +642,7 @@ def choose_own_organization(pid: str, key: graph.Key, owner: Owner, background: 
 @app.delete(BASE + "/blocks/{key}")
 def remove(pid: str, key: str, owner: Owner):
     with edit(owner, pid) as (con, p):
-        require(key != p.get("own"), "Нельзя удалить свою организацию")
+        require(key != p.get("own"), "Нельзя удалить свою организацию", 409)
         require(find(p["blocks"],key)["type"] != "project", "Нельзя удалить проект с холста")
         # Explicit deletion of a non-own diagram card also removes its
         # registry binding and revokes card-dependent grants, never the
