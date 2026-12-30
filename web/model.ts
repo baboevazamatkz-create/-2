@@ -212,6 +212,7 @@ export type Outcome = {
   draftContext?: string | null
   artifactSha?: string | null
   aiRoute?: string
+  aiModel?: string|null
   context?: string | null
   summary?: string | null
   expanded?: boolean
@@ -281,6 +282,7 @@ export type State = {
   sharedArtifacts?: boolean
   sharedIndex?: boolean
   localPlannerAvailable?: boolean
+  localChatModel?: string
   localPlannerEnabled?: boolean
   localExcerptEnabled?: boolean
   localAIManaged?: boolean

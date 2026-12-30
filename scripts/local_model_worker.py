@@ -185,7 +185,7 @@ def main():
         "-c",
         "2048",
         "-n",
-        "96" if sys.argv[5] == "drafting_compact" else "256" if sys.argv[5] == "drafting" else "192",
+        "64" if sys.argv[5] in {"chat_intent","chat_presentation"} else "96" if sys.argv[5] == "drafting_compact" else "256" if sys.argv[5] == "drafting" else "192",
         "--temp",
         "0",
         "--seed",

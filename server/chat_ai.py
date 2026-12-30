@@ -58,12 +58,19 @@ def route(name):
 
 def mark(result):
     result.aiRoute = _ROUTE.get()
+    if result.aiRoute=="local-intent":
+        result.aiModel=local_intent.chat_model_name() or None
     # Existing validated model operations remain independent: form selection,
     # text drafting, semantic excerpt selection. Make their origin visible.
     if result.method.startswith("Внешняя модель"):
         result.aiRoute="external-manual"
     elif result.aiRoute=="core" and ("Qwen" in result.method or result.method.startswith("Локальная модель")):
         result.aiRoute="local-model"
+    if result.aiRoute=="local-model":
+        if result.method==local_intent.METHOD:
+            result.aiModel=local_intent.chat_model_name() or None
+        elif "Qwen3-4B" in result.method:
+            result.aiModel="Qwen3-4B"
 
 
 

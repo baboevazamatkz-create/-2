@@ -1,12 +1,14 @@
 """Synthetic independent acceptance: local model is mocked at the untrusted boundary."""
 import json
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
 import test_varied_holdout as varied
 from test_varied_holdout import word
-from server import chat_ai, workflow
+from server import chat_ai, workflow, local_intent
 
 KEY="c"*32
 PROJECT={"localPlanner": True, "lastCommand":{"context":KEY},
@@ -86,6 +88,40 @@ class LanguageBoundary(unittest.TestCase):
         self.assertEqual(result["result"]["sources"],original["result"]["sources"])
         self.assertTrue(result["result"]["expanded"])
         self.assertEqual(result["result"]["aiRoute"],"local-intent+presentation")
+
+class PinnedChatModel(unittest.TestCase):
+    def test_optional_path_is_exact_size_and_does_not_replace_standard(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            binary=base/"llama.exe"
+            standard=base/"qwen3.gguf"
+            candidate=base/local_intent.CHAT_MODEL_FILENAME
+            binary.write_bytes(b"runtime")
+            standard.write_bytes(b"standard")
+            candidate.write_bytes(b"wrong-size")
+            with patch.object(local_intent,"paths",return_value=(binary,standard)), \
+                 patch.object(local_intent,"CHAT_MODEL_BYTES",5), \
+                 patch.dict("os.environ",{"BIS_LOCAL_CHAT_MODEL_FILE":""}):
+                self.assertIsNone(local_intent.chat_paths())
+                self.assertEqual(local_intent.chat_model_name(),"Qwen3-4B")
+                candidate.write_bytes(b"small")
+                self.assertEqual(local_intent.chat_paths(),(binary,candidate))
+                self.assertEqual(local_intent.chat_model_name(),"Qwen3-1.7B Q4_K_M")
+                self.assertEqual(local_intent.paths(),(binary,standard))
+
+    def test_small_model_hash_is_mandatory_and_only_for_language_modes(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            binary=base/"llama.exe"; standard=base/"qwen3.gguf"; candidate=base/"small.gguf"
+            with patch.object(local_intent,"paths",return_value=(binary,standard)), \
+                 patch.object(local_intent,"chat_paths",return_value=(binary,candidate)), \
+                 patch.object(local_intent,"verify_runtime",return_value=False) as verify, \
+                 patch("server.local_intent.subprocess.Popen",side_effect=AssertionError("unverified model launched")):
+                self.assertEqual(local_intent.complete("synthetic",{},"chat_intent"),"")
+                verify.assert_called_once_with(binary,candidate,local_intent.CHAT_MODEL_SHA)
+                verify.reset_mock()
+                self.assertEqual(local_intent.complete("synthetic",{},"drafting"),"")
+                verify.assert_called_once_with(binary,standard)
 
 class SyntheticHTTP(unittest.TestCase):
     setUp=varied.VariedContracts.setUp

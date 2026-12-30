@@ -308,6 +308,7 @@ def snapshot(con, owner, p=None):
         scopes=SCOPES,
         semantic=knowledge.semantic_enabled(),
         localPlannerAvailable=local_intent.available(),
+        localChatModel=local_intent.chat_model_name(),
         localPlannerEnabled=bool(p.get("localPlanner", False)),
         localExcerptEnabled=bool(p.get("localExcerpt", False)),
         localAIManaged=local_ai_managed(),
