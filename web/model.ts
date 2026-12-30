@@ -370,6 +370,7 @@ export type Context = {
   save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void, background?: boolean) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<boolean>
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean, externalChannel?: string) => Promise<void>
+  chooseDraftForm: (draftId: string, templateId: string) => Promise<void>
   connected: (v: boolean) => void
   uploads: UploadJob[]
   enqueueUploads: (files: File[], block: string, scope: string) => boolean

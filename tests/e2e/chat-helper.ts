@@ -8,8 +8,8 @@ export async function openChatDraft(page: Page) {
   const id=await card.getAttribute('data-draft-id')
   const correction=turn.getByRole('button',{name:'Исправить источник'})
   if(await correction.isVisible()){await correction.click();return}
-  const clarify=card.getByRole('button',{name:'Уточнить форму'})
-  if(await clarify.isVisible()){await clarify.click();return}
+  // Only explicit advanced review via the order registry, never a form clarification popup.
+  if(await page.locator('.review-fields').isVisible()) return
   const full=page.getByRole('button',{name:'Открыть чат полностью'})
   if(await full.isVisible()) await full.click()
   else if(!await page.locator('.orders-page').isVisible()) await page.locator('nav').getByText('Поручения',{exact:false}).first().click()
