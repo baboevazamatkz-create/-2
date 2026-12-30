@@ -103,6 +103,17 @@ class RoutingGuard(unittest.TestCase):
         again=self.request(p,"Пришли файл")
         self.assertEqual(again["result"]["draft"],original["id"])
 
+    def test_real_project_without_forms_never_automatically_downloads_builtin_act(self):
+        p=project(self.c,"Независимая площадка")
+        upload(self.c,p,"Рабочая запись.txt","Работы: Монтаж трубопровода".encode(),"project","site","journal")
+        for q in ("Подготовь АОСР на монтаж трубопровода","Подготовь акт монтажа опоры"):
+            result=self.request(p,q)
+            draft=result["project"]["drafts"][0]
+            self.assertEqual(draft["stage"],"blocked",draft)
+            self.assertNotEqual(draft["activeTemplate"],"builtin")
+            self.assertFalse(draft["artifact"])
+            self.assertIn("Учебный образец не использован",result["result"]["answer"])
+
     def test_direct_legacy_builtin_order_cannot_bypass_own_stationery(self):
         p="/api/p/"+self.c.post("/api/projects",json={"project":{"name":"Локальная база"}}).raise_for_status().json()["project"]["id"]
         self.native(p,"Бланк письма.docx",word("Исходящая корреспонденция","{{Текст письма}}"))

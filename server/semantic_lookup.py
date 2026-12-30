@@ -363,6 +363,13 @@ def wants_model(query):
     if (contract_clause.total_requested(query) or contract_clause.information_requested(query)
             or contract_terms.request(query) or contract_terms.followup_request(query)):
         return False
+    from .supplier_quote import gate as quote_gate
+    from .completion_cost import gate as completion_gate
+    from .execution_grid import gate as execution_gate
+    if quote_gate(query) or completion_gate(query) or execution_gate(query):
+        return False
+    from .passport_visual import requested as passport_requested
+    if passport_requested(query):return False
     from . import technical_pages
     if technical_pages.actual_work_question(query):
         return False

@@ -243,6 +243,15 @@ def select_form(graph, order):
             and not (graph.p.get("sample") in {"orbit","terminal","handyga"}
                      and graph.p["docs"] and all(d.get("demoSource") for d in graph.p["docs"]))):
         error = "Не найден подтверждённый чистый бланк коммерческого предложения своей организации. Загрузите DOCX с заголовком и полями текста/работ, либо сначала создайте и согласуйте чистый бланк на основе собственной фирменной шапки. Чужой, учебный бланк или письмо-запрос КП не использованы."
+    # An ordinary project with an explicit organization or uploaded project
+    # sources must not silently get a training AOSR/act when no real form
+    # exists. An explicitly selected legacy preview is not an auto-selection.
+    teaching=bool(graph.p.get("sample") in {"orbit","terminal","handyga"} and graph.p["docs"]
+                  and all(d.get("demoSource") for d in graph.p["docs"]))
+    real_context=bool(graph.p.get("own") or any(d.get("scopeExplicit") and not d.get("demoSource") for d in graph.p["docs"]))
+    if (kind in {"aosr","act","offer"} and not selected and not error and not supplied
+            and real_context and not teaching):
+        error="В этом проекте нет подходящего реального бланка запрошенного документа. Загрузите форму в базу организации или знаний. Учебный образец не использован."
     # Real user uploads in a form/knowledge base must not be silently
     # substituted with a training artifact when classification is uncertain.
     # Keep explicitly created teaching examples separate from user projects.

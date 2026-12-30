@@ -314,6 +314,8 @@ def classify(query):
 
 
 def interpret(query, proposal=None):
+    from .passport_visual import requested as passport_requested
+    if passport_requested(query):return "search","визуальные поля паспорта"
     target = classify(query)
     if target == "cost":
         from .supplier_quote import gate as quote_gate
@@ -631,6 +633,10 @@ def search_result(con, graph, principal, model_proposal=()):
     contract_result = contractual_timing(con, graph)
     if contract_result is not None:
         return contract_result
+    from .passport_visual import readout as passport_readout
+    passport=passport_readout(con,graph)
+    if passport is not None:
+        return Result(intent="search",method="Локально · повторное визуальное чтение паспорта",**passport)
     from .certificate_clause import lookup as certificate_number
     certificate = certificate_number(graph)
     if certificate is not None:
@@ -1044,6 +1050,8 @@ def execute(
         result.draft = active["id"]
         if not view["artifact"]:
             result.kind = "draft"
+            if view["blocked"] and not result.answer and not view.get("activeTemplate") and view.get("warnings"):
+                result.answer=view["warnings"][0]
     p["journey"] = (
         p.get("journey", [])
         + [
