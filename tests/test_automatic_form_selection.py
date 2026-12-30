@@ -113,9 +113,20 @@ class AutomaticFormSelection(unittest.TestCase):
         r=self.command("Подготовь АОСР")
         self.assertEqual(r["result"]["kind"],"clarify",r["result"])
         self.assertEqual({s["doc"] for s in r["result"]["sources"]},{one["id"],two["id"]})
+        self.assertTrue(all(s.get("provisional") and s.get("sourceStatus")=="review" for s in r["result"]["sources"]),r["result"])
         self.assertFalse(r["project"]["drafts"])
         d=self.draft(self.command("Подготовь АОСР по образцу Вариант 1.docx"))
         self.output(d,one,raw,["СТАРАЯ ВЕРСИЯ А","СТАРАЯ ВЕРСИЯ Б"])
+
+    def test_distinct_work_names_select_independently_valid_layout_without_old_values(self):
+        one,raw=self.source("АОСР - Сборка металлических ферм.docx",HIDDEN,"ПРЕЖНИЙ ТЕКСТ ФЕРМЫ")
+        two,_=self.source("АОСР - Устройство бетонной подушки.docx",HIDDEN,"ПРЕЖНИЙ ТЕКСТ БЕТОНА",alternate=True,cols=10,after=11)
+        result=self.command("Подготовь АОСР на сборку металлических ферм К7")
+        d=self.draft(result)
+        self.assertEqual(d["activeTemplate"],one["id"])
+        self.assertIn("сборку металлических ферм К7",self.output(d,one,raw,["ПРЕЖНИЙ ТЕКСТ ФЕРМЫ","ПРЕЖНИЙ ТЕКСТ БЕТОНА"]))
+        meta=self.c.get(self.p+"/docs/"+one["id"]).raise_for_status().json()["tableDerived"]
+        self.assertEqual(meta["selection"]["policy"],"explicit-work-name-v1")
 
     def test_unrelated_explicit_subtype_selects_split_heading_not_aosr(self):
         self.source("Скрытые.docx",HIDDEN,"НЕ БРАТЬ СКРЫТЫЙ")

@@ -72,6 +72,14 @@ def _amount(value, unit):
     return None
 
 
+CODE_HEADER=re.compile(r"^(?:номер\s+(?:единичной\s+)?расценки|код\s+расценки|шифр\s+расценки|обоснование|код\s+позиции)$",re.I)
+RATE_CODE=re.compile(r"(?<![\w-])((?:ФЕР|ГЭСН|ТЕР|ФССЦ|ТСН|ФСБЦ|ФСЭМ|ГЭСНм|ФЕРм|ТЕРм)\s*\d{1,4}(?:[-.]\d{1,5}){1,6})(?![\w-])",re.I)
+
+
+def code_identity(value):
+    return re.sub(r"\s+","",str(value).casefold()).replace("–","-").replace("—","-")
+
+
 def scan(data):
     from openpyxl import load_workbook
     from openpyxl.utils import get_column_letter
@@ -130,6 +138,8 @@ def scan(data):
                         active=None
                     if len(names)==len(units)==1:
                         nc,uc=names[0],units[0]
+                        codes=[c for c,v in raw.items() if CODE_HEADER.fullmatch(v)]
+                        cc=codes[0] if len(codes)==1 else None
                         depth=max(merge.get((r,nc),(r,nc,r))[2],merge.get((r,uc),(r,uc,r))[2],r)
                         if depth-r>4:
                             continue
@@ -148,11 +158,11 @@ def scan(data):
                             cols.append((c, " / ".join(chain)))
                         if cols:
                             recognized=True
-                            active=(nc,uc,depth,cols,r)
+                            active=(nc,uc,depth,cols,r,cc)
                         continue
                     if not active or r<=active[2]:
                         continue
-                    nc,uc,depth,cols,headrow=active
+                    nc,uc,depth,cols,headrow,cc=active
                     name=cells.get((r,nc)); unit=cells.get((r,uc))
                     if (r,nc) in opaque and unit and any(cells.get((r,c)) is not None for c,_ in cols):
                         incomplete=True
@@ -165,7 +175,10 @@ def scan(data):
                         raw_amount=cells.get((r,c))
                         vals.append({"column":get_column_letter(c),"header":head,
                                      "amount":_amount(raw_amount,unit) if (r,c) not in opaque else None})
+                    raw_code=cells.get((r,cc)) if cc is not None else None
+                    code=RATE_CODE.search(str(raw_code or "").strip())
                     records.append({"name":name,"unit":unit,"ref":f"{sheet.title} · строка {r}","cols":vals,
+                                    **({"code":code_identity(code[1])} if code else {}),
                                     "headers":[f"{sheet.title} · строка {h}" for h in range(headrow,depth+1) if any(cells.get((h,c)) is not None for c in range(1,(sheet.max_column or MAX_COLS)+1))], "journalRefs":sorted({f"{sheet.title} · строка {h}" for h in journal_rows if h<headrow})})
                     if len(records)>=MAX_RECORDS:
                         return {"records":records,"incomplete":True,"recognized":recognized}
@@ -191,15 +204,20 @@ def select(query, records, incomplete=False):
     q=MONTH.sub(" ",label(query))
     q=COLUMN.sub(" ",q)
     q=re.sub(r"\b(?:по|в|из)\s+кс[- ]?6а?\b"," ",q)
+    codes={code_identity(m[1]) for m in RATE_CODE.finditer(q)}
+    q=RATE_CODE.sub(" ",q)
+    if codes:
+        q=re.sub(r"\b(?:по\s+)?(?:расценк\w*|код\w*|шифр\w*|обосновани\w*)\b"," ",q)
     subject=terms(q)-STOP-GENERIC
-    if len(subject)<2:
+    if len(codes)>1 or (not codes and len(subject)<2):
         return "clarify","Уточните конкретный вид работ и период. Разные единицы измерения нельзя складывать.",[]
     # Russian soft-sign nominatives and oblique forms can differ only by the sign.
     def identity(words):
         return {re.sub(r"(?<=...)(?:ый|ий)$","",w).rstrip("ь") for w in words}
     def dims(text):
         return {re.sub(r"\s+","",m[0]).replace(",",".").replace("²","2").replace("³","3") for m in DIMENSION.finditer(label(text))}
-    matches=[rec for rec in records if identity(subject) <= identity(terms(rec["name"])) and dims(q)<=dims(rec["name"])]
+    matches=[rec for rec in records if (not codes or rec.get("code") in codes)
+             and identity(subject) <= identity(terms(rec["name"])) and dims(q)<=dims(rec["name"])]
     if incomplete or len(matches)!=1:
         return "clarify","Не удалось однозначно определить строку выполненных работ. Уточните вид работ, журнал или период.",matches[:4]
     row=matches[0]

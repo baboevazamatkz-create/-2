@@ -1400,6 +1400,15 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             result.kind = "clarify"
             result.answer += (" Уточните номер или раздел документа, работу либо конкретное условие. "
                               "Дополнительная локальная модель не запускалась.")
+        # A layout example is allowed before manual review. Bind its source
+        # status to the exact authorized revision; the chat must show a
+        # provisional clarification instead of hiding it as a stale response.
+        live_sources={d["id"]:d for d in view["docs"]}
+        for source in result.sources:
+            doc=live_sources.get(source.get("doc"))
+            if (doc and doc["status"]=="review" and source.get("revision")==doc["revision"]
+                    and source.get("version")==doc["version"]):
+                source.update(provisional=True,sourceStatus="review")
         # Only warn about partial coverage for sources actually used by this result.
         used = {source.get("doc") for source in result.sources}
         coverage_notes = []

@@ -11,18 +11,19 @@ from .monetary_formula import literal
 from .matching import terms, delivery_tail
 
 TITLE=re.compile(r"^(?:технико[- ]?)?коммерческое предложение(?:\s+№\s*([\w./-]+))?(?:\s+от\s+\d{2}\.\d{2}\.\d{4})?$",re.I)
-CUE=re.compile(r"\b(?:ткп|кп|коммерческ\w*\s+предложени\w*)\b",re.I)
+CUE=re.compile(r"\b(?:ткп|кп|коммерческ\w*\s+предложени\w*|предложени\w*\s+поставщик\w*|(?:два|две)\s+предложени\w*)\b",re.I)
 MONEY=re.compile(r"стоимост|цен[ауы]|сумм|итог|сколько",re.I)
 TOTAL=re.compile(r"^(?:итого|всего)(?:\s*[,()]?\s*(?:в том числе|с учетом|с|включая|без)\s+ндс(?:\s+\d+\s*%)?\)?)?\s*[:=]\s*(\d[\d \u00a0]*(?:[,.]\d{1,2})?)\s*(руб(?:\.|лей)?|₽)?$",re.I)
 INC=re.compile(r"(?:в том числе|с учетом|с|включая)\s+ндс",re.I)
 EXC=re.compile(r"без\s+ндс",re.I)
 RUB=re.compile(r"\bруб|₽",re.I)
 DELIVERY=re.compile(r"доставк|самовывоз",re.I)
+DELIVERY_TIME=re.compile(r"срок\w*\s+(?:поставк\w*|доставк\w*|изготовлен\w*)",re.I)
 STOP=terms("сравни сравнить два две коммерческих коммерческие предложения предложение по цене стоимость ценам цену комплектации комплектность на поставку какой какая сколько сумма всего и")
 def norm(s): return " ".join(str(s or "").casefold().replace("ё","е").split())
 def compact(s): return re.sub(r"[^\w]","",norm(s))
 def gate(q):
-    return not delivery_tail(q) and bool(CUE.search(q) and (MONEY.search(q) or DELIVERY.search(q) or re.search(r"сравн",q,re.I)))
+    return not delivery_tail(q) and bool(CUE.search(q) and (MONEY.search(q) or DELIVERY.search(q) or DELIVERY_TIME.search(q) or re.search(r"сравн",q,re.I)))
 
 def amount(s):
     try:
@@ -197,6 +198,85 @@ def select(q,records):
         else: text+=" Однозначные условия доставки не установлены."
     return "answer",text,records
 
+def raster_total_rows(doc):
+    """Locate a printed OCR total only; never infer a cell relation or tax."""
+    from .extraction import pdf_page_number
+    coverage=doc.get("pdf_coverage",{})
+    if not doc.get("ocr") or not coverage or doc.get("shared"):return None
+    labels=[r for r in doc.get("lines",[]) if TITLE.fullmatch(norm(r["text"]))]
+    totals=[r for r in doc.get("lines",[]) if TOTAL.fullmatch(norm(r["text"]))]
+    if len(labels)!=1 or len(totals)!=1:return None
+    title,total=labels[0],totals[0]
+    page=pdf_page_number(total["ref"])
+    if (page is None or page!=pdf_page_number(title["ref"]) or page in coverage.get("incomplete",[])
+            or page>coverage.get("completed",0) or any(r["ref"] in doc.get("uncertain",[]) for r in (title,total))):
+        return None
+    page_rows=[r for r in doc["lines"] if pdf_page_number(r["ref"])==page]
+    rows=[]
+    for i,r in enumerate(page_rows):
+        if r is total or r is title or DELIVERY.search(r["text"]) or DELIVERY_TIME.search(r["text"]) or re.search(r"рубл\w*\s+(?:с|без)\s+ндс",r["text"],re.I):
+            rows.append(r)
+            # Preserve the next physical line of a timing condition instead
+            # of treating a clipped sentence as a complete deadline.
+            if DELIVERY_TIME.search(r["text"]) and len(r["text"])>30 and i+1<len(page_rows):
+                following=page_rows[i+1]
+                from .contract_clause import _consecutive
+                if _consecutive(r["ref"],following["ref"]):rows.append(following)
+    return page,title,total,list({r["ref"]:r for r in rows}.values())[:12]
+
+
+def raster_excerpt(doc,data,remaining):
+    from . import extraction
+    from .evidence import ref
+    original=raster_total_rows(doc)
+    if not original or remaining<5:return None
+    page,title,total,rows=original
+    fresh=extraction.parse_worker("pdf",data,page,page,timeout=min(18,remaining))
+    coverage=fresh.get("pdf_coverage",{})
+    if coverage.get("first")!=page or coverage.get("completed")!=page or coverage.get("incomplete"):return None
+    verified={r["text"] for r in fresh["lines"] if r["ref"] not in fresh.get("uncertain",[])}
+    if title["text"] not in verified or total["text"] not in verified:return None
+    selected=[r for r in rows if r["text"] in verified and r["ref"] not in doc.get("uncertain",[])]
+    sources=[dict(**ref(doc,r["ref"]),text=r["text"],provisional=True,sourceStatus=doc["status"]) for r in selected]
+    return dict(name=doc["name"],native=" ".join(r["text"] for r in doc["lines"]),total=total["text"],rows=[r["text"] for r in selected if r not in (title,total)],sources=sources)
+
+
+def raster_comparison(query,records):
+    compare=bool(re.search(r"сравн",query,re.I))
+    time_query=bool(DELIVERY_TIME.search(query))
+    if not records or (not time_query and len(records)!=(2 if compare else 1)):return None
+    explicit_ids=set(re.findall(r"(?<![\w-])\d{3,}(?:-\d+)?(?![\w-])",query))
+    if explicit_ids:
+        # Each requested identifier must uniquely select a separate document;
+        # 16010 must not match 16010-1. Filename selects a source, not a value.
+        selected=[]
+        for ident in sorted(explicit_ids):
+            matching=[r for r in records if re.search(r"(?<![\w-])"+re.escape(ident)+r"(?![\w-])",r["name"])]
+            if len(matching)!=1:return None
+            selected+=matching
+        if len({r["name"] for r in selected})!=len(records):return None
+    plain=re.sub(r"(?<![\w-])\d{3,}(?:-\d+)?(?![\w-])"," ",query) if explicit_ids else query
+    wanted=terms(plain)-STOP-terms("условия условие доставка доставки доставку сроки срок поставки поставщика поставщиков оборудования сравни предложения предложениях предложению предложениями поставщиков и ндс")
+    # Digits supplied by the user must occur in the authorized document text
+    # or literal filename; a request for another product must not match.
+    if any(not wanted <= terms(r["native"]+" "+r["name"].rsplit(".",1)[0]) for r in records):return None
+    headings=[]
+    details=[]
+    for r in records:
+        headings.append(r["name"]+": «"+r["total"]+"»")
+        if r["rows"]:details.append(r["name"]+": "+"; ".join("«"+x+"»" for x in r["rows"]))
+    if time_query:
+        timing=list(dict.fromkeys(x for r in records for x in r["rows"] if DELIVERY_TIME.search(x) and len(x)>30))
+        first="Срок доставки не установлен однозначно. Изготовление не равно доставке."
+        if timing:first+=" Распознанное условие: «"+timing[0][:155]+"»."
+        lines=[first,*details]
+        return dict(kind="clarify",answer="\n\n".join(lines),sources=[s for r in records for s in r["sources"]])
+    return dict(kind="clarify",answer="Распознанные итоги (два чтения совпали):\n"+"\n".join(headings)
+                +"\nЭто не подтверждённое сравнение комплектации, НДС или доставки."
+                +"\n\n"+"\n".join(details),
+                sources=[s for r in records for s in r["sources"]])
+
+
 def readout(con,graph):
     if not gate(graph.query) or graph.blocked or graph.conflicts: return None
     from .shared_library import source_bytes
@@ -212,8 +292,8 @@ def readout(con,graph):
         candidates=[d for d in candidates if any((m:=TITLE.fullmatch(norm(v["text"]))) and norm(m[1]) in {norm(v) for v in ids} for v in d["lines"])]
         if not candidates: return dict(kind="clarify",answer="Предложение с таким номером не найдено в оригиналах.",sources=[])
     if len(candidates)>6: return dict(kind="clarify",answer="Уточните конкретные предложения поставщиков.",sources=[])
-    records=[]; incomplete=False
-    deadline=time.monotonic()+35
+    records=[]; incomplete=False; raster=[]
+    deadline=time.monotonic()+55
     for d in candidates:
         try:
             data=source_bytes(con,graph.p,d)
@@ -234,7 +314,19 @@ def readout(con,graph):
             records.append(r)
         except (ValueError,OSError,subprocess.SubprocessError,HTTPException,TypeError,KeyError):
             incomplete=True
-    if incomplete: return dict(kind="clarify",answer="Не удалось надёжно проверить все предложения по оригиналам. Уточните документ.",sources=[])
+            try:
+                # Hidden native text is not a source. A bounded second
+                # raster read can independently reproduce a visible total.
+                raw=source_bytes(con,graph.p,d)
+                recovered=raster_excerpt(d,raw,deadline-time.monotonic())
+                if recovered:raster.append(recovered)
+            except (ValueError,OSError,subprocess.SubprocessError,HTTPException,TypeError,KeyError):
+                pass
+    if incomplete:
+        if len(raster)==len(candidates):
+            result=raster_comparison(graph.query,raster)
+            if result:return result
+        return dict(kind="clarify",answer="Не удалось надёжно проверить все предложения по оригиналам. Уточните документ.",sources=[])
     kind,text,selected=select(graph.query,records)
     return dict(kind=kind,answer=text,sources=[s for r in selected for s in r["sources"]])
 

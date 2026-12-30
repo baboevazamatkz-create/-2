@@ -90,6 +90,28 @@ class ContractClause(unittest.TestCase):
         doc=source();doc["scope"]="knowledge"
         self.assertIsNone(total_readout(graph([doc])))
 
+    def test_incomplete_other_page_keeps_literal_price_and_parties_without_promoting(self):
+        from server.contract_clause import partial_total_readout
+        doc=source()
+        doc["pdf_coverage"]["incomplete"]=[2]
+        self.assertIsNone(total_readout(graph([doc])))
+        answer,refs=partial_total_readout(graph([doc]))
+        self.assertIn("12 345 600",answer)
+        self.assertIn("актуальность всей суммы не установлена",answer)
+        self.assertTrue(all(r["unresolvedPrice"] and r["provisional"] for r in refs))
+        self.assertIn("12 345 600",cost(graph([doc]),[])[0])
+        answer,refs=information_readout(graph([doc],"Кто стороны договора?"))
+        self.assertIn("Омега",answer)
+        self.assertIn("Договор прочитан не полностью",answer)
+        self.assertTrue(all(r["partialRead"] and r["provisional"] for r in refs))
+        doc["pdf_coverage"]["incomplete"]=[1]
+        self.assertIsNone(partial_total_readout(graph([doc])))
+        self.assertIsNone(information_readout(graph([doc],"Кто стороны договора?")))
+        doc["pdf_coverage"]["incomplete"]=[2]
+        doc["uncertain"]=["Стр. 1 · 6"]
+        self.assertIsNone(partial_total_readout(graph([doc])))
+        self.assertIsNone(partial_total_readout(graph([doc,source("change",kind="amendment")])))
+
     def test_direct_party_query_has_formal_roles_and_original_rows(self):
         q="Кто стороны договора?"
         answer,refs=information_readout(graph([source()],q))

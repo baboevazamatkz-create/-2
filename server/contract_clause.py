@@ -192,7 +192,7 @@ def _candidates(doc):
     return found
 
 
-def _single_contract(graph, *, price=False):
+def _single_contract(graph, *, price=False, allow_partial=False):
     if graph.blocked:
         return None
     docs = contract_selection(graph)
@@ -212,11 +212,50 @@ def _single_contract(graph, *, price=False):
     if design_cover(doc) or not current_document(graph.p["id"],doc):
         return None
     coverage = doc.get("pdf_coverage") or {}
-    if coverage.get("incomplete") or (coverage.get("total") and coverage.get("completed") != coverage["total"]):
-        return None
-    if doc.get("warnings"):
-        return None
+    incomplete=bool(coverage.get("incomplete") or (coverage.get("total") and coverage.get("completed") != coverage["total"]))
+    if incomplete or doc.get("warnings"):
+        if not (allow_partial and incomplete and doc["name"].lower().endswith(".pdf")
+                and type(coverage.get("total")) is int and type(coverage.get("completed")) is int
+                and 0 < coverage["completed"] <= coverage["total"]
+                and coverage.get("first",1)==1 and isinstance(coverage.get("incomplete"),list)):
+            return None
     return doc
+
+
+def _read_pages(doc, rows):
+    coverage=doc.get("pdf_coverage") or {}
+    pages=[_PDF_REF.fullmatch(r["ref"]) for r in rows]
+    return bool(pages and all(p and 1<=int(p[1])<=coverage.get("completed",0)
+                              and int(p[1]) not in coverage.get("incomplete",[]) for p in pages))
+
+
+def partial_total_readout(graph):
+    """Expose a readable, unique literal clause without claiming the current price.
+    Unread portions may change the original condition; no fact is promoted."""
+    if not total_requested(graph.query) or _single_contract(graph,price=True):
+        return None
+    doc=_single_contract(graph,price=True,allow_partial=True)
+    if not doc:
+        return None
+    candidates=_candidates(doc)
+    if len(candidates)!=1:
+        return None
+    value,rows,vat=candidates[0]
+    if not _read_pages(doc,rows) or any(f["key"]=="Сумма" and not f.get("group")
+            and f.get("state")=="confirmed" for f in doc.get("facts",[])):
+        return None
+    # A low-confidence numeric row itself is not safe even as a literal answer.
+    if any(r["ref"] in doc.get("uncertain",[]) and _AMOUNT.search(r["text"]) for r in rows):
+        return None
+    answer=f"В прочитанном положении договора указана цена: {value.rstrip(chr(46))}. "
+    text=" ".join(r["text"] for r in rows)
+    tax=_VAT.search(text)
+    if tax:answer+=f"НДС: «{tax.group(0)}». "
+    answer+="Договор прочитан не полностью; актуальность всей суммы не установлена. Сверьте оригинал."
+    answer+="\n"+"\n".join(f'«{r["text"]}» — {r["ref"]}' for r in rows)
+    sources=[dict(**ref(doc,r["ref"]),text=r["text"],provisional=True,sourceStatus=doc["status"],
+                  unresolvedPrice=True,warning="Прочитанный пункт; полная редакция договора не проверена.") for r in rows]
+    return answer,sources
 
 
 def _structured_pending_amount(doc):
@@ -373,9 +412,20 @@ def information_readout(graph, con=None):
     mode=information_requested(query)
     if not mode:return None
     doc = _single_contract(graph)
+    partial=False
+    if not doc and mode in {"parties","identity"}:
+        doc=_single_contract(graph,allow_partial=True)
+        partial=bool(doc)
+        if doc and not _read_pages(doc,[{"ref":"Стр. 1 · 1"}]):
+            return None
     if not doc:
         return None
-    if mode=="identity":return _identity_readout(doc,query)
+    if mode=="identity":
+        result=_identity_readout(doc,query)
+        if partial and result:
+            answer,sources=result
+            return answer+" Договор прочитан не полностью; приведена видимая шапка.",[dict(r,partialRead=True,provisional=True,sourceStatus=doc["status"]) for r in sources]
+        return result
     requisites_requested=mode=="requisites"
     from . import letter_addressee, party_names, letter_requisites
 
@@ -449,4 +499,7 @@ def information_readout(graph, con=None):
     if requisites_requested:
         sources.append(dict(**ref(doc, "Стр. "+str(section["page"])), provisional=bool(preliminary),sourceStatus=doc["status"],
                             warning="Страница реквизитов: сверяйте по оригиналу."))
+    if partial:
+        answer+=" Договор прочитан не полностью; приведены только стороны из видимой преамбулы."
+        sources=[dict(r,partialRead=True,provisional=True,sourceStatus=doc["status"]) for r in sources]
     return answer,sources

@@ -70,6 +70,19 @@ class ExecutionGridTests(unittest.TestCase):
 
     def test_worker(self):
         test_bounded_worker_matches_local()
+    def test_explicit_rate_code_checks_native_column_and_subject(self):
+        import openpyxl
+        b=openpyxl.load_workbook(io.BytesIO(workbook()))
+        sheet=b.active
+        sheet["C8"]="Номер единичной расценки"
+        sheet["C11"]="ФЕР27-02-012-01"
+        sheet["C12"]="ФЕР01-01-001-01"
+        raw=io.BytesIO();b.save(raw)
+        records=scan(raw.getvalue())["records"]
+        q="Какой фактический объём укладки каменного бордюра по расценке ФЕР27-02-012-01 за май 2025?"
+        self.assertIn("25 м",select(q,records)[1])
+        self.assertEqual(select(q.replace("ФЕР27-02-012-01","ФЕР01-01-001-01"),records)[0],"clarify")
+
     def test_http_original_proof_and_scope(self):
         from test_shared_library import project, session, upload
         from server.storage import database

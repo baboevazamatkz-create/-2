@@ -622,12 +622,12 @@ def search_result(con, graph, principal, model_proposal=()):
     completion = completion_cost_readout(con, graph)
     if completion is not None:
         return Result(intent="search", method="Локально · стоимость по акту/справке", **completion)
-    from .contract_clause import total_readout, information_readout
-    literal = total_readout(graph) or information_readout(graph, con)
+    from .contract_clause import total_readout, partial_total_readout, information_readout
+    literal = total_readout(graph) or partial_total_readout(graph) or information_readout(graph, con)
     if literal is not None:
         answer, sources = literal
-        return Result(kind="answer", intent="search", answer=answer, sources=sources,
-                      method="Локально · положения договора")
+        return Result(kind="clarify" if any(r.get("unresolvedPrice") or r.get("partialRead") for r in sources) else "answer",
+                      intent="search", answer=answer, sources=sources, method="Локально · положения договора")
     contract_result = contractual_timing(con, graph)
     if contract_result is not None:
         return contract_result
@@ -935,11 +935,15 @@ def execute(
             result_method = "Локально · три базы"
             result_kind = "answer"
             if intent == "cost":
-                hits = rag.retrieve(
-                    con, p, q, [d for d in graph.docs if d["scope"] == "project"]
-                )
-                answer, sources = quantities.cost(graph, hits)
-                from .contract_clause import total_requested
+                from .contract_clause import total_requested, total_readout, partial_total_readout
+                # Direct contract clauses are evidence-bound and do not benefit
+                # from a whole-project vector search, especially during OCR/indexing.
+                literal=(total_readout(graph) or partial_total_readout(graph)) if total_requested(q) else None
+                if literal:
+                    answer,sources=literal
+                else:
+                    hits = rag.retrieve(con, p, q, [d for d in graph.docs if d["scope"] == "project"])
+                    answer, sources = quantities.cost(graph, hits)
                 if any(source.get("unresolvedPrice") for source in sources) or (
                     total_requested(q) and not sources
                 ):

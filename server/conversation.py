@@ -63,6 +63,8 @@ def present(result):
             summary = first
     elif answer.startswith("Стороны прямо указаны"):
         summary = "\n".join(answer.splitlines()[:3])
+        if any(s.get("partialRead") for s in result.sources):
+            summary += "\nДоговор прочитан не полностью; это стороны из видимой преамбулы."
     else:
         # Generic long readouts: show the leading readable passage and a
         # clearly expandable complete answer, never an invented paraphrase.
@@ -183,8 +185,8 @@ def mint(con, owner, p, graph, result):
     # The original, narrow query and exact source rows are server-only state.
     anchor = getattr(graph, "tax_anchor", None)
     if (not anchor and repeat and contract_clause.total_requested(graph.query)
-            and result.answer.startswith("В договоре указана цена:")):
-        fresh = contract_clause.total_readout(graph)
+            and result.answer.startswith(("В договоре указана цена:","В прочитанном положении договора указана цена:"))):
+        fresh = contract_clause.total_readout(graph) or contract_clause.partial_total_readout(graph)
         if fresh and fresh[1] == result.sources:
             anchor = dict(query=graph.query, sources=fresh[1])
     receipt=secrets.token_hex(16)
@@ -252,15 +254,19 @@ def resolve_tax(con, owner, p, view, cmd, mode):
     # Narrow recomputation, not a new broad answer. No textual question
     # concatenation; contract_clause validates exact contract identity,
     # current document and amendment applicability as on the first answer.
-    fresh = contract_clause.total_readout(graph)
+    fresh = contract_clause.total_readout(graph) or contract_clause.partial_total_readout(graph)
     if (not fresh or fresh[1] != anchor["sources"]
-            or not fresh[0].startswith("В договоре указана цена:")):
+            or not fresh[0].startswith(("В договоре указана цена:","В прочитанном положении договора указана цена:"))):
         return clarify("Прежнее положение о цене больше не подтверждается. Повторите исходный вопрос."), None
-    answer = context_tax.clarify(mode, fresh)
+    partial=any(s.get("unresolvedPrice") for s in fresh[1])
+    answer = ("Договор прочитан не полностью; итоговую сумму и НДС нельзя вычислять по неполной редакции."
+              if partial and mode not in {"included","rate"} else context_tax.clarify(mode, fresh))
+    if partial:
+        answer+=" Это условие прочитанного пункта, не подтверждение актуальной цены."
     if any(s.get("provisional") for s in fresh[1]):
         answer += " По распознанному тексту; сверьте оригинал."
     graph.tax_anchor = anchor
-    return workflow.Result(kind="answer", intent="search", answer=answer, sources=fresh[1],
+    return workflow.Result(kind="clarify" if partial else "answer", intent="search", answer=answer, sources=fresh[1],
                            method=METHOD), graph
 
 

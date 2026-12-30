@@ -153,7 +153,7 @@ def _matches_block(value, block, role=None):
         return True
     if role and role != block["kind"]:
         return False
-    configured = party_names.exact_identity(block["name"])
+    configured = party_names.card_identity(block["name"])
     actual = party_names.exact_identity(value)
     if not actual:
         return False

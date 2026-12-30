@@ -86,9 +86,9 @@ def _diagram_target(graph,parties,own_name,asked):
            and b["id"]!=own.get("id")]
     if own.get("type")!="organization" or len(cards)!=1:
         return None
-    a=party_names.exact_identity(own["name"])
-    b=party_names.exact_identity(cards[0]["name"])
-    if not a or not b or a==b or a!=party_names.exact_identity(own_name):
+    a=party_names.card_identity(own["name"])
+    b=party_names.card_identity(cards[0]["name"])
+    if not a or not b or a==b or a!=party_names.card_identity(own_name):
         return None
     def legal_matches(p,value):
         names=p.get("companyAliases",[p["company"]])
@@ -105,6 +105,9 @@ def _diagram_target(graph,parties,own_name,asked):
 def target(parties,own_name,own_role,asked,*,strict=False,own_full="",graph=None):
     if strict and len(parties)!=2:
         return None
+    own_card=(graph.blocks.get(graph.p.get("own"),{}) if graph is not None else {})
+    explicit_card=(party_names.card_identity(own_name) if not strict and own_card.get("type")=="organization"
+                   and own_card.get("name")==own_name else None)
     def same(p):
         aliases=p.get("companyAliases",[p["company"]])
         if strict:
@@ -115,7 +118,8 @@ def target(parties,own_name,own_role,asked,*,strict=False,own_full="",graph=None
                 return bool(own_short and party_names.exact_identity(p["company"])==own_short
                             and party_names.exact_identity(p["fullCompany"])==party_names.exact_identity(own_full))
             return bool(own_short and any(party_names.exact_identity(value)==own_short for value in aliases))
-        return any(party_names.equal_identity(value,own_name) for value in aliases)
+        return any(party_names.equal_identity(value,own_name)
+                   or (explicit_card and party_names.exact_identity(value)==explicit_card) for value in aliases)
     own=[p for p in parties if same(p)]
     if len(own)!=1:
         return None

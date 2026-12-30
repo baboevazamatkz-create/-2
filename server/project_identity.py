@@ -11,7 +11,7 @@ def candidate(project, role, *, explicit=False):
     chosen = matches[0]
     if explicit:
         return chosen["id"]
-    identity = party_names.exact_identity(chosen["name"])
+    identity = party_names.card_identity(chosen["name"])
     if not identity:
         return None
     # A selected/default role alone is not provenance. An explicitly uploaded
