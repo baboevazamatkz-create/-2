@@ -312,6 +312,11 @@ def contract_fact_subject(query):
 def contract_fact_context(p,cmd):
     if not contract_fact_subject(cmd.query) or cmd.task or cmd.proposal or cmd.formChoice:
         return False
+    # A complete explicit contract question with no supplied context is a
+    # fresh lookup. Do not silently bind it to a stale previous receipt
+    # after uploading, deleting or editing a participant/source.
+    if not cmd.context and re.search(r"\b(?:договор\w*|контракт\w*)\b",norm(cmd.query)):
+        return False
     receipt=cmd.context or p.get("lastCommand",{}).get("context")
     if not receipt:return False
     saved=p.get("chatReceipts",{}).get(receipt)
