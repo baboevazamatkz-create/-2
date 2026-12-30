@@ -73,7 +73,7 @@ test('Три базы · новый проект, девять Word и Excel, о
       await expect(page.locator('.paper')).toContainText(needle)
       await expect(page.locator('.file-proof')).toBeVisible()
       const download = page.waitForEvent('download')
-      await page.getByText('Скачать Word').click()
+      await page.getByRole('dialog').getByText('Скачать Word').click()
       const file = await download
       const parsed = execFileSync('pandoc', ['-f', 'docx', '-t', 'plain', await file.path()], {
         encoding: 'utf8',
