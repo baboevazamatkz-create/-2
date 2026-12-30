@@ -18,6 +18,7 @@ import {
   AppContext,
   labMode,
   hasSharedSources,
+  sharedOutputBlocked,
   describe,
   download,
   nav,
@@ -443,6 +444,45 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
       append({pending:false,error:err instanceof Error ? err.message : 'Не удалось выполнить поручение. Проверьте список поручений.'})
     } finally { receiving=false; chatRunning.current = false; if (live.current) setChatBusy(false) }
   }
+  // The inline form choice uses the same authorized, versioned edit as the
+  // advanced editor, followed by an ordinary command for this draft. A fresh
+  // server-issued chat receipt is required before exposing a new Word/reply.
+  const chooseDraftForm: Context['chooseDraftForm'] = async (draftId, templateId) => {
+    if (busy || chatRunning.current || sharedOutputBlocked(state)) return
+    const draft = p.drafts.find(d=>d.id===draftId)
+    const template = draft?.templates.find(t=>t.id===templateId)
+    if (!draft || !template || draft.stage==='paused' || draft.artifact.sha256) return
+    const issuedSession = sessionKey(), project = p.id
+    chatRunning.current=true
+    setChatBusy(true)
+    let next: State | undefined
+    try {
+      next=await save('/orders?key='+encodeURIComponent(draftId)+'&version='+p.version, {
+        type:draft.type,query:draft.query,template:template.id,record:draft.record,
+        block:draft.block,selections:draft.selections,organization:draft.organization,
+        partial:draft.partial,authority:draft.authority,
+        ...(draft.type==='correspondence'?{correspondenceText:draft.correspondenceText||'',templateRevision:template.revision||''}:{})
+      })
+    } finally {
+      chatRunning.current=false
+      if (live.current) setChatBusy(false)
+    }
+    if (!next || !live.current || sessionKey()!==issuedSession || activeState.current.project.id!==project || next.project.id!==project) return
+    const changed=next.project.drafts.find(d=>d.id===draftId)
+    if (!changed || changed.activeTemplate!==template.id) { tell('Форма больше недоступна. Повторите поручение.'); return }
+    // Do not use the pre-edit project revision in the follow-up request.
+    receiptVersions.current[project]=Math.max(receiptVersions.current[project]||0,next.project.version)
+    if (activeState.current.project.version<=next.project.version) activeState.current=next
+    // With a selected stationery and no text, retry the original creation
+    // question to give the existing drafting pipeline a chance to write it.
+    // Every other case retries only this explicit draft, without granting
+    // permission to create a partial document or changing its scope.
+    if (changed.type==='correspondence' && !changed.correspondenceText && next.project.activeTask===draftId) {
+      await command(changed.query)
+    } else {
+      await command('Повтори сборку',draftId)
+    }
+  }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (e.key === 'Escape') {
@@ -456,7 +496,7 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
   const setChatText: Context['setChatText'] = (value) => setDraftTexts(old => ({ ...old, [p.id]: typeof value === 'function' ? value(old[p.id] || '') : value }))
-  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, dismissFailedUpload }
+  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, chooseDraftForm, busy: !!busy, uploads, enqueueUploads, dismissFailedUpload }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { fmt, useApp, type Doc, sharedOutputBlocked, readingIncomplete } from './model'
 import { Composer } from './Graph'
+import { DraftFormChoices } from './Chat'
 
 export function Status({ status }: { status: Doc['status'] }) {
   const [Icon, text] = (
@@ -100,7 +101,7 @@ export function Orders() {
               const missing = d.blankFields?.length ?? Object.values(d.fields).filter((v) => !v).length
               const ready=!!d.artifact.sha256&&!blocked
               return (
-                <div key={d.id} className="docrow" data-draft-id={d.id}>
+                <div key={d.id} className="order-register-item"><div className="docrow" data-draft-id={d.id}>
                   <span className="badge blue">{(d.type === 'letter' || d.type === 'correspondence') ? <Mail /> : <ScrollText />}</span>
                   <div className="grow">
                     <b>{d.title}</b>
@@ -126,8 +127,8 @@ export function Orders() {
                                 : 'Проверить'}
                   </span>
                   {ready && <button className="btn primary" onClick={()=>file('/orders/'+d.id+'/word?sha='+encodeURIComponent(d.artifact.sha256||''),d.title+'.docx')}><Download size={15}/> Скачать Word</button>}
-                  <button className="icon" title={ready?'Расширенная настройка черновика':'Уточнить форму'} aria-label={ready?'Настроить черновик':'Уточнить форму'} onClick={()=>open({type:'draft',id:d.id})}><Settings2 size={17}/></button>
-                </div>
+                  <button className="icon" title="Расширенная настройка черновика" aria-label="Настроить черновик" onClick={()=>open({type:'draft',id:d.id})}><Settings2 size={17}/></button>
+                </div>{!ready&&<div className="order-inline-choice"><DraftFormChoices draft={d}/></div>}</div>
               )
             })
           ) : (

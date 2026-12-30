@@ -1981,3 +1981,9 @@ main{position:relative}
 .draft-missing details { margin:4px 0 7px; }
 .draft-missing summary { cursor:pointer; color:var(--accent,#2563eb); }
 @media(max-width:550px){.chat-file .btn{font-size:12px;padding:7px}.chat-file>svg{display:none}}
+
+/* Clarifications remain in the conversation; no modal is needed to choose a form. */
+.draft-form-choices { display:flex; flex-direction:column; align-items:stretch; gap:6px; min-width:0; }
+.draft-form-choices .btn { white-space:normal; overflow-wrap:anywhere; justify-content:flex-start; text-align:left; }
+.order-register-item + .order-register-item { border-top:1px solid #eef1f7; }
+.order-inline-choice { padding:0 20px 12px; }
