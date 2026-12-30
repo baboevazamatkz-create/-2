@@ -197,11 +197,34 @@ class ExternalCommand(unittest.TestCase):
             self.transport("responses", '{"mentions":[]}'),
         ):
             value = self.command(key, p=p, query=question).raise_for_status().json()
-        self.assertEqual(value["external"]["status"], "fallback")
+        self.assertEqual(value["external"]["status"], "not_needed")
         self.assertEqual(value["result"]["kind"], "clarify")
         self.assertIn("Уточните номер или раздел договора", value["result"]["answer"])
         self.assertFalse(value["result"]["sources"])
-        self.assertEqual(len(self.sent), 1)
+        # The missing source is a deterministic limitation, not a reason to
+        # spend provider time or send the question outside the project.
+        self.assertEqual(len(self.sent), 0)
+
+
+    def test_contextual_contract_term_uses_same_source_without_external_call(self):
+        p=project(self.c,"Независимая проверка сроков")
+        key=self.connector("responses",p)
+        doc=upload(self.c,p,"Договор.txt",
+                   ("Договор строительного подряда № ВР-921\n"
+                    "1.1. Цена договора составляет 671 000 рублей.\n"
+                    "2.1. Окончание выполнения работ: 64 календарных дня с момента подписания договора.").encode(),
+                   "project","site","contract")
+        with (patch.object(local_intent,"propose",side_effect=AssertionError("local model invoked")),
+              self.transport("responses",'{"mentions":[]}')):
+            first=self.command(key,p=p,query="Какая общая цена по договору?").raise_for_status().json()
+            self.assertEqual(first["external"]["status"],"not_needed")
+            self.assertTrue(first["result"]["context"],first)
+            next_=self.command(key,p=p,query="А срок выполнения работ?",
+                               context=first["result"]["context"]).raise_for_status().json()
+            self.assertEqual(next_["external"]["status"],"not_needed")
+            self.assertIn("64 календарных дня",next_["result"]["answer"])
+            self.assertEqual({src["doc"] for src in next_["result"]["sources"]},{doc["id"]})
+        self.assertFalse(self.sent)
 
 
     def test_contract_timing_requires_contract_clauses_not_decoy_sources(self):
