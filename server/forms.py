@@ -70,6 +70,30 @@ def address(part, i, p):
     return ref
 
 
+def normalize_label(label):
+    """Normalize typography, not the meaning of a form label."""
+    return " ".join(label.strip(" :.,;|–—-\t\n\r").split())
+
+
+def alias_key(label, aliases):
+    label = normalize_label(label)
+    # A number sign on a printed caption is typographical, not a different
+    # field. Never guess a key from a substring of arbitrary prose.
+    return aliases.get(label.casefold(), "") or (
+        aliases.get(normalize_label(label[:-1]).casefold(), "") if label.endswith("№") else ""
+    )
+
+
+def slot_label(value, marker, previous=0):
+    if marker[1] or marker[2]:
+        return normalize_label(marker[1] or marker[2])
+    # Each underscore is a separate physical field. In ordinary Word
+    # forms adjacent labels are frequently inline without semicolons.
+    # Restrict the next label to text since the previous marker: never
+    # inherit an earlier field, and never guess a suffix of a sentence.
+    return normalize_label(re.split(r"[;|\n\r\t]", value[previous:marker.start()])[-1])
+
+
 def inspect_word(data, aliases):
     lines = []
     slots = []
@@ -107,21 +131,21 @@ def inspect_word(data, aliases):
                         if prev is not None:
                             label = "".join(
                                 t.text or "" for t in prev.iter(W + "t")
-                            ).strip(" :.")
-                            if label.casefold() in aliases:
+                            )
+                            label = normalize_label(label)
+                            if alias_key(label, aliases):
                                 markers = [None]
                                 lines.append(
                                     {"ref": ref, "text": label + " · пустая ячейка"}
                                 )
+                previous = 0
                 for index, m in enumerate(markers):
                     raw = m[0] if m else ""
-                    hint = (
-                        (m[1] or m[2] or re.split(r"[;|\n]", value[: m.start()])[-1])
-                        if m
-                        else label
-                    )
-                    hint = hint.strip(" :.№–-")[-100:]
-                    key = aliases.get(hint.casefold(), "")
+                    hint = slot_label(value, m, previous) if m else label
+                    if m:
+                        previous = m.end()
+                    key = alias_key(hint, aliases)
+                    hint = hint[-100:]
                     slots.append(
                         dict(
                             id=f"{part}:{i}:{index}",
@@ -422,11 +446,100 @@ MAPPED_MISSING_POLICY = "native-word-clean-draft-v2"
 MAPPED_STATIC_OLD_MARKER = "⟦Уточнить значение⟧"
 
 
-def render(template, fields, slots, *, compact_missing=(), blank_missing=(), mapped_missing=False):
+def slot_value(fields, key, compact_missing, blank_missing):
+    field = fields.get(key)
+    return field["value"] if field else ("" if key in blank_missing else MAPPED_MISSING_MARKER
+                                          if key in compact_missing else "?" + key + "?")
+
+
+def _break_offsets(paragraph):
+    """Physical controls occupy a location but not the w:t offset map."""
+    pos = 0
+    offsets = []
+    for node in paragraph.iter(W + "t", W + "br", W + "cr", W + "tab"):
+        if next(node.iterancestors(W + "p"), None) is not paragraph:
+            continue
+        if node.tag == W + "t":
+            pos += len(node.text or "")
+        else:
+            offsets.append((pos, node.tag))
+    return offsets
+
+
+def slot_receipt(template, fields, slots, compact_missing=(), blank_missing=()):
+    """Compile an exact independent expected paragraph for all mapped slots.
+
+    A value copied elsewhere in a document does not prove the intended field
+    was populated. The plan uses immutable source text and positions, not a
+    search over the rendered document or coordinates supplied by a model.
+    """
+    by_part = {}
+    for slot in slots:
+        if slot["key"]:
+            by_part.setdefault(slot["part"], {}).setdefault(slot["paragraph"], []).append(slot)
+    receipt = {}
+    with zipfile.ZipFile(io.BytesIO(template)) as src:
+        for part, groups in by_part.items():
+            require(PART.fullmatch(part) and part in src.namelist(), "Некорректная часть поля Word", 409)
+            ps = list(xml(src.read(part)).iter(W + "p"))
+            for number, group in groups.items():
+                require(1 <= number <= len(ps), "Абзац поля Word отсутствует", 409)
+                paragraph = ps[number - 1]
+                source = content(paragraph)
+                controls = _break_offsets(paragraph)
+                expected = source
+                expected_controls = list(controls)
+                cursor = len(source)
+                for slot in sorted(group, key=lambda x: x["start"], reverse=True):
+                    start, raw, key = slot["start"], slot["raw"], slot["key"]
+                    value = slot_value(fields,key,compact_missing,blank_missing).replace("\r\n", "\n").replace("\r", "\n")
+                    lines = value.split("\n")
+                    relative_breaks = []
+                    offset = 0
+                    for line in lines[:-1]:
+                        offset += len(line)
+                        relative_breaks.append(offset)
+                    value = "".join(lines)
+                    if not raw:
+                        require(len(group) == 1 and start == 0 and not source.strip(),
+                                "Неоднозначная пустая ячейка Word", 409)
+                        expected = source + value
+                        expected_controls.extend((len(source)+offset,W+"br") for offset in relative_breaks)
+                        continue
+                    end = start + len(raw)
+                    require(0 <= start < end <= cursor and source[start:end] == raw
+                            and not any(start < offset < end for offset, _ in controls),
+                            "Перекрывающиеся или изменившиеся поля Word", 409)
+                    expected = expected[:start] + value + expected[end:]
+                    delta = len(value)-len(raw)
+                    expected_controls = [(offset+delta if offset>=end else offset,tag)
+                                         for offset,tag in expected_controls]
+                    expected_controls.extend((start+offset,W+"br") for offset in relative_breaks)
+                    cursor = start
+                receipt[(part,number)] = (expected, sorted(expected_controls))
+    return receipt
+
+
+def verify_slot_receipt(data, receipt):
+    """Check exact text and physical control positions, including cleared fields."""
+    with zipfile.ZipFile(io.BytesIO(data)) as result:
+        paragraphs = {}
+        for (part, number), (expected, controls) in receipt.items():
+            if part not in paragraphs:
+                require(part in result.namelist(), "Часть Word исчезла после заполнения", 409)
+                paragraphs[part] = list(xml(result.read(part)).iter(W + "p"))
+            ps = paragraphs[part]
+            require(1 <= number <= len(ps) and content(ps[number - 1]) == expected
+                    and sorted(_break_offsets(ps[number - 1])) == controls,
+                    "Заполненное поле Word не совпадает с проверенным планом", 409)
+
+
+def render(template, fields, slots, *, compact_missing=(), blank_missing=(), mapped_missing=False, receipt=None):
     # Keep precise field identifiers in the draft/manifest, never print them
     # inside a mapped specimen's physical caption or unresolved value cell.
     if mapped_missing:
         blank_missing = set(blank_missing) | {s["key"] for s in slots if s["key"]}
+    expected_slots = slot_receipt(template, fields, slots, compact_missing, blank_missing)
     out = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(template)) as src,
@@ -459,7 +572,7 @@ def render(template, fields, slots, *, compact_missing=(), blank_missing=(), map
                 if name not in parts:
                     target.writestr(name, data)
                     continue
-                for slot in reversed(slots):
+                for slot in sorted(slots, key=lambda x: (x["paragraph"], x["start"]), reverse=True):
                     if slot["part"] != name or not slot["key"]:
                         continue
                     key = slot["key"]
@@ -488,7 +601,11 @@ def render(template, fields, slots, *, compact_missing=(), blank_missing=(), map
                 )
             else:
                 require(src.read(name) == dst.read(name), "Изменилось вложение формы")
-    return out.getvalue()
+    result = out.getvalue()
+    verify_slot_receipt(result,expected_slots)
+    if receipt is not None:
+        receipt.update(expected_slots)
+    return result
 
 
 def form_text(lines, slots):

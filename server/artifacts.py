@@ -294,6 +294,7 @@ def mark_document_draft(data, *, provenance=""):
 
 
 def render(con, p, draft):
+    slot_receipt = {}
     letter_layout_class.verify(con,p,draft)
     selected = draft["activeTemplate"]
     slots = []
@@ -413,6 +414,7 @@ def render(con, p, draft):
             raw, values, slots,
             mapped_missing=(draft["type"] == "custom" and bool(source.get("tableDerived"))),
             blank_missing={s["key"] for s in slots if s["key"]},
+            receipt=slot_receipt,
         )
     own_image = bool(draft.get("letterAddressee", {}).get("ownImageProof"))
     executive_image = (draft.get("letterExecutive", {}).get("provisional", {})
@@ -467,6 +469,7 @@ def render(con, p, draft):
                     require(before.read(name) == after.read(name), "Потеря изображения", 409)
         data = result.getvalue()
     require(0 < len(data) < 16 * 1024 * 1024, "Проверьте размер результата", 409)
+    forms.verify_slot_receipt(data,slot_receipt)
     verify(data, draft, slots)
     return data
 
