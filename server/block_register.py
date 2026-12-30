@@ -268,7 +268,7 @@ def direct_value(graph,template,key,kind):
         # while the participant register has not yet been confirmed. Generic
         # company names, bank values for other parties, and unlabeled values
         # cannot enter this field.
-        if key=="Реквизиты" and re.search(r"реквизит\w*",label,re.I):
+        if key=="Реквизиты" and re.search(r"\bреквизит\w*\b",label,re.I):
             candidates=[]
             docs={d["id"]:d for d in graph.docs}
             for value in graph._document_participants(key):
@@ -276,7 +276,7 @@ def direct_value(graph,template,key,kind):
                 if not value.get("original") or value.get("effective")!="confirmed":continue
                 line=next((r["text"] for r in doc.get("lines",[]) if r["ref"]==value.get("ref")),"")
                 pair=re.fullmatch(r"(.{1,80}?)\s*[:=|]\s*(.+)",line)
-                if (pair and participant_roles(pair[1])==roles and re.search(r"реквизит\w*",pair[1],re.I)
+                if (pair and participant_roles(pair[1])==roles and re.search(r"\bреквизит\w*\b",pair[1],re.I)
                     and pair[2].strip()==value.get("value")):
                     candidates.append(value)
             return candidates
