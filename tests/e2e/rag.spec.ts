@@ -111,5 +111,7 @@ test('Терминал · телефон, загрузка примера и ч�
     if (name === 'Составить КП' || name === 'АОСР на Ф-2') { await openChatDraft(page); await expect(page.getByRole('dialog')).toContainText(needle, { timeout: 40000 }) }
     else await expect(page.getByTestId('chat-turn').last()).toContainText(needle, {timeout:40000})
     await page.keyboard.press('Escape')
+    const canvas=page.getByRole('button',{name:'К схеме',exact:true})
+    if(await canvas.isVisible())await canvas.click()
   }
 })
