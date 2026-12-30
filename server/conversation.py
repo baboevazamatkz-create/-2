@@ -315,7 +315,7 @@ def contract_fact_context(p,cmd):
     # A complete explicit contract question with no supplied context is a
     # fresh lookup. Do not silently bind it to a stale previous receipt
     # after uploading, deleting or editing a participant/source.
-    if not cmd.context and re.search(r"\b(?:договор\w*|контракт\w*)\b",norm(cmd.query)):
+    if not cmd.context and (contract_terms.advance_amount_requested(cmd.query) or re.search(r"\b(?:договор\w*|контракт\w*)\b",norm(cmd.query))):
         return False
     receipt=cmd.context or p.get("lastCommand",{}).get("context")
     if not receipt:return False
