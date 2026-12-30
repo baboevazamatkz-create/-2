@@ -197,7 +197,7 @@ def cost(graph, hits):
     target = member(q)
     from .contract_clause import (
         amendment_readout, contract_numbers, contract_selection,
-        price_related_amendment, relevant_amendments, total_query, total_readout,
+        price_related_amendment, relevant_amendments, total_query, total_readout, partial_total_readout,
     )
 
     whole_contract, requested_number = total_query(q)
@@ -211,7 +211,7 @@ def cost(graph, hits):
             return "В проекте несколько договоров. Уточните, по какому из них нужна общая цена.", []
         selected_ids = {d["id"] for d in documents}
         selected_numbers = set().union(*(contract_numbers(d) for d in documents))
-        literal = total_readout(graph)
+        literal = total_readout(graph) or partial_total_readout(graph)
         if literal:
             return literal
     # A contract number such as Ф-17 is not a construction member.

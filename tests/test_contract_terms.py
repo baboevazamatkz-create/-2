@@ -23,6 +23,21 @@ def scanned(*texts, status="review", doc_id="scan", kind="contract"):
 
 
 class ContractTermsScans(unittest.TestCase):
+    def test_notice_subject_and_recipient_do_not_select_unrelated_termination(self):
+        d=scanned("Договор строительного подряда № К-708",
+            "3.1. При увеличении цены материалов исполнитель обязан письменно сообщить заказчику",
+            "в течение 7 рабочих дней с момента получения уведомления.",
+            "8.2. Заказчик вправе направить уведомление исполнителю об отказе от договора за 2 дня.")
+        q="Какой срок для сообщения заказчику об увеличении цены договора?"
+        r=readout(graph([d],q))
+        self.assertIn("7 рабочих дней",r["answer"],r)
+        self.assertNotIn("2 дня",r["answer"],r)
+
+    def test_modal_natural_followup(self):
+        from server.contract_terms import followup_request
+        self.assertEqual(followup_request("а когда нужно завершить работы?")["topic"],"end")
+        self.assertEqual(followup_request("а когда надо начать работы?")["topic"],"start")
+
     def test_pending_scanned_payment_preserves_condition_contiguous_rows(self):
         d=scanned("Договор строительного подряда № К-708",
                   "4.2. Заказчик обязуется оплатить выполненные работы",

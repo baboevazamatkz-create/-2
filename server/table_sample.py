@@ -500,6 +500,26 @@ def _select_equivalent(candidates):
     return max(candidates,key=lambda pair:(pair[0].get("added",""),pair[0].get("version",0),pair[0]["id"]))
 
 
+def _specific_work_sample(candidates,query):
+    """Choose a layout, not prior values, by explicit work words in its name.
+    A single generic match or a number cannot distinguish different geometry.
+    An independent native title has already established the document family."""
+    if len(candidates)<2:
+        return None
+    common=matching.terms("аоср акт освидетельствование скрытых работ форма образец бланк документ")
+    wanted=matching.work_terms(query)-common
+    wanted={w for w in wanted if w.isalpha()}
+    scored=[]
+    for d,result in candidates:
+        words=matching.terms(d["name"].rsplit(".",1)[0])-common-matching.terms(result["title"])
+        matches=wanted & {w for w in words if w.isalpha()}
+        scored.append((len(matches),(d,result)))
+    scored.sort(key=lambda x:x[0],reverse=True)
+    if scored[0][0]>=2 and scored[0][0]>scored[1][0]:
+        return scored[0][1]
+    return None
+
+
 def recognize(graph,load_original,report=None):
     if report is None:
         report={}
@@ -566,29 +586,68 @@ def recognize(graph,load_original,report=None):
             own_matches=[pair for pair in candidates if correspondence.own_specimen_document(graph,pair[0])]
             candidates=own_matches or candidates
         selected=_select_equivalent(candidates)
+        selection_policy="same-scope-semantic-geometry-v1"
+        if not selected and not named and not generic_only:
+            selected=_specific_work_sample(candidates,graph.query)
+            if selected:
+                selection_policy="explicit-work-name-v1"
         if not selected:
             report["reason"]="ambiguous"
             report["options"]=[ref(d,"Образец формы") for d,_ in candidates]
             return None
         d,result=selected
-        d["tableDerived"]=dict(revision=d["revision"],digest=d["digest"],blocks=sorted(d["blocks"]),
+        meta=dict(revision=d["revision"],digest=d["digest"],blocks=sorted(d["blocks"]),
                                scope=d["scope"],query=graph.query,title=result["title"],
                                layout=result["layout"],slots=result["slots"],
                                fingerprint=result["fingerprint"],removed=result["removed"],named=bool(named),fieldMap=result["fieldMap"],fieldFit=result["fieldFit"],
-                               selection={"scope":d["scope"],"equivalentCount":len(candidates),"policy":"same-scope-semantic-geometry-v1"})
-        return d
+                               selection={"scope":d["scope"],"equivalentCount":len(candidates),"policy":selection_policy})
+        return dict(d,tableDerived=meta)
     return None
+
+
+MAX_DERIVED_HISTORY = 32
+MAX_DERIVED_HISTORY_BYTES = 2 * 1024 * 1024
+
+
+def _current_meta(doc, meta):
+    return bool(meta and meta.get("revision")==doc["revision"] and meta.get("digest")==doc["digest"]
+                and meta.get("scope")==doc["scope"] and meta.get("blocks")==sorted(doc["blocks"]))
+
+
+def remember(doc, meta):
+    """Do not overwrite a different order's validated, revision-bound form.
+
+    Retain only current source-scope metadata, newest bounded history. The
+    active compatibility property remains the latest selection.
+    """
+    history=doc.get("tableDerivedHistory", {})
+    old=doc.get("tableDerived")
+    if _current_meta(doc,old):
+        history[sha256(norm(old["query"]).encode()).hexdigest()]=old
+    key=sha256(norm(meta["query"]).encode()).hexdigest()
+    history.pop(key,None)
+    history[key]=meta
+    current={k:v for k,v in history.items() if _current_meta(doc,v)}
+    while len(current)>MAX_DERIVED_HISTORY or (len(current)>1 and len(json.dumps(current,ensure_ascii=False).encode("utf-8"))>MAX_DERIVED_HISTORY_BYTES):
+        current.pop(next(iter(current)))
+    doc["tableDerivedHistory"]=current
+    doc["tableDerived"]=meta
+
+
+def meta_for(doc, query):
+    key=sha256(norm(query).encode()).hexdigest()
+    history=doc.get("tableDerivedHistory", {})
+    candidates=(history.get(key), doc.get("tableDerived"))
+    return next((m for m in candidates if _current_meta(doc,m) and norm(m["query"])==norm(query)),None)
 
 
 def derived_layouts(graph,selected=""):
     result=[]
     for d in _source_candidates(graph):
-        meta=d.get("tableDerived")
-        if not meta or selected and d["id"]!=selected or (
-            meta["revision"]!=d["revision"] or meta["digest"]!=d["digest"] or meta["scope"]!=d["scope"]
-            or meta["blocks"]!=sorted(d["blocks"]) or norm(meta["query"])!=norm(graph.query)
-        ):
+        meta=meta_for(d,graph.query)
+        if not meta or selected and d["id"]!=selected:
             continue
         result.append(dict(d,kind="custom_form",status="review",facts=[],layout=meta["layout"],
-                           lines=meta["layout"],slots=meta["slots"],formProfile=None,derivedTable=True))
+                           lines=meta["layout"],slots=meta["slots"],formProfile=None,derivedTable=True,
+                           tableDerived=meta))
     return result

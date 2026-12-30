@@ -64,6 +64,7 @@ from . import (
 )
 from . import orchestrator as tasks
 from . import projects as graph
+from . import block_register
 from .bridge import authorize_mcp, endpoint, mcp
 from .demo import demo, field_lab
 from .documents import (
@@ -218,6 +219,9 @@ async def invalid(request, exc):
 
 
 def store(con, owner, p):
+    from . import source_scope
+    source_scope.ensure_all(p)
+    source_scope.restore_drafts(p)
     p["version"] += 1
     con.execute(
         "UPDATE projects SET state=?,name=? WHERE id=? AND owner=?",
@@ -307,6 +311,7 @@ def snapshot(con, owner, p=None):
         scopes=SCOPES,
         semantic=knowledge.semantic_enabled(),
         localPlannerAvailable=local_intent.available(),
+        localChatModel=local_intent.chat_model_name(),
         localPlannerEnabled=bool(p.get("localPlanner", False)),
         localExcerptEnabled=bool(p.get("localExcerpt", False)),
         localAIManaged=local_ai_managed(),
@@ -576,12 +581,35 @@ def block(pid: str, b: graph.Block, owner: Owner):
     return snapshot_for(owner, p)
 
 
+@app.get(BASE + "/blocks/{key}/register")
+def read_block_register(pid: str, key: str, owner: Owner):
+    with database() as con:
+        p = project(con, owner, pid)
+        b = find(p["blocks"], key)
+        result = block_register.read(p, b, con)
+        view = shared_library.project_view(con, owner, p)
+        result['archive'] = [{'id': d['id'], 'title': assembled['title'], 'sha': d['artifact']['sha256']}
+                             for d in block_register.archive(p,b)
+                             if (assembled := tasks.assemble(view,d))['artifact'].get('basis')==assembled.get('basis') and not assembled['blocked']]
+        return result
+
+
+@app.post(BASE + "/blocks/{key}/register")
+def confirm_block_register(pid: str, key: str, body: block_register.Confirmation, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        b = find(p["blocks"], key)
+        organizations.before_card_update(con, owner, p, graph.Block(**b))
+        block_register.confirm(p, b, body)
+    return snapshot_for(owner, p)
+
+
 def snapshot_for(owner, p):
     with database() as con:
         return snapshot(con, owner, p)
 
 
 def bind_own_organization(con, owner, p, key):
+    from . import source_scope
     block = find(p["blocks"], key)
     require(block["type"] == "organization" and block["kind"] in graph.ROLES,
             "Выберите организацию проекта")
@@ -594,7 +622,8 @@ def bind_own_organization(con, owner, p, key):
         # base. Never transfer a participant's file, a shared source, or demo material.
         if (doc["scope"] == "organization" and doc.get("scopeExplicit")
                 and not doc.get("demoSource") and not doc.get("shared")
-                and set(doc["blocks"]) == {root}):
+                and set(doc["blocks"]) == {root}
+                and not source_scope.unresolved(p,doc)):
             attach(p, doc, [root, key])
             shared_library.revoke_source_doc(con, owner, p["id"], doc["id"])
             collaboration_sources.revoke_doc(con, owner, p["id"], doc["id"])
@@ -613,11 +642,19 @@ def choose_own_organization(pid: str, key: graph.Key, owner: Owner, background: 
 @app.delete(BASE + "/blocks/{key}")
 def remove(pid: str, key: str, owner: Owner):
     with edit(owner, pid) as (con, p):
-        organizations.before_card_remove(con, owner, p, key)
+        require(key != p.get("own"), "Нельзя удалить свою организацию", 409)
+        require(find(p["blocks"],key)["type"] != "project", "Нельзя удалить проект с холста")
+        # Explicit deletion of a non-own diagram card also removes its
+        # registry binding and revokes card-dependent grants, never the
+        # registered identity or local source bytes.
+        if organizations.current(con, owner, pid, key):
+            source_scope.revoke_identity(p,key)
+            organizations.unbind(con, owner, p, key, p["version"])
+        collaboration_sources.revoke_block(con, owner, p, key)
         graph.remove_block(p, key)
         shared_library.revoke_for_unbind(con, owner, pid, key)
         collaboration.revoke_for_unbind(con, owner, pid, key)
-        collaboration_sources.revoke_block(con, owner, p, key)
+        collaboration_sources.revoke_inactive(con,owner,p)
     return snapshot_for(owner, p)
 
 
@@ -670,6 +707,9 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
     # Reject an already impossible upload before spending minutes on OCR.
     # add_document still rechecks quota and graph placement transactionally.
     require(not block or any(b["id"] == block for b in p["blocks"]), "Выберите существующий блок")
+    from . import source_scope
+    requested_context=source_scope.descriptor(next(b for b in p["blocks"] if b["id"]==block),p["blocks"]) if block and block!=p["blocks"][0]["id"] else None
+    original_blocks=p["blocks"]
     require(len(p["docs"]) < 100 and sum(d["size"] for d in p["docs"]) + len(data) <= 150 * 1024 * 1024,
             "Лимит тестового проекта — 100 файлов и 150 МБ")
     with workers:
@@ -682,30 +722,44 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
             "Этот оригинал уже подключён из библиотеки",
             409,
         )
-        blocks = (
-            [block]
-            if block
-            else graph.suggest(p, name, "\n".join(l["text"] for l in parsed["lines"]))
-        )
+        from . import source_scope
         parsed["readerVersion"] = reread.READER_VERSION
         parsed["scopeExplicit"] = bool(scope)
         if scope:
             parsed["scope"] = scope
-            # Role labels on a blank form are field names, not ownership links.
-            if not block and scope in ("organization", "knowledge"):
-                if scope == "knowledge":
-                    targets = [b["id"] for b in p["blocks"] if b["type"] == "knowledge"]
-                elif p.get("own"):
-                    targets = [p["own"]]
-                else:
-                    targets = [
-                        b["id"]
-                        for b in p["blocks"]
-                        if b["type"] == "organization" and b["kind"] == "Генподрядчик"
-                    ]
-                blocks = [p["blocks"][0]["id"]] + (targets if len(targets) == 1 else [])
+        # Explicit legacy block requests express semantic context. Actual
+        # three-base uploads are independent from participant/department cards.
+        if block and any(b["id"] == block for b in p["blocks"]):
+            blocks=[block]
+        elif block:
+            blocks=[p["blocks"][0]["id"]]
+        elif scope:
+            # If a unique site disappeared during long OCR, retain its
+            # semantic identity as a detached source rather than silently
+            # assigning the original to a different newly created site.
+            initial=p.copy()
+            initial["blocks"]=original_blocks
+            chosen=source_scope.base_targets(initial,scope,parsed)
+            old_targets=[source_scope.descriptor(b,original_blocks) for b in original_blocks
+                         if b["id"] in chosen and b["type"]!="project"]
+            blocks=[p["blocks"][0]["id"]]+[match["id"] for target in old_targets if (match:=source_scope._match(target,p["blocks"]))]
+
+        else:
+            # The chat attachment path still infers the destination base,
+            # but old diagram suggestions are classification only, not links.
+            inferred=dict(parsed,name=name,blocks=graph.suggest(p,name,"\n".join(l["text"] for l in parsed["lines"])))
+            from .documents import describe_source
+            describe_source(p,inferred)
+            parsed["scope"],parsed["kind"]=inferred["scope"],inferred["kind"]
+            blocks=source_scope.base_targets(p,parsed["scope"],parsed)
         doc, created = add_document(p, name, data, parsed, blocks)
         if created:
+            if not block and scope and old_targets:
+                doc["sourceContext"]={"schema":1,"base":doc["scope"],"root":True,"targets":old_targets}
+                source_scope.refresh(p,doc)
+            if requested_context and not any(b["id"]==block and source_scope.identity(b)==source_scope._target_key(requested_context) for b in p["blocks"]):
+                doc["sourceContext"]={"schema":1,"base":doc["scope"],"root":False,"targets":[requested_context]}
+                source_scope.refresh(p,doc)
             con.execute("INSERT INTO files VALUES (?,?,?)", (pid, doc["id"], data))
     if created:
         background.add_task(provisional.prewarm, owner, pid, doc["id"], doc["revision"])
@@ -952,7 +1006,32 @@ def set_local_setting(pid, data, owner, request, key):
     return snapshot_for(owner, p)
 
 
-def visual_technical_command(pid, data, owner, request, intent):
+def _capture_language_basis(con, owner, p):
+    """Snapshot the owner-local project and live grants before the first LLM."""
+    role=con.execute("SELECT role FROM owners WHERE id=?",(owner,)).fetchone()
+    require(role,"Войдите в аккаунт",401)
+    view=shared_library.project_view(con,owner,p,strict=False)
+    return dict(version=p["version"],role=role[0],sharedContext=view["sharedContext"],
+                sharedIncomplete=view["sharedIncomplete"])
+
+
+def _check_language_basis(con, owner, p, request, basis):
+    if basis is None:
+        return
+    require(p["version"]==basis["version"] and p.get("localPlanner"),
+            "Проект или настройка изменились. Повторите поручение.",409)
+    role=con.execute("SELECT role FROM owners WHERE id=?",(owner,)).fetchone()
+    require(role and role[0]==basis["role"],"Права или роль изменились. Повторите поручение.",409)
+    if auth.MODE=="account":
+        token=request.headers.get("authorization","")
+        require(token.startswith("Bearer ") and auth.session_identity(token[7:])==owner,
+                "Войдите в аккаунт",401)
+    view=shared_library.project_view(con,owner,p)
+    require(not basis["sharedIncomplete"] and view["sharedContext"]==basis["sharedContext"],
+            "Общие основания изменились. Повторите поручение.",409)
+
+
+def visual_technical_command(pid, data, owner, request, intent, *, language_basis=None):
     """Read one automatically targeted PDF page without a DB writer lock.
 
     Existing questions/drafts retain the normal workflow; only an explicit
@@ -962,9 +1041,15 @@ def visual_technical_command(pid, data, owner, request, intent):
             or not technical_pages.may_request(data.query)):
         return None
     query=data.query.strip()
+    from . import execution_grid
+    if execution_grid.periodic_code(query):
+        # A rate code and reporting month identify a native execution
+        # journal question; a similarly shaped PDF drawing mark is not it.
+        return None
     with database() as con:
         con.execute("BEGIN")
         p=project(con,owner,pid)
+        _check_language_basis(con,owner,p,request,language_basis)
         require(data.version is None or p["version"]==data.version,"Проект изменился. Обновите страницу.",409)
         view=shared_library.project_view(con,owner,p)
         selection=technical_pages.select(workflow.search_graph(view,query))
@@ -994,6 +1079,7 @@ def visual_technical_command(pid, data, owner, request, intent):
     else:answer,sources=technical_pages.describe_failure(selection)
     result=workflow.Result(kind="clarify",intent="search",answer=answer,sources=sources,method=technical_pages.METHOD)
     with edit(owner,pid) as (con,p):
+        _check_language_basis(con,owner,p,request,language_basis)
         require(p["version"]==basis_version,"Проект изменился. Повторите поручение.",409)
         if auth.MODE=="account":
             token=request.headers.get("authorization","")
@@ -1007,22 +1093,89 @@ def visual_technical_command(pid, data, owner, request, intent):
         # OCR is not a confirmed fact or a contextual answer receipt, even
         # when the source itself is already reviewed. No draft is changed.
         p["lastCommand"]={"kind":"clarify","draft":None,"awaitingPartial":False,"version":p["version"]+1}
+        remember_command_result(p,data,result,live)
     return dict(**snapshot_for(owner,p),result=result.model_dump())
+
+
+def remember_command_result(p, data, result, view):
+    from . import chat_ai
+    chat_ai.mark(result)
+    if not data.requestId:
+        return
+    last=p["lastCommand"]
+    last["requestId"]=data.requestId
+    # Never persist recoverable answer content for shared sources.
+    if view.get("sharedContext") or any(d.get("shared") for d in view["docs"]):
+        return
+    value=result.model_dump()
+    if len(json.dumps(value,ensure_ascii=False).encode("utf-8")) <= 128*1024:
+        last["response"]=value
+
+
+@app.get(BASE + "/command-result/{request_id}")
+def command_result(pid: str, request_id: str, owner: Owner):
+    # A receipt is private to the exact owner/project/revision/request ID.
+    # This read deliberately avoids reconstructing the large workspace.
+    with database() as con:
+        row=con.execute("SELECT state FROM projects WHERE id=? AND owner=?",(pid,owner)).fetchone()
+        require(row,"Проект не найден",404)
+        p=json.loads(row[0])
+        last=p.get("lastCommand") or {}
+        if last.get("requestId") != request_id:
+            value={"state":"pending"}
+        elif p["version"] != last.get("version") or not last.get("response"):
+            value={"state":"unavailable"}
+        else:
+            value={"state":"done","result":last["response"],"version":p["version"]}
+    return JSONResponse(value,headers={"Cache-Control":"no-store"})
 
 
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
-    return _command(pid, data, owner, request)
+    from . import chat_ai
+    with local_intent.interactive_budget(data.requestId is not None):
+        with database() as con:
+            con.execute("BEGIN")
+            p = project(con, owner, pid)
+            require(data.version is None or p["version"] == data.version,
+                    "Проект изменился. Обновите страницу.", 409)
+            language_basis = (_capture_language_basis(con,owner,p)
+                              if p.get("localPlanner") and data.automatic and not
+                              (data.task or data.proposal or data.formChoice) else None)
+        # A draft completion is an explicit, local user assertion, not a
+        # free-language query to be rewritten by a model. Exact spelling/word
+        # order normalization is also cheap and precedes the optional model.
+        from . import draft_chat
+        if draft_chat.prepare(p,data,data.query) is not None:
+            plan=chat_ai.Plan(data.query,data.context)
+        elif not (data.task or data.proposal or data.formChoice):
+            from .query_language import normalized_query
+            entities=tuple(b.get("name","") for b in p["blocks"])+tuple(d.get("name","") for d in p["docs"])
+            normalized=normalized_query(data.query,entities)
+            plan=chat_ai.plan(p,data.model_copy(update={"query":normalized}))
+        else:
+            plan=chat_ai.plan(p,data)
+        if plan.attempted or plan.query != data.query or plan.context != data.context:
+            # A field-only model proposal can keep the query unchanged.
+            # Bind every attempted interpretation to its pre-model snapshot.
+            data = data.model_copy(update={"query": plan.query, "context": plan.context,
+                                           "version": p["version"]})
+        with chat_ai.route(plan.route,plan.model):
+            result = _command(pid, data, owner, request,
+                              language_mentions=plan.mentions, language_attempted=plan.attempted,
+                              language_basis=language_basis if plan.attempted else None)
+        return chat_ai.present(result, plan)
 
 
 def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
-             allow_local_llm=True):
+             allow_local_llm=True, language_mentions=(), language_attempted=False, language_basis=None):
     query = data.query.strip()
     # When the project predates own-organization binding, recover it from the
     # unique selected role and redundant evidence instead of rejecting every task.
     with database() as con:
         con.execute("BEGIN IMMEDIATE")
         identity_project = project(con, owner, pid)
+        _check_language_basis(con,owner,identity_project,request,language_basis)
         require(data.version is None or identity_project["version"] == data.version,
                 "Проект изменился. Обновите страницу.", 409)
         role = con.execute("SELECT role FROM owners WHERE id=?", (owner,)).fetchone()[0]
@@ -1031,10 +1184,41 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             bind_own_organization(con, owner, identity_project, key)
             store(con, owner, identity_project)
             data = data.model_copy(update={"version": identity_project["version"]})
-    if conversation.requested(query):
+            if language_basis is not None:
+                # The only permitted version change is this server-owned
+                # migration after the original plan basis was checked.
+                language_basis=dict(language_basis,version=identity_project["version"])
+                _check_language_basis(con,owner,identity_project,request,language_basis)
+        from . import draft_chat
+        draft_plan=draft_chat.prepare(identity_project,data,query)
+        # Interpret user language centrally. Explicit approvals, actions and
+        # form choices keep their original query and bound source handles.
+        if draft_plan is None and not (data.task or data.proposal or data.formChoice):
+            from .query_language import normalized_query
+            entities=tuple(b.get("name","") for b in identity_project["blocks"])+tuple(d.get("name","") for d in identity_project["docs"])
+            interpreted=normalized_query(query,entities)
+            if interpreted!=query:
+                language_mentions=()
+                language_attempted=False
+                query=interpreted
+                data=data.model_copy(update={"query":query})
+    if draft_plan is not None:
+        with edit(owner,pid) as (con,p):
+            _check_language_basis(con,owner,p,request,language_basis)
+            require(data.version is None or p["version"]==data.version,"Проект изменился. Обновите страницу.",409)
+            view=shared_library.project_view(con,owner,p)
+            result=draft_chat.reply(con,p,view,data,draft_plan)
+            shared_library.save_view(p,view)
+            p["lastCommand"]={"kind":result.kind,"draft":result.draft,"context":None,
+                              "awaitingPartial":False,"version":p["version"]+1}
+            draft_chat.attach(p,view,result,data.chatOutput)
+            remember_command_result(p,data,result,view)
+        return dict(**snapshot_for(owner,p),result=result.model_dump())
+    if conversation.requested(query) or conversation.contract_fact_context(identity_project,data):
         # Explicit contextual references cannot fall through to a broad search,
         # draft action or model. Revalidate the exact owner-local source receipt.
         with edit(owner, pid) as (con, p):
+            _check_language_basis(con,owner,p,request,language_basis)
             require(data.version is None or p["version"] == data.version,
                     "Проект изменился. Обновите страницу.", 409)
             view = shared_library.project_view(con, owner, p)
@@ -1049,13 +1233,15 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             # A contextual answer is not a request for partial draft approval.
             p["lastCommand"] = {"kind": result.kind, "draft": None,
                                 "awaitingPartial": False, "version": p["version"]+1, "context": result.context}
+            remember_command_result(p,data,result,view)
         return dict(**snapshot_for(owner, p), result=result.model_dump())
     intent, method = workflow.interpret(data.query, data.proposal)
-    visual=visual_technical_command(pid,data,owner,request,intent)
+    visual=visual_technical_command(pid,data,owner,request,intent,language_basis=language_basis)
     if visual is not None:return visual
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
+        _check_language_basis(con,owner,p,request,language_basis)
         require(
             data.version is None or p["version"] == data.version,
             "Проект изменился. Обновите страницу.",
@@ -1064,8 +1250,14 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         if (intent in {"letter", "delay"} and not data.task and not data.proposal
                 and correspondence.prefer_native_stationery(workflow.Evidence(p, query), intent)):
             intent, method = "correspondence", "Подбор собственного бланка письма независимо от темы"
+        # Short conversational factual follow-ups are resolved against
+        # current sources first. A slow optional model must not stall them.
+        short_followup = bool(data.requestId and data.context and intent=="search"
+                              and len(query)<=100 and len(query.split())<=9
+                              and not matching.creation(query))
         enabled = (
             allow_local_llm
+            and not short_followup
             and p.get("localPlanner", False)
             and data.automatic
             and not data.proposal
@@ -1076,6 +1268,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         )
         excerpt_enabled = bool(
             allow_local_llm
+            and not short_followup
             and p.get("localExcerpt", False)
             and data.automatic
             and not data.proposal
@@ -1101,8 +1294,10 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                 or (intent == "search" and semantic_lookup.wants_model(query))
             )
         )
+        nominal=letter_drafting.neutral_plan(query) if intent=="correspondence" else None
         letter_enabled = bool(enabled and intent == "correspondence"
-                              and letter_drafting.tail_from(query))
+                              and letter_drafting.tail_from(query)
+                              and (not nominal or letter_drafting.BASIS.search(query)))
         letter_items = []
         if letter_enabled:
             active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
@@ -1130,8 +1325,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
     form_suggestion = (
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
-    proposal = (external_mentions or
-                (local_intent.propose(query) if use_model and not form_candidates else []))
+    proposal = (external_mentions or language_mentions or
+                (local_intent.propose(query) if use_model and not form_candidates and not language_attempted else []))
     letter_fallback = (letter_drafting.neutral_plan(query) or letter_drafting.literal_plan(query)
                        if not letter_enabled and intent == "correspondence" and data.automatic
                        and not data.task and not data.proposal and not data.formChoice else None)
@@ -1144,6 +1339,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         with database() as con:
             con.execute("BEGIN")
             current = project(con, owner, pid)
+            _check_language_basis(con,owner,current,request,language_basis)
             require(
                 current["version"] == basis_version
                 and current.get("localExcerpt")
@@ -1175,6 +1371,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         else None
     )
     with edit(owner, pid) as (con, p):
+        _check_language_basis(con,owner,p,request,language_basis)
         if use_model or excerpt_enabled or letter_enabled:
             require(
                 p["version"] == basis_version
@@ -1255,7 +1452,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             elif not direct:
                 specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
-                    find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
+                    table_sample.remember(find(p["docs"],specimen["id"]),specimen["tableDerived"])
+                    table_sample.remember(find(view["docs"],specimen["id"]),specimen["tableDerived"])
                     table_template=specimen["id"]
                 # Own-base proof is independent of the old act. Re-use the
                 # vetted stationery engine only when a unique mapped AOSR
@@ -1357,6 +1555,15 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             result.kind = "clarify"
             result.answer += (" Уточните номер или раздел документа, работу либо конкретное условие. "
                               "Дополнительная локальная модель не запускалась.")
+        # A layout example is allowed before manual review. Bind its source
+        # status to the exact authorized revision; the chat must show a
+        # provisional clarification instead of hiding it as a stale response.
+        live_sources={d["id"]:d for d in view["docs"]}
+        for source in result.sources:
+            doc=live_sources.get(source.get("doc"))
+            if (doc and doc["status"]=="review" and source.get("revision")==doc["revision"]
+                    and source.get("version")==doc["version"]):
+                source.update(provisional=True,sourceStatus="review")
         # Only warn about partial coverage for sources actually used by this result.
         used = {source.get("doc") for source in result.sources}
         coverage_notes = []
@@ -1393,6 +1600,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             "awaitingPartial": bool(last_draft and last_draft.get("awaiting") == "partial"),
             "version": p["version"] + 1,
         }
+        draft_chat.attach(p,view,result,data.chatOutput)
+        remember_command_result(p,data,result,view)
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 
@@ -1448,11 +1657,12 @@ def delete_order(pid: str, key: str, owner: Owner):
 
 
 @app.get(BASE + "/orders/{key}/word")
-def word(pid: str, key: str, owner: Owner):
+def word(pid: str, key: str, owner: Owner, sha: str | None = None):
     with database() as con:
         con.execute("BEGIN")
         p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
+        require(not sha or draft["artifact"].get("sha256")==sha,"Редакция документа обновлена. Скачайте новый файл из чата.",409)
         return download(artifacts.read(con, p, draft))
 
 

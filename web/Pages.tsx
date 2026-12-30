@@ -8,9 +8,12 @@ import {
   FolderOpen,
   Mail,
   ScrollText,
+  Download,
+  Settings2,
 } from 'lucide-react'
 import { fmt, useApp, type Doc, sharedOutputBlocked, readingIncomplete } from './model'
 import { Composer } from './Graph'
+import { DraftFormChoices } from './Chat'
 
 export function Status({ status }: { status: Doc['status'] }) {
   const [Icon, text] = (
@@ -72,7 +75,7 @@ export function Empty({ text }: { text: string }) {
   )
 }
 export function Orders() {
-  const { p, open, state } = useApp()
+  const { p, open, state, file } = useApp()
   const blocked = sharedOutputBlocked(state)
   return (
     <section className="page orders-page">
@@ -95,9 +98,10 @@ export function Orders() {
         <div className="surface">
           {p.drafts.length ? (
             p.drafts.map((d) => {
-              const missing = Object.values(d.fields).filter((v) => !v).length
+              const missing = d.blankFields?.length ?? Object.values(d.fields).filter((v) => !v).length
+              const ready=!!d.artifact.sha256&&!blocked
               return (
-                <button key={d.id} className="docrow" onClick={() => open({ type: 'draft', id: d.id })}>
+                <div key={d.id} className="order-register-item"><div className="docrow" data-draft-id={d.id}>
                   <span className="badge blue">{(d.type === 'letter' || d.type === 'correspondence') ? <Mail /> : <ScrollText />}</span>
                   <div className="grow">
                     <b>{d.title}</b>
@@ -122,8 +126,9 @@ export function Orders() {
                                 ? 'Word проверен'
                                 : 'Проверить'}
                   </span>
-                  <ChevronRight className="end" />
-                </button>
+                  {ready && <button className="btn primary" onClick={()=>file('/orders/'+d.id+'/word?sha='+encodeURIComponent(d.artifact.sha256||''),d.title+'.docx')}><Download size={15}/> Скачать Word</button>}
+                  <button className="icon" title="Расширенная настройка черновика" aria-label="Настроить черновик" onClick={()=>open({type:'draft',id:d.id})}><Settings2 size={17}/></button>
+                </div>{!ready&&<div className="order-inline-choice"><DraftFormChoices draft={d}/></div>}</div>
               )
             })
           ) : (

@@ -109,7 +109,7 @@ d.save(sys.argv[-1])
   await expect(page.locator('.paper')).toContainText('37')
   await expect(page.locator('.paper')).not.toContainText('⟦Номер зоны⟧')
   const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'Скачать Word' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Скачать Word' }).click()
   const bytes = readFileSync((await (await download).path())!)
   const text = execFileSync(
     'python',

@@ -571,7 +571,7 @@ def resolve(graph, template, fields, earlier, jobs):
                 contract_proof = dict(**ref(doc,raster["headingRef"]), sourceDigest=doc["digest"],
                                       proofKind="pdf-first-raster",proof=raster)
                 own=graph.blocks.get(graph.p.get("own"),{})
-                own_identity = party_names.exact_identity(own.get("name",""))
+                own_identity = party_names.card_identity(own.get("name",""))
                 own_role_unique = own.get("kind") == "Генподрядчик" and len([
                     b for b in graph.blocks.values() if b["type"] == "organization" and b["kind"] == own["kind"]
                 ])==1

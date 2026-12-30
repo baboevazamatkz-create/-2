@@ -151,6 +151,13 @@ class Orders(unittest.TestCase):
         ambiguous=self.ask(c,p,"Составь приказ о выдаче фонарей: Выдать фонари.")
         self.assertEqual(ambiguous["result"]["kind"],"clarify",ambiguous["result"])
 
+    def test_explicit_nominal_action_draft_does_not_invent_people(self):
+        from server.order_sample import nominal_directive
+        self.assertEqual(nominal_directive("о проведении инвентаризации склада"),"Провести инвентаризацию склада.")
+        self.assertEqual(nominal_directive("о назначении комиссии по проверке оборудования"),"Назначить комиссию по проверке оборудования.")
+        self.assertEqual(nominal_directive("о назначении ответственных"),"")
+        self.assertEqual(nominal_directive("о результатах проверок"),"")
+
     def test_topic_only_missing_body_and_no_cross_scope(self):
         c=session();p=project(c,"Стенд")
         self.upload(c,p,"Приказ чужого объекта.docx",sample("ЧУЖОЙ"),"project","site")

@@ -146,7 +146,11 @@ export type FormFieldHint = {
 }
 type PreliminaryParty = Source & {key: string; value: string; formalRole: string; ownParty: boolean; inCell?: boolean}
 type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan' | 'execution-advisory'; sourceType?: 'cover' | 'contract' | 'execution'; partialAddress?: boolean; diagramRole?: string; formalRole?: string; doc: string; name: string; ref: string }
+export type DraftField = {key:string; label:string; canonical:string; number:number; filled:boolean; manual:boolean}
 export type Draft = Order & {
+  chatFields?: DraftField[]
+  blankFields?: DraftField[]
+  manualInput?: boolean
   formFieldMap?: FormFieldHint[]
   autoDraft?: {method: string; provenance?: string; edited?: boolean; neutral?: boolean; literal?: boolean; grounded?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
   autoDraftInvalid?: boolean
@@ -205,6 +209,10 @@ export type Project = {
 }
 export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
+  draftContext?: string | null
+  artifactSha?: string | null
+  aiRoute?: string
+  aiModel?: string|null
   context?: string | null
   summary?: string | null
   expanded?: boolean
@@ -274,6 +282,7 @@ export type State = {
   sharedArtifacts?: boolean
   sharedIndex?: boolean
   localPlannerAvailable?: boolean
+  localChatModel?: string
   localPlannerEnabled?: boolean
   localExcerptEnabled?: boolean
   localAIManaged?: boolean
@@ -361,6 +370,7 @@ export type Context = {
   save: (path: string, data?: unknown, method?: string, onError?: (message: string) => void, background?: boolean) => Promise<State | undefined>
   file: (path: string, name: string) => Promise<boolean>
   command: (query: string, task?: string, proposal?: string, formChoice?: FormChoice, stayInDraft?: boolean, externalChannel?: string) => Promise<void>
+  chooseDraftForm: (draftId: string, templateId: string) => Promise<void>
   connected: (v: boolean) => void
   uploads: UploadJob[]
   enqueueUploads: (files: File[], block: string, scope: string) => boolean
@@ -430,15 +440,23 @@ export async function loginAccount(username: string, password: string): Promise<
   authStore.setItem(auth, token)
   return state
 }
-export async function request(path: string, method = 'GET', data?: unknown, binary = false) {
+export async function request(path: string, method = 'GET', data?: unknown, binary = false, timeoutMs?: number) {
   const token = authStore.getItem(auth)
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = 'Bearer ' + token
   if (data && !(data instanceof FormData)) headers['Content-Type'] = 'application/json'
+  // A vanished connection must not leave an assistant turn pending forever.
+  // Aborting the browser request does not guarantee server cancellation.
+  const commandRequest = method === 'POST' && /\/(?:integrations\/)?command$/.test(path)
+  const receiptRequest = method === 'GET' && /\/command-result\//.test(path)
+  const controller = commandRequest || receiptRequest || timeoutMs !== undefined ? new AbortController() : undefined
+  const deadline = controller ? window.setTimeout(() => controller.abort(), timeoutMs ?? (receiptRequest ? 5_000 : 180_000)) : undefined
+  try {
   const res = await fetch('/api' + path, {
     method,
     headers,
     body: data instanceof FormData ? data : JSON.stringify(data),
+    ...(controller ? {signal:controller.signal} : {}),
   })
   if (!res.ok) {
     if (res.status === 401 && authStore.getItem(auth) === token) {
@@ -449,7 +467,16 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
     const body = await res.json().catch(() => null)
     throw new Error(body?.detail || 'Не удалось выполнить запрос')
   }
-  return binary ? res.blob() : res.json()
+  return await (binary ? res.blob() : res.json())
+  } catch (error) {
+    if ((receiptRequest || timeoutMs !== undefined) && controller?.signal.aborted)
+      throw new Error('Сервер пока не ответил на проверку поручения.')
+    if (controller?.signal.aborted)
+      throw new Error('Ответ не получен за 3 минуты. Проверьте список поручений: сервер мог завершить работу. Не отправляйте поручение повторно вслепую.')
+    throw error
+  } finally {
+    if (deadline !== undefined) window.clearTimeout(deadline)
+  }
 }
 // XMLHttpRequest is used specifically for the file transfer, because fetch
 // does not expose browser upload-byte progress. Server processing is separate.

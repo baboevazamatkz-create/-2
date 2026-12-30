@@ -207,7 +207,7 @@ def promote(con, owner, p, key, data):
     # The original, approved form may be shared. A local derived-letter
     # nomination also records alternative specimens and their identities;
     # those separate originals were not granted to the destination project.
-    for name in ("blocks", "history", "replaces", "id", "revision", "letterDerived"):
+    for name in ("blocks", "sourceContext", "history", "replaces", "id", "revision", "letterDerived", "tableDerivedHistory", "tableDerived", "orderDerived"):
         metadata.pop(name, None)
     keyid = uid()
     con.execute(
@@ -299,6 +299,10 @@ def document(con, owner, p, key):
     d = json.loads(r["metadata"])
     # Older published metadata must not expose project-local sample groups.
     d.pop("letterDerived", None)
+    d.pop("tableDerivedHistory", None)
+    d.pop("tableDerived", None)
+    d.pop("orderDerived", None)
+    d.pop("sourceContext", None)
     d.update(
         id=g["id"],
         revision=r["id"],

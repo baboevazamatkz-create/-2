@@ -60,6 +60,21 @@ class ExplicitAliases(unittest.TestCase):
         doc["pdf_coverage"]["incomplete"].append(1)
         self.assertEqual(letter_addressee.pdf_preamble_gate(doc)[1],"incomplete-first-page")
 
+    def test_unquoted_user_cards_match_exact_contract_alias_not_fuzzy(self):
+        from types import SimpleNamespace
+        parties=letter_addressee.pdf_preamble(projection(LINES))["parties"]
+        own={"id":"our","type":"organization","kind":"Генподрядчик","name":"ООО Линия Света"}
+        client={"id":"client","type":"organization","kind":"Заказчик","name":"ООО Вектор"}
+        g=SimpleNamespace(blocks={"our":own,"client":client},p={"own":"our"})
+        hit,relative=letter_addressee.target(parties,own["name"],own["kind"],"Заказчик",graph=g)
+        self.assertTrue(relative)
+        self.assertEqual(hit["company"],"ООО «Вектор»")
+        self.assertIsNone(party_names.exact_identity(own["name"]))
+        client["name"]="АО Вектор"
+        self.assertIsNone(letter_addressee.target(parties,own["name"],own["kind"],"Заказчик",graph=g))
+        client["name"]="ООО Векторы"
+        self.assertIsNone(letter_addressee.target(parties,own["name"],own["kind"],"Заказчик",graph=g))
+
     def test_overlapping_and_incompatible_aliases_fail_closed(self):
         duplicate=LINES.copy()
         duplicate[4]="(ООО «Линия Света») (далее —"

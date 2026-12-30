@@ -31,11 +31,14 @@ from .projects import Key, Model, now, require
 class Command(Model):
     query: str = Field(min_length=1, max_length=600)
     automatic: bool = False
+    chatOutput: bool = False
+    draftContext: Key | None = None
     task: Key | None = None
     version: int | None = None
     proposal: str | None = Field(default=None, max_length=32)
     formChoice: form_intent.Choice | None = None
     context: Key | None = None
+    requestId: str | None = Field(default=None, pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
 
 
 class Result(Model):
@@ -50,6 +53,10 @@ class Result(Model):
     context: str | None = None
     summary: str | None = None
     expanded: bool = False
+    draftContext: str | None = None
+    artifactSha: str | None = None
+    aiRoute: str = "core"
+    aiModel: str | None = None
 
 
 @dataclass(frozen=True)
@@ -213,13 +220,28 @@ def classify(query):
         # Keep the model available for selecting an approved custom form.
         # No generic fixed-document choice from words in the work description.
         return "search"
-    from .contract_terms import read_only_contract_question
-    if read_only_contract_question(query):
+    from .contract_terms import read_only_contract_question, actual_payment_question
+    from .contract_clause import information_requested
+    if information_requested(query) or read_only_contract_question(query) or actual_payment_question(query):
+        return "search"
+    # A question about when a document was signed is not a request for
+    # the active draft's signatory permissions, even for an unknown form.
+    if re.match(r"^(?:(?:а|и|ну|тогда)[, ]+){0,2}(?:когда|какого числа|в какую дату|дата)\b",text) and re.search(r"\b(?:подписан\w*|подписали|подписывали|подписания|подписано|заключ[её]н\w*)\b",text):
+        return "search"
+    # Past-tense questions about an existing source also cannot be treated
+    # as checking the signatory of the currently active artifact.
+    if re.match(r"^(?:(?:а|и|ну|тогда)[, ]+){0,2}(?:кто|кем)\b",text) and re.search(r"\b(?:подписал[аи]?|подписан[оа]?|заключил[аи]?|заключ[её]н)\b",text) and re.search(r"\b(?:договор\w*|контракт\w*|акт\w*|приказ\w*|письм\w*)\b",text):
         return "search"
     if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
         return "advance"
-    if re.search("готовы ли.*к сдаче|полнот.*документ", text):
+    if re.search("готовы ли.*к сдаче|полнот.*документ", text) or (
+            re.search(r"\bкакие\s+документ\w*\s+(?:нужн\w*|необходим\w*|требу\w*)\b",text)
+            and re.search(r"\b(?:сдач\w*|работ\w*|акт\w*|исполнительн\w*)\b",text)):
         return "checklist"
+    from . import technical_pages
+    if (technical_pages.may_request(query) and not matching.creation(query)
+            and re.search(r"\b(?:покажи\w*|найди\w*|прочитай\w*|сколько|како[йея]|какие|укажи\w*)\b",text)):
+        return "search"
     if re.search("согласова.*нов.*(?:день|дат).*окончани", text):
         return "delay"
     if re.search(r"коммерческ\w* предложени|\bкп\b", text) and re.search(
@@ -307,6 +329,8 @@ def classify(query):
 
 
 def interpret(query, proposal=None):
+    from .passport_visual import requested as passport_requested
+    if passport_requested(query):return "search","визуальные поля паспорта"
     target = classify(query)
     if target == "cost":
         from .supplier_quote import gate as quote_gate
@@ -596,6 +620,25 @@ def contractual_timing(con, graph):
 
 
 def search_result(con, graph, principal, model_proposal=()):
+    from .contract_terms import actual_payment_question
+    if actual_payment_question(graph.query):
+        # No validated actual-payment reader is installed. Never substitute
+        # a contractual advance or payment promise for money received.
+        return Result(kind="clarify",intent="search",answer="Договор определяет условия оплаты, но не подтверждает фактическое поступление денег. Для суммы фактических платежей нужен платёжный документ или выписка.",method="Локально · проверка фактического источника")
+    from . import technical_pages
+    actual_only=technical_pages.actual_work_question(graph.query)
+    from .execution_grid import readout, periodic_code
+    execution = readout(con, graph)
+    if execution is not None:
+        return Result(intent="search", method="Локально · журнал выполненных работ", **execution)
+    if periodic_code(graph.query):
+        return Result(kind="clarify",intent="search",method="Локально · журнал выполненных работ",
+                      answer="В доступных журналах не найден однозначный фактический объём по этой расценке и периоду. Уточните журнал или период.")
+    actual_docs={d["id"] for d in graph.docs+graph.pending if d["scope"]=="project"
+                 and d["kind"] in technical_pages.ACTUAL_KIND|{"record"}}
+    if actual_only and not actual_docs:
+        return Result(kind="clarify",intent="search",answer="В базе проекта не найден журнал, исполнительная схема или протокол, подтверждающий фактическое выполнение этой работы. Сроки и объёмы договора или чертежа не подтверждают факт.",
+                      method="Локально · проверка фактического источника")
     from .supplier_quote import readout as quote_readout
     quote = quote_readout(con, graph)
     if quote is not None:
@@ -604,19 +647,19 @@ def search_result(con, graph, principal, model_proposal=()):
     completion = completion_cost_readout(con, graph)
     if completion is not None:
         return Result(intent="search", method="Локально · стоимость по акту/справке", **completion)
-    from .contract_clause import total_readout, information_readout
-    literal = total_readout(graph) or information_readout(graph, con)
+    from .contract_clause import total_readout, partial_total_readout, information_readout
+    literal = total_readout(graph) or partial_total_readout(graph) or information_readout(graph, con)
     if literal is not None:
         answer, sources = literal
-        return Result(kind="answer", intent="search", answer=answer, sources=sources,
-                      method="Локально · положения договора")
-    from .execution_grid import readout
-    execution = readout(con, graph)
-    if execution is not None:
-        return Result(intent="search", method="Локально · журнал выполненных работ", **execution)
+        return Result(kind="clarify" if any(r.get("unresolvedPrice") or r.get("partialRead") for r in sources) else "answer",
+                      intent="search", answer=answer, sources=sources, method="Локально · положения договора")
     contract_result = contractual_timing(con, graph)
     if contract_result is not None:
         return contract_result
+    from .passport_visual import readout as passport_readout
+    passport=passport_readout(con,graph)
+    if passport is not None:
+        return Result(intent="search",method="Локально · повторное визуальное чтение паспорта",**passport)
     from .certificate_clause import lookup as certificate_number
     certificate = certificate_number(graph)
     if certificate is not None:
@@ -658,7 +701,12 @@ def search_result(con, graph, principal, model_proposal=()):
         graph, principal=principal, model_proposal=model_proposal
     )
     if planned is not None:
-        if (planned.get("kind") == "clarify" and not planned["sources"]
+        # Actual work cannot be established from a planning document or
+        # an unrelated contract passage, even if a journal exists.
+        if actual_only and any(source.get("doc") not in actual_docs for source in planned["sources"]):
+            planned=None
+    if planned is not None:
+        if (not actual_only and planned.get("kind") == "clarify" and not planned["sources"]
                 and not graph.blocked and not graph.conflicts):
             pending = provisional.retrieve(graph)
             if pending:
@@ -672,6 +720,9 @@ def search_result(con, graph, principal, model_proposal=()):
             sources=planned["sources"],
             method=planned["method"],
         )
+    if actual_only:
+        return Result(kind="clarify",intent="search",answer="Фактический результат этой работы по доступным исполнительным источникам однозначно не установлен. Укажите конкретную позицию, период или документ.",
+                      method="Локально · проверка фактического источника")
     quantity = quantities.requested_volume(graph)
     answer, sources = quantity if quantity is not None else rag.answer(con, graph)
     if answer == rag.UNKNOWN and not sources:
@@ -794,7 +845,7 @@ def execute(
             )
             partial = partial or bool(table_template) or (
                 cmd.automatic
-                and intent == "aosr"
+                and (intent == "aosr" or cmd.chatOutput)
                 and not re.search(
                     "только полн|без пропуск|неполный не|сначала покажи", norm(q)
                 )
@@ -913,11 +964,15 @@ def execute(
             result_method = "Локально · три базы"
             result_kind = "answer"
             if intent == "cost":
-                hits = rag.retrieve(
-                    con, p, q, [d for d in graph.docs if d["scope"] == "project"]
-                )
-                answer, sources = quantities.cost(graph, hits)
-                from .contract_clause import total_requested
+                from .contract_clause import total_requested, total_readout, partial_total_readout
+                # Direct contract clauses are evidence-bound and do not benefit
+                # from a whole-project vector search, especially during OCR/indexing.
+                literal=(total_readout(graph) or partial_total_readout(graph)) if total_requested(q) else None
+                if literal:
+                    answer,sources=literal
+                else:
+                    hits = rag.retrieve(con, p, q, [d for d in graph.docs if d["scope"] == "project"])
+                    answer, sources = quantities.cost(graph, hits)
                 if any(source.get("unresolvedPrice") for source in sources) or (
                     total_requested(q) and not sources
                 ):
@@ -948,6 +1003,12 @@ def execute(
                 result.sources = pending
                 result.method = provisional.METHOD
     elif intent == "spec":
+        from .orchestrator import specification
+        if not specification(p):
+            return Result(kind="clarify", intent=intent,
+                          answer="Не найдено ни одной однозначной позиции с наименованием, единицей и количеством. "
+                                 "Укажите конкретный чертёж, страницу или марку: открою таблицу и покажу прочитанные позиции отдельно. "
+                                 "Пустую спецификацию не выдаю за готовую.", method="Локально · проверка материалов")
         return Result(kind="spec", intent=intent)
     elif intent.startswith("suggest_"):
         return Result(
@@ -1012,6 +1073,8 @@ def execute(
         result.draft = active["id"]
         if not view["artifact"]:
             result.kind = "draft"
+            if view["blocked"] and not result.answer and not view.get("activeTemplate") and view.get("warnings"):
+                result.answer=view["warnings"][0]
     p["journey"] = (
         p.get("journey", [])
         + [

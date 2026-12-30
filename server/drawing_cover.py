@@ -11,6 +11,22 @@ QUESTION = re.compile(
     r"(?:(?:какой|каков)\s+)?(?:шифр|номер|обозначение)\s+"
     r"(?:комплекта\s+чертежей|чертежа|чертежей|рабочей документации|проектной документации|раздела)"
     r"(?:\s+(?P<title>.*?))?[?.!]*$", re.I)
+PROJECT_QUESTION = re.compile(
+    r"^(?:(?:подскажи|скажи|назови|покажи|укажи)(?:те)?\s+)?(?:какой|каков)?\s*"
+    r"(?:шифр|обозначение)\s+проекта(?:\s+(?:в|по|из)\s+"
+    r"(?:(?:рабоч\w*|проектн\w*)\s+)?(?:чертеж\w*|документаци\w*|файл\w*|pdf))?"
+    r"(?:\s+(?P<title>.*?))?[?.!]*$",re.I
+)
+
+
+def requested(query):
+    match=QUESTION.fullmatch(norm(query).strip()) or PROJECT_QUESTION.fullmatch(norm(query).strip())
+    if not match:return False
+    tail=match["title"] or ""
+    from .technical_pages import mark_tokens
+    return bool(re.search(r"\.pdf\b",tail,re.I) or not (WORK_REQUEST.search(tail) or mark_tokens(tail)))
+
+
 PAGE_ROW = re.compile(r"^Стр\. ([12]) · (\d+)$")
 CONTEXT = re.compile(r"\b(?:рабочая документация|проектная документация|основной комплект рабочих чертежей|working documentation|design documentation)\b", re.I)
 CODE = re.compile(r"(?:(?:шифр|обозначение)(?:\s+(?:комплекта|проекта|чертежа))?\s*[:№]\s*)?"
@@ -89,7 +105,7 @@ def source(doc, row):
 
 
 def lookup(graph):
-    m = QUESTION.fullmatch(norm(graph.query).strip())
+    m = QUESTION.fullmatch(norm(graph.query).strip()) or PROJECT_QUESTION.fullmatch(norm(graph.query).strip())
     if not m or graph.blocked or graph.conflicts:
         return None
     tail = (m["title"] or "").strip(" ?.!«»\"'«»")

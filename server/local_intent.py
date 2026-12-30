@@ -16,6 +16,9 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from threading import BoundedSemaphore
+from contextvars import ContextVar
+from contextlib import contextmanager
+from time import monotonic
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -27,6 +30,14 @@ WIN_BINARY_SHA = "3bea3a2ed9a75a57daeb5148886d4811fe62d45f4d12d851750e0a0fcfcc99
 WIN_BUNDLE_SHA = "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f"
 WIN_BUNDLE_NAME = "llama-b13368-bin-win-cpu-x64.zip"
 MODEL_SHA = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+# ggml-org/Qwen3-1.7B-GGUF at daeb8e2d528a760970442092f6bf1e55c3b659eb,
+# Apache-2.0 quantization of official Qwen/Qwen3-1.7B. Never accept arbitrary
+# locally supplied model bytes simply because the filename matches.
+CHAT_MODEL_SHA = "d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5"
+CHAT_MODEL_BYTES = 1282439264
+CHAT_MODEL_FILENAME="Qwen3-1.7B-Q4_K_M.gguf"
+CHAT_MODES={"fields","chat_intent","chat_presentation"}
+
 FIELDS = (
     "Требуется",
     "Поставщик",
@@ -69,7 +80,32 @@ SCHEMA = {
     "additionalProperties": False,
 }
 WORKERS = BoundedSemaphore(1)
-METHOD = "Локальная Qwen3-4B · проверенный план и подтверждённые источники"
+_INTERACTIVE_DEADLINE = ContextVar("bis_interactive_deadline", default=None)
+_EXECUTED_MODEL = ContextVar("bis_executed_local_model", default=None)
+
+
+@contextmanager
+def interactive_budget(enabled):
+    token = _INTERACTIVE_DEADLINE.set(monotonic()+55 if enabled else None)
+    model_token = _EXECUTED_MODEL.set(None)
+    try:
+        yield
+    finally:
+        _INTERACTIVE_DEADLINE.reset(token)
+        _EXECUTED_MODEL.reset(model_token)
+
+
+def remaining():
+    value=_INTERACTIVE_DEADLINE.get()
+    return None if value is None else value-monotonic()
+
+
+def require_time():
+    left=remaining()
+    if left is not None and left <= 0:
+        raise TimeoutError("interactive local model budget exhausted")
+    return left
+METHOD = "Локальная Qwen · проверенный план и подтверждённые источники"
 
 
 class ProposedField(BaseModel):
@@ -124,6 +160,7 @@ def file_hash(path, identity):
 def sha256_file(stream):
     h = sha256()
     for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        require_time()
         h.update(chunk)
     return h.hexdigest()
 
@@ -184,7 +221,7 @@ def windows_runtime_manifest(bundle, identity):
     return expected
 
 
-def verify_runtime(binary, model):
+def verify_runtime(binary, model, expected_model=MODEL_SHA):
     windows = sys.platform == "win32"
     bundle = binary.parent.parent / (WIN_BUNDLE_NAME if windows else BUNDLE_NAME)
     if bundle.is_symlink() or not bundle.is_file() or model.is_symlink():
@@ -206,7 +243,37 @@ def verify_runtime(binary, model):
                 return False
         elif path.is_symlink() or not path.is_file() or not verified(path, identity):
             return False
-    return verified(binary, WIN_BINARY_SHA if windows else BINARY_SHA) and verified(model, MODEL_SHA)
+    return verified(binary, WIN_BINARY_SHA if windows else BINARY_SHA) and verified(model, expected_model)
+
+
+def chat_paths():
+    """Optional smaller pinned model; the verified runtime is still shared."""
+    base = paths()
+    if not base:
+        return None
+    binary, standard = base
+    override=os.environ.get("BIS_LOCAL_CHAT_MODEL_FILE")
+    try:
+        raw=Path(override).expanduser() if override else standard.parent / CHAT_MODEL_FILENAME
+        if raw.is_symlink() or not raw.is_file() or raw.stat().st_size != CHAT_MODEL_BYTES:
+            return None
+        model=raw.resolve(strict=True)
+        # Default candidate must stay beneath the model directory. An explicit
+        # operator path may locate a test file elsewhere, but hash is mandatory.
+        if not override and not model.is_relative_to(standard.parent):
+            return None
+        return binary,model
+    except OSError:
+        return None
+
+
+def executed_model_name():
+    """The model that actually returned bytes in this request, not a setting."""
+    return _EXECUTED_MODEL.get()
+
+
+def chat_model_name():
+    return "Qwen3-1.7B Q4_K_M" if chat_paths() else "Qwen3-4B" if paths() else ""
 
 
 def available():
@@ -277,17 +344,22 @@ def validate(query, raw):
 def complete(prompt_text, schema_value, mode="fields"):
     """One verified, resource-limited worker; callers validate output separately."""
     if (
-        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "drafting_compact", "field_hints"}
+        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "drafting_compact", "field_hints", "chat_intent", "chat_presentation"}
         or len(prompt_text) > 3000
     ):
         return ""
-    config = paths()
+    smaller=chat_paths() if mode in CHAT_MODES else None
+    config = smaller or paths()
     if not config or not WORKERS.acquire(blocking=False):
         return ""
     try:
         binary, model = config
-        if not verify_runtime(binary, model):
+        require_time()
+        # A present but corrupted smaller model is rejected, never run.
+        # If unavailable, preserved 4B follows the original pinned path.
+        if not (verify_runtime(binary, model, CHAT_MODEL_SHA) if smaller else verify_runtime(binary, model)):
             return ""
+        require_time()
         with tempfile.TemporaryDirectory(prefix="bis-local-intent-") as folder:
             path = Path(folder)
             prompt, schema, output = (
@@ -343,6 +415,9 @@ def complete(prompt_text, schema_value, mode="fields"):
                     # request as long as free-text generation on a slow CPU.
                     # Its verified output is at most a handful of short IDs.
                     wall = 95 if windows and mode == "drafting_compact" else 150 if windows else 90
+                    left=remaining()
+                    if left is not None:
+                        wall=max(0.1,min(wall,left))
                     returncode = process.wait(timeout=wall)
                 except subprocess.TimeoutExpired:
                     try:
@@ -353,7 +428,10 @@ def complete(prompt_text, schema_value, mode="fields"):
                     return ""
             if returncode != 0 or output.stat().st_size > 16384:
                 return ""
-            return output.read_text("utf-8")
+            raw=output.read_text("utf-8")
+            if raw.strip():
+                _EXECUTED_MODEL.set("Qwen3-1.7B Q4_K_M" if smaller else "Qwen3-4B")
+            return raw
     except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, subprocess.TimeoutExpired):
         return ""
     finally:

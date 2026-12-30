@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Download, Link2, Plus, Trash2, X } from 'lucide-react'
+import { Check, Download, Plus, Trash2, X } from 'lucide-react'
 import { FollowUp, DraftStatus, SourceSetup } from './Workflow'
 import { Modal } from './Panels'
 import { Status } from './Pages'
@@ -57,9 +57,7 @@ export function Review({ id, focus: citation, field, editDocument }: { id: strin
   }>({ kind: 'other', scope: 'project', mapping: {} })
   const [facts, set] = useState<Fact[]>([])
   const [active, select] = useState(focus || '')
-  const [links, setLinks] = useState<string[]>([])
   const [error, setError] = useState('')
-  const [expanded, expand] = useState(false)
   const [automatic, setAutomatic] = useState(true)
   const nativeDoc = p.docs.find((d) => d.id === id)
   const nativeRevision = nativeDoc?.revision
@@ -126,7 +124,6 @@ export function Review({ id, focus: citation, field, editDocument }: { id: strin
           replaces: d.replaces,
         })
         set(d.facts)
-        setLinks(d.blocks)
       })
       .catch((e: Error) => {
         if (current) setError(e.message)
@@ -160,8 +157,7 @@ export function Review({ id, focus: citation, field, editDocument }: { id: strin
     settings.scope !== doc.scope ||
     settings.replaces !== doc.replaces ||
     (doc.slots || []).some((slot) => (settings.mapping[slot.id] || '') !== slot.key) ||
-    JSON.stringify(facts) !== JSON.stringify(doc.facts) ||
-    [...links].sort().join('|') !== [...doc.blocks].sort().join('|')
+    JSON.stringify(facts) !== JSON.stringify(doc.facts)
   const refs = new Set([id, settings.replaces].filter(Boolean))
   const impact = p.drafts
     .map((d) => ({
@@ -201,7 +197,6 @@ export function Review({ id, focus: citation, field, editDocument }: { id: strin
   }
   const commit = async (status: string) => {
     if (readingLocked) return tell('Дождитесь окончания чтения или отмените его.')
-    if (links.length === 0) return tell('Выберите блок для документа')
     const confirm = facts.map(({ key, value, state, ref }) => ({
       key,
       value,
@@ -215,7 +210,6 @@ export function Review({ id, focus: citation, field, editDocument }: { id: strin
       status,
       version: doc.revision,
       facts: confirm,
-      blocks: links,
       build_graph: automatic && canBuild,
     })
     if (result) {
@@ -361,43 +355,10 @@ export function Review({ id, focus: citation, field, editDocument }: { id: strin
               <p>При изменении оснований прежняя выгрузка будет закрыта до новой проверки.</p>
             </details>
           )}
-          <button className="link-toggle" onClick={() => expand(!expanded)}>
-            <Link2 />
-            Связанные блоки · {links.length}
-            <ChevronDown />
-          </button>
-          {expanded && (
-            <div className="stack">
-              {p.blocks.map((b) => (
-                <label className="tick" key={b.id}>
-                  <input
-                    type="checkbox"
-                    checked={links.includes(b.id)}
-                    onChange={() =>
-                      setLinks(links.includes(b.id) ? links.filter((l) => l !== b.id) : [...links, b.id])
-                    }
-                  />
-                  {b.name}
-                </label>
-              ))}
-              <button
-                className="btn"
-                disabled={!links.length || busy}
-                onClick={async () => {
-                  if (await save('/docs/' + id + '/blocks', { blocks: links })) {
-                    tell('Связи обновлены')
-                    expand(false)
-                  }
-                }}
-              >
-                Сохранить связи
-              </button>
-            </div>
-          )}
           {canBuild && !settings.kind.endsWith('_form') && settings.kind !== 'archive' && (
             <label className="tick auto">
               <input type="checkbox" checked={automatic} onChange={() => setAutomatic(!automatic)} />
-              Связать организации и объекты по реквизитам, создать недостающие блоки
+              Создать карточки организаций и объектов по реквизитам (без перемещения документа)
             </label>
           )}
           <SourceSetup doc={doc} settings={settings} change={change} focus={select} />

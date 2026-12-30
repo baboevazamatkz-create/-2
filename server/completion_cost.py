@@ -29,6 +29,8 @@ TAX_INC = re.compile(r"(?:с(?: учетом)?|включая|в том числ
 TAX_EX = re.compile(r"без\s+ндс\b")
 TOTAL2 = re.compile(r"^(?:всего|итого)\s+по акту(?:\s*[,(:-]?\s*(?:с(?: учетом)?|без|включая)\s+ндс\)?)?$")
 TOTAL3 = re.compile(r"^(?:(?:всего|итого)\s+работ и затрат(?:,?\s+включаемых в стоимость работ)?(?:\s*[,(:-]?\s*(?:с(?: учетом)?|без|включая)\s+ндс\)?)?|(?:всего|итого)\s+(?:с(?: учетом)?|без|включая)\s+ндс)$")
+VAT_REQUEST = re.compile(r"(?:сумм[ауе]?|размер|сколько)\s+ндс\b")
+VAT_LABEL = re.compile(r"^(?:сумма\s+ндс|ндс)(?:\s*[,:(]?\s*\d{1,2}(?:[.,]\d+)?\s*%\)?)?$")
 DATE = re.compile(r"\b(?:\d{2}[./]\d{2}[./]\d{4}|\d{4}-\d{2}-\d{2})\b")
 FORM_QUERY = re.compile(r"\bкс[-– ]?([23])\b")
 ACT_NO = re.compile(r"\bкс[-– ]?[23]\s*№\s*([\w/-]+)|\b(?:акт[ауе]?|справк[ауеи])\s*№\s*([\w/-]+)")
@@ -282,7 +284,7 @@ def _proof(s,h,row,lastrow):
                            "formula":target in s.formulas}]},bool(target in s.formulas)
 
 
-def scan(data):
+def scan(data, include_vat=False):
     from openpyxl import load_workbook
     records=[]; recognized=False; incomplete=False
     with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -305,7 +307,8 @@ def scan(data):
                 hs=headers(s,form,marker)
                 total_rx=TOTAL2 if form==2 else TOTAL3
                 for r,c,text in s.visible_texts():
-                    if not total_rx.fullmatch(text): continue
+                    vat_row=include_vat and bool(VAT_LABEL.fullmatch(text))
+                    if not total_rx.fullmatch(text) and not vat_row: continue
                     prior=[h for h in hs if h["end"]<r and h["col"]>c]
                     if not prior: continue
                     start=max(h["start"] for h in prior)
@@ -318,7 +321,7 @@ def scan(data):
                         lastrow=min((x["start"]-1 for x in hs if x["start"]>start),default=s.max_row)
                         amount,proof,formula=_proof(s,h,r,lastrow)
                         refs=sorted({*marker,*h["refs"],*period_refs,*number_refs,*issue_refs,r,*proof})
-                        records.append(dict(form=form,kind=h["kind"],tax=tax_for(text),title=text,
+                        records.append(dict(form=form,kind=h["kind"],tax="vat" if vat_row else tax_for(text),title=text,
                                             header=h["label"],amount=amount,formula=formula,proof=proof,
                                             cell=s.addr((r,h["col"])),row=s.row_ref(r),period=bounds,number=number,issued=issued,
                                             refs=[s.row_ref(hh) for hh in refs],sheet=s.title))
@@ -370,8 +373,7 @@ def select(query,records,incomplete=False):
         return "clarify","Уточните, нужен итог акта КС-2 или справки КС-3. Их нельзя складывать.",[]
     if TAX_INC.search(q) and TAX_EX.search(q):
         return "clarify","Уточните, какой итог нужен: с НДС или без НДС.",[]
-    if re.search(r"(?:сумм[ауе]?|размер|сколько)\s+ндс\b",q):
-        return "clarify","Сумма НДС является отдельным показателем, а не общим итогом формы. Уточните строку.",[]
+    vat_requested=bool(VAT_REQUEST.search(q))
     if PAYMENT.search(q):
         return "clarify","КС-2 и КС-3 отражают стоимость выполненных работ, а не оплату или цену договора. Уточните показатель.",[]
     form=next(iter(forms)); chosen=[r for r in records if r["form"]==form]
@@ -391,9 +393,11 @@ def select(query,records,incomplete=False):
     wanted_kind=kind_for(q)
     if wanted_kind:
         chosen=[r for r in chosen if r["kind"]==wanted_kind]
-    wanted_tax=tax_for(q)
+    wanted_tax="vat" if vat_requested else tax_for(q)
     if wanted_tax!="unspecified":
         chosen=[r for r in chosen if r["tax"]==wanted_tax]
+    else:
+        chosen=[r for r in chosen if r["tax"]!="vat"]
     no=ACT_NO.search(q)
     if no:
         number=(no[1] or no[2]).casefold()
@@ -410,9 +414,9 @@ def select(query,records,incomplete=False):
     return "answer",f'КС-{form}{number}: {r["amount"]} руб. ({r["title"]}, {kinds[r["kind"]]}{detail}, {proof}, {r["cell"]}).',chosen
 
 
-def _run(data,timeout=20):
+def _run(data,timeout=20,include_vat=False):
     from .extraction import parser_environment
-    proc=subprocess.run([sys.executable,"-m","server.completion_cost"],input=data,capture_output=True,
+    proc=subprocess.run([sys.executable,"-m","server.completion_cost"]+(["--vat"] if include_vat else []),input=data,capture_output=True,
                         timeout=timeout,env=parser_environment())
     if proc.returncode or len(proc.stdout)>3_000_000: raise ValueError("completion parser")
     return json.loads(proc.stdout)
@@ -451,7 +455,7 @@ def readout(con,graph):
             remaining=deadline-time.monotonic()
             if len(data)>8_000_000 or remaining<2:
                 incomplete=True; continue
-            parsed=_run(data,timeout=min(remaining,20))
+            parsed=_run(data,timeout=min(remaining,20),include_vat=bool(VAT_REQUEST.search(label(query))))
             incomplete |= parsed["incomplete"]
             lines={v["ref"]:v["text"] for v in d["lines"]}
             for r in parsed["records"]:
@@ -482,4 +486,4 @@ if __name__=="__main__":
         resource.setrlimit(resource.RLIMIT_CPU,(40,42))
     data=sys.stdin.buffer.read(8_000_001)
     if len(data)>8_000_000: raise ValueError("input bound")
-    sys.stdout.write(json.dumps(scan(data),ensure_ascii=False))
+    sys.stdout.write(json.dumps(scan(data,include_vat=sys.argv[1:]==["--vat"]),ensure_ascii=False))

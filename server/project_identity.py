@@ -1,5 +1,5 @@
 """Resolve the project's own participant from role and independent local header evidence."""
-from . import party_names
+from . import source_scope, party_names
 
 
 def candidate(project, role, *, explicit=False):
@@ -11,7 +11,7 @@ def candidate(project, role, *, explicit=False):
     chosen = matches[0]
     if explicit:
         return chosen["id"]
-    identity = party_names.exact_identity(chosen["name"])
+    identity = party_names.card_identity(chosen["name"])
     if not identity:
         return None
     # A selected/default role alone is not provenance. An explicitly uploaded
@@ -24,7 +24,7 @@ def candidate(project, role, *, explicit=False):
         if (doc["scope"] != "organization" or not doc.get("scopeExplicit")
                 or doc.get("status") not in {"review", "confirmed"}
                 or doc.get("demoSource") or doc.get("shared")
-                or set(doc["blocks"]) != {root}):
+                or set(doc["blocks"]) != {root} or source_scope.unresolved(project,doc)):
             continue
         for line in doc.get("lines", []):
             ref = line.get("ref", "")

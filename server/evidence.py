@@ -386,7 +386,11 @@ class Evidence:
             self.blocked = True
             self.issues.append("Объект в поручении и выбранная карточка не совпадают либо название неизвестно")
         approved = {d["id"] for d in confirmed(p)}
+        from . import source_scope
         for d in p["docs"]:
+            if not source_scope.eligible(p,d):
+                self.excluded.append(d)
+                continue
             attached = set(d["blocks"])
             here = attached & sites
             owners = attached & companies
@@ -600,6 +604,16 @@ class Evidence:
         return allowed
 
     def participants(self, key):
+        from . import block_register
+        registered = block_register.participant(self, key)
+        # A confirmed project card is a deliberate selection of the
+        # participant identity by the user. Formal contract readouts still
+        # read their own original clauses; draft role lookup uses this card.
+        if registered:
+            return registered
+        return self._document_participants(key)
+
+    def _document_participants(self, key):
         if len(self.contract_ids) > 1:
             return []
         if key == "Субподрядчик":

@@ -70,6 +70,52 @@ class ExecutionGridTests(unittest.TestCase):
 
     def test_worker(self):
         test_bounded_worker_matches_local()
+    def test_explicit_rate_code_checks_native_column_and_subject(self):
+        import openpyxl
+        b=openpyxl.load_workbook(io.BytesIO(workbook()))
+        sheet=b.active
+        sheet["C8"]="Номер единичной расценки"
+        sheet["C11"]="ФЕР27-02-012-01"
+        sheet["C12"]="ФЕР01-01-001-01"
+        raw=io.BytesIO();b.save(raw)
+        records=scan(raw.getvalue())["records"]
+        q="Какой фактический объём укладки каменного бордюра по расценке ФЕР27-02-012-01 за май 2025?"
+        self.assertIn("25 м",select(q,records)[1])
+        self.assertEqual(select(q.replace("ФЕР27-02-012-01","ФЕР01-01-001-01"),records)[0],"clarify")
+
+    def test_conversational_rate_code_period_before_pdf_mark(self):
+        import openpyxl
+        from unittest.mock import patch
+        from test_shared_library import project, session, upload
+        b=openpyxl.load_workbook(io.BytesIO(workbook()))
+        b.active["C8"]="Номер единичной расценки"
+        b.active["C11"]="ФЕР27-02-012-01"
+        b.active["C12"]="ФЕР01-01-001-01"
+        raw=io.BytesIO();b.save(raw)
+        c=session();p=project(c,"Отдельная периодическая приёмка")
+        upload(c,p,"journal-period.xlsx",raw.getvalue(),"project","site","record")
+        q="Какой объм работ по ФЕР27-02-012-01 за май 2025?"
+        with patch("server.technical_pages.select",side_effect=AssertionError("journal cannot route to PDF mark")):
+            r=c.post(p+"/command",json={"query":q,"automatic":True}).raise_for_status().json()["result"]
+        self.assertEqual(r["kind"],"answer",r)
+        self.assertIn("25 м",r["answer"],r)
+        self.assertEqual({s["name"] for s in r["sources"]},{"journal-period.xlsx"})
+        from server.execution_grid import periodic_code
+        self.assertFalse(periodic_code("Какой плановый объём работ по ФЕР27-02-012-01 за май 2025?"))
+        self.assertFalse(periodic_code("Какая стоимость по ФЕР27-02-012-01 за май 2025?"))
+
+    def test_duplicate_identical_period_value_is_not_summed(self):
+        import openpyxl
+        b=openpyxl.load_workbook(io.BytesIO(workbook(second=True)))
+        b.active["G11"]=b.active["F11"].value
+        raw=io.BytesIO();b.save(raw)
+        records=scan(raw.getvalue())["records"]
+        kind,answer,_=select("Какой фактический объём укладки каменного бордюра за май 2025?",records)
+        self.assertEqual(kind,"answer")
+        self.assertIn("25 м",answer)
+        self.assertNotIn("50 м",answer)
+        self.assertIn("не суммируется",answer)
+
     def test_http_original_proof_and_scope(self):
         from test_shared_library import project, session, upload
         from server.storage import database

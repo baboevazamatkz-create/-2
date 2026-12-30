@@ -28,6 +28,22 @@ def second(gross="1 440",net="1 200",vat="240"):
 
 
 class SupplierQuoteTests(unittest.TestCase):
+    def test_partial_raster_total_does_not_claim_tax_or_delivery(self):
+        from server.supplier_quote import raster_total_rows, raster_comparison
+        doc=dict(ocr=True,pdf_coverage=dict(total=2,completed=2,incomplete=[2]),
+                 lines=[dict(ref="Стр. 1 · 1",text="Коммерческое предложение"),
+                        dict(ref="Стр. 1 · 2",text="Итого: 18 500")],uncertain=[])
+        self.assertIsNotNone(raster_total_rows(doc))
+        doc["uncertain"]=["Стр. 1 · 2"]
+        self.assertIsNone(raster_total_rows(doc))
+        a=dict(name="КП А.pdf",native="Поставка насоса",total="Итого: 18 500",rows=[],sources=[])
+        b=dict(name="КП Б.pdf",native="Поставка насоса",total="Итого: 19 500",rows=[],sources=[])
+        result=raster_comparison("Сравни два коммерческих предложения на насос",[a,b])
+        self.assertEqual(result["kind"],"clarify")
+        self.assertIn("18 500",result["answer"])
+        self.assertIn("не подтверждённое сравнение",result["answer"])
+        self.assertIsNone(raster_comparison("Сравни два коммерческих предложения на вентилятор",[a,b]))
+
     def test_explicit_total_and_delivery_reconciliation(self):
         a=first()
         self.assertEqual(a["amounts"]["inc"]["value"],"1260")
@@ -47,6 +63,8 @@ class SupplierQuoteTests(unittest.TestCase):
         k,t,_=select("Сравни два коммерческих предложения на насос 50 л по цене и комплектации",[a,b])
         self.assertEqual(k,"answer"); self.assertIn("некорректно",t)
         self.assertIn("1260",t); self.assertIn("1440",t)
+        k,t,_=select("Сравни два предложения на насос 50 л по цене и условиям доставки",[a,b])
+        self.assertEqual(k,"answer",t)
         self.assertEqual(select("Какая цена по КП № неизвестный?",[a])[0],"clarify")
         self.assertEqual(select("Какая цена по ТКП иной модели?",[b])[0],"clarify")
         self.assertEqual(select("Сколько оплачено по КП № A17?",[a])[0],"clarify")

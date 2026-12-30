@@ -86,9 +86,9 @@ def _diagram_target(graph,parties,own_name,asked):
            and b["id"]!=own.get("id")]
     if own.get("type")!="organization" or len(cards)!=1:
         return None
-    a=party_names.exact_identity(own["name"])
-    b=party_names.exact_identity(cards[0]["name"])
-    if not a or not b or a==b or a!=party_names.exact_identity(own_name):
+    a=party_names.card_identity(own["name"])
+    b=party_names.card_identity(cards[0]["name"])
+    if not a or not b or a==b or a!=party_names.card_identity(own_name):
         return None
     def legal_matches(p,value):
         names=p.get("companyAliases",[p["company"]])
@@ -105,6 +105,9 @@ def _diagram_target(graph,parties,own_name,asked):
 def target(parties,own_name,own_role,asked,*,strict=False,own_full="",graph=None):
     if strict and len(parties)!=2:
         return None
+    own_card=(graph.blocks.get(graph.p.get("own"),{}) if graph is not None else {})
+    explicit_card=(party_names.card_identity(own_name) if not strict and own_card.get("type")=="organization"
+                   and own_card.get("name")==own_name else None)
     def same(p):
         aliases=p.get("companyAliases",[p["company"]])
         if strict:
@@ -115,7 +118,8 @@ def target(parties,own_name,own_role,asked,*,strict=False,own_full="",graph=None
                 return bool(own_short and party_names.exact_identity(p["company"])==own_short
                             and party_names.exact_identity(p["fullCompany"])==party_names.exact_identity(own_full))
             return bool(own_short and any(party_names.exact_identity(value)==own_short for value in aliases))
-        return any(party_names.equal_identity(value,own_name) for value in aliases)
+        return any(party_names.equal_identity(value,own_name)
+                   or (explicit_card and party_names.exact_identity(value)==explicit_card) for value in aliases)
     own=[p for p in parties if same(p)]
     if len(own)!=1:
         return None
@@ -353,7 +357,32 @@ def resolve(graph,template):
                 "diagnostic":{"phase":"own-identity","brandImage":(template or {}).get("letterDerived",{}).get("brandImageStatus","not-applicable")}}
     replaced={d.get("replaces") for d in graph.p["docs"]}
     docs=[d for d in graph.docs+graph.pending if d["id"] not in replaced and scoped(graph,d) and likely_contract(d)]
+    from . import block_register
+    card=block_register.role_block(graph,asked)
+    registered=(block_register.fact(graph.p,card,'Наименование','Адресат')
+                if card and card['id']!=graph.p.get('own') and graph.p.get('own') else None)
+
+    def registered_recipient(source=None):
+        value=dict(registered)
+        evidence=[registered]
+        if position and norm(position)=='генеральный директор':
+            person=block_register.fact(graph.p,card,'Генеральный директор','Адресат')
+            if person:
+                value['value']+=' · '+position+' · '+person['value']
+                evidence.append(person)
+        address=block_register.fact(graph.p,card,'Юридический адрес','Адресат')
+        if address and len(value['value'])+len(address['value'])<=160:
+            value['value']+=' · '+address['value']
+            evidence.append(address)
+        response={'confirmed':value,'company':registered['value'],'evidence':evidence,'askedRole':asked}
+        if source:
+            for k in ('formalRole','relative','contract','number'):
+                if k in source:response[k]=source[k]
+        return response
+
     if not docs:
+        if registered:
+            return registered_recipient()
         return {"warning":"Адресат не определён: нет подходящего договора в базе этого проекта."}
     # Multiple candidate agreements require an explicit agreement number.
     if len(docs)>1:
@@ -366,8 +395,15 @@ def resolve(graph,template):
             or native_pending(graph,doc,own,role,asked,strict=bool(image))
             or pdf_candidate(doc,own,role,asked,strict=bool(image),own_full=image["proof"]["full"] if image else "",graph=graph))
     if not result:
+        if registered and not image:return registered_recipient()
         return {"warning":"Адресат не определён: договор не связывает однозначно нашу организацию и запрошенную сторону.",
                 "diagnostic":{"phase":"contract-or-party","contractProof":pdf_preamble_gate(doc)[1] if doc["name"].lower().endswith(".pdf") else "native-party-not-proved"}}
+    if registered and not image:
+        identity=result.get('company') or (result.get('provisional') or {}).get('value')
+        if identity and not party_names.equal_identity(identity,registered['value']):
+            return {**registered_recipient(),'warning':'Использован адресат из утверждённой карточки; договор содержит другое наименование.'}
+        if identity:
+            return registered_recipient(result)
     result["askedRole"]=asked
     if result["formalRole"]!=asked and not result.get("relative"):
         result["warning"]="Роль участника на схеме отличается от роли в договоре. Адресат определён по точному совпадению юридического наименования; в черновике указана роль из договора."

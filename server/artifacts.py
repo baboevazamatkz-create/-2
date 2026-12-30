@@ -300,7 +300,13 @@ def render(con, p, draft):
     if selected == "builtin":
         data = draft_privacy.redact(builtin(draft["body"]))[0]
     else:
-        source = find(p["docs"], selected)
+        source = dict(find(p["docs"], selected))
+        if draft["type"] == "custom":
+            meta = table_sample.meta_for(source,draft["query"])
+            if meta:
+                source["tableDerived"] = meta
+            else:
+                source.pop("tableDerived",None)
         raw = shared_library.source_bytes(con, p, source)
         if draft["type"] == "correspondence" and source.get("letterDerived"):
             meta = source["letterDerived"]
@@ -415,6 +421,8 @@ def render(con, p, draft):
                   "Принадлежность шапки — OCR" if executive_image else "")
     if executive_image:
         provenance += "; имя руководителя — нативная карточка"
+    if draft.get("manualInput"):
+        provenance += ("; " if provenance else "")+"Часть данных указана пользователем; не подтверждение фактов"
     data = mark_document_draft(data, provenance=provenance)
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)
@@ -621,6 +629,8 @@ def ensure(con, p, order, *, retry=False):
         else:
             con.execute("RELEASE materialize")
             order["artifact"] = item
+            from . import block_register
+            block_register.assign_archive(p,order)
             event(
                 order,
                 "Проверка DOCX",

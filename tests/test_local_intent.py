@@ -243,6 +243,50 @@ class IntentHTTP(unittest.TestCase):
             ):
                 self.ask().raise_for_status()
 
+    def test_empty_first_plan_does_not_hide_mid_model_disable(self):
+        with (
+            patch.object(local_intent, "available", return_value=True),
+            patch.object(local_intent, "verify_installation", return_value=True),
+        ):
+            self.toggle(True).raise_for_status()
+
+            def disabled(query):
+                self.toggle(False).raise_for_status()
+                return []
+
+            with patch.object(local_intent, "propose", side_effect=disabled):
+                response=self.ask()
+        self.assertEqual(response.status_code,409)
+        self.assertFalse(snapshot(self.c,self.target)["project"]["drafts"])
+        self.assertNotIn(self.rule,response.text)
+
+    def test_grant_changed_after_initial_plan_check_cannot_be_resnapshotted(self):
+        from server import workflow
+
+        def proposed(query):
+            phrase="Каким обязательным условиям должен соответствовать"
+            return [("Требуется",0,len(phrase))]
+
+        original=workflow.interpret
+        def during_route(query,proposal=None):
+            # The first model has already returned and _command passed its
+            # initial check; revocation between routing and next read must
+            # still invalidate the original, not establish a fresh basis.
+            self.c.delete("/api/shared-library/"+self.rev).raise_for_status()
+            return original(query,proposal)
+
+        with (
+            patch.object(local_intent,"available",return_value=True),
+            patch.object(local_intent,"verify_installation",return_value=True),
+        ):
+            self.toggle(True).raise_for_status()
+            with (patch.object(local_intent,"propose",side_effect=proposed),
+                  patch.object(workflow,"interpret",side_effect=during_route)):
+                response=self.ask()
+        self.assertEqual(response.status_code,409)
+        self.assertNotIn(self.rule,response.text)
+        self.assertFalse(snapshot(self.c,self.target)["project"]["drafts"])
+
     @unittest.skipUnless(
         local_intent.available(), "Опциональная локальная Qwen3-4B не установлена"
     )

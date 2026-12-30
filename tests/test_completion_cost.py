@@ -75,6 +75,13 @@ def stale_cache(raw):
 class CompletionCostTests(unittest.TestCase):
     q3="Какая сумма с НДС по КС-3 за отчетный период?"
 
+    def test_vat_is_explicit_row_not_total(self):
+        records=scan(ks3(),include_vat=True)["records"]
+        kind,answer,_=select("Какая сумма НДС по КС-3 за отчетный период?",records)
+        self.assertEqual(kind,"answer",answer)
+        self.assertIn("сумма ндс",answer.lower())
+        self.assertTrue(any(r["tax"]=="vat" and r["amount"] is not None for r in records))
+
     def test_ks2_literal_actual_not_rate_plan_subtotal_or_payment(self):
         parsed=scan(ks2())
         self.assertTrue(parsed["recognized"])

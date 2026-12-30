@@ -1,6 +1,7 @@
 import { openChatDraft } from './chat-helper'
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import { wordFixture, uploadFixture } from './word-fixture'
 import { existsSync } from 'node:fs'
 
@@ -29,17 +30,18 @@ test('Хандыга · условное согласие, тот же файл 
   await expect(paper).toContainText('У-С-89')
   await expect(page.getByText('Дата работ', {exact: true}).first()).toBeVisible()
   await expect(paper).not.toContainText('А–В')
-  await expect(page.getByText('Скачать Word')).toHaveCount(0)
+  await expect(page.getByRole('dialog').getByText('Скачать Word')).toHaveCount(0)
   await ask(page, 'Сделай из того, что есть. Остальное допишу', true)
   await openChatDraft(page)
   await expect(page.locator('.file-proof')).toBeVisible()
   const first = page.waitForEvent('download')
-  await page.getByText('Скачать Word').click()
+  await page.getByRole('dialog').getByText('Скачать Word').click()
   const bytes = await readFile(await (await first).path())
   expect(bytes.subarray(0, 2).toString()).toBe('PK')
   await page.reload()
   await ask(page, 'Кто должен подписать этот акт?')
   await expect(page.locator('.reply-body').last()).toContainText('Примеров')
+  await page.getByTestId('chat-turn').last().locator('.chat-details summary').click()
   await expect(page.getByTestId('chat-turn').last().locator('.source').first()).toContainText('Приказ')
   await page.keyboard.press('Escape')
   await ask(page, 'Какой у нас аванс по этому объекту?')
@@ -88,7 +90,7 @@ test('Выбор бланка, координаты поля, мобильный
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByText('Подтвердить данные')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.getByText('Скачать Word')).toBeVisible()
+  await expect(page.getByRole('dialog').getByText('Скачать Word')).toBeVisible()
   expect(await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy()
 })
 
@@ -154,14 +156,48 @@ test('Редактирование основания, память и пауз�
   await expect(page.getByText('Возобновить', { exact: true })).toBeVisible()
   await page.reload()
   await ask(page, 'Возобнови поручение')
+  const turn=page.getByTestId('chat-turn').last()
+  await expect(turn.getByRole('button',{name:'Скачать Word',exact:true})).toBeVisible({timeout:60000})
+  const draftId=await turn.locator('.chat-file').getAttribute('data-draft-id')
+  const wordText=(bytes:Buffer)=>execFileSync('python',['-c',`
+import sys,io,zipfile,xml.etree.ElementTree as ET
+ns='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
+    assert z.testzip() is None
+    root=ET.fromstring(z.read('word/document.xml'))
+print("\\n".join("".join(t.text or "" for t in p.iter(ns+"t")) for p in root.iter(ns+"p")))
+`],{input:bytes,encoding:'utf8'})
+  const beforeEvent=page.waitForEvent('download')
+  await turn.getByRole('button',{name:'Скачать Word',exact:true}).click()
+  const before=await readFile(await (await beforeEvent).path())
+  expect(wordText(before)).not.toContain('18.04.2025')
   await openChatDraft(page)
   await expect(page.locator('.file-proof')).toBeVisible()
+  // Preferences must survive reload, not merely be selectable before it.
+  await page.getByText('Выбор для следующих поручений').click()
+  await expect(page.getByText('Забыть бланк', { exact: true })).toBeVisible()
+  await expect(page.getByText('Забыть основание подписи')).toBeVisible()
   await ask(page, 'Исправь дату', true)
   await openChatDraft(page)
   await expect(page.getByText(/Зависимые черновики/)).toBeVisible()
   await page.getByText('Добавить дату по выбранной записи').click()
   await page.getByLabel('Дата работ', { exact: true }).fill('18.04.2025')
   await page.getByText('Подтвердить данные').click()
-  await expect(page.locator('.paper')).toContainText('18.04.2025')
-  await expect(page.locator('.file-proof')).toBeVisible()
+  // The source editor closes into chat, not the removed draft-review modal.
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.paper')).toHaveCount(0)
+  await ask(page, 'Повтори сборку')
+  const revised=page.getByTestId('chat-turn').last()
+  await expect(revised.locator('.chat-file')).toHaveAttribute('data-draft-id',draftId!)
+  const download=revised.getByRole('button',{name:'Скачать Word',exact:true})
+  await expect(download).toBeVisible({timeout:60000})
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const afterEvent=page.waitForEvent('download')
+  await download.click()
+  const after=await readFile(await (await afterEvent).path())
+  expect(after.equals(before)).toBeFalsy()
+  expect(wordText(after)).toContain('18.04.2025')
+  await page.locator('nav').getByText('Поручения').click()
+  await expect(page.locator('.orders-page .docrow')).toHaveCount(1)
+  await expect(page.locator('.orders-page .docrow')).toHaveAttribute('data-draft-id',draftId!)
 })

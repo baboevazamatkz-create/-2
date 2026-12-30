@@ -192,14 +192,18 @@ def _candidates(doc):
     return found
 
 
-def _single_contract(graph, *, price=False):
+def _single_contract(graph, *, price=False, allow_partial=False, selected_doc=None):
     if graph.blocked:
         return None
     docs = contract_selection(graph)
+    if selected_doc:
+        replaced={d.get("replaces") for d in graph.p.get("docs",[])}
+        docs=[d for d in graph.docs+graph.pending if d["id"]==selected_doc
+              and d["scope"]=="project" and d["kind"] in KINDS and d["id"] not in replaced]
     # Explicit contract ID disambiguates a generic multiple-contract issue,
     # but never overrides conflicting parties or another scope conflict.
     _, number = total_query(graph.query)
-    if graph.conflicts and not (number and len(docs)==1 and
+    if graph.conflicts and not ((number or selected_doc) and len(docs)==1 and
             graph.conflicts == ["Несколько договоров. Уточните номер в поручении."]):
         return None
     if len(docs)!=1 or docs[0].get("shared"):
@@ -212,11 +216,50 @@ def _single_contract(graph, *, price=False):
     if design_cover(doc) or not current_document(graph.p["id"],doc):
         return None
     coverage = doc.get("pdf_coverage") or {}
-    if coverage.get("incomplete") or (coverage.get("total") and coverage.get("completed") != coverage["total"]):
-        return None
-    if doc.get("warnings"):
-        return None
+    incomplete=bool(coverage.get("incomplete") or (coverage.get("total") and coverage.get("completed") != coverage["total"]))
+    if incomplete or doc.get("warnings"):
+        if not (allow_partial and incomplete and doc["name"].lower().endswith(".pdf")
+                and type(coverage.get("total")) is int and type(coverage.get("completed")) is int
+                and 0 < coverage["completed"] <= coverage["total"]
+                and coverage.get("first",1)==1 and isinstance(coverage.get("incomplete"),list)):
+            return None
     return doc
+
+
+def _read_pages(doc, rows):
+    coverage=doc.get("pdf_coverage") or {}
+    pages=[_PDF_REF.fullmatch(r["ref"]) for r in rows]
+    return bool(pages and all(p and 1<=int(p[1])<=coverage.get("completed",0)
+                              and int(p[1]) not in coverage.get("incomplete",[]) for p in pages))
+
+
+def partial_total_readout(graph, *, selected_doc=None):
+    """Expose a readable, unique literal clause without claiming the current price.
+    Unread portions may change the original condition; no fact is promoted."""
+    if not total_requested(graph.query) or _single_contract(graph,price=True,selected_doc=selected_doc):
+        return None
+    doc=_single_contract(graph,price=True,allow_partial=True,selected_doc=selected_doc)
+    if not doc:
+        return None
+    candidates=_candidates(doc)
+    if len(candidates)!=1:
+        return None
+    value,rows,vat=candidates[0]
+    if not _read_pages(doc,rows) or any(f["key"]=="Сумма" and not f.get("group")
+            and f.get("state")=="confirmed" for f in doc.get("facts",[])):
+        return None
+    # A low-confidence numeric row itself is not safe even as a literal answer.
+    if any(r["ref"] in doc.get("uncertain",[]) and _AMOUNT.search(r["text"]) for r in rows):
+        return None
+    answer=f"В прочитанном положении договора указана цена: {value.rstrip(chr(46))}. "
+    text=" ".join(r["text"] for r in rows)
+    tax=_VAT.search(text)
+    if tax:answer+=f"НДС: «{tax.group(0)}». "
+    answer+="Договор прочитан не полностью; актуальность всей суммы не установлена. Сверьте оригинал."
+    answer+="\n"+"\n".join(f'«{r["text"]}» — {r["ref"]}' for r in rows)
+    sources=[dict(**ref(doc,r["ref"]),text=r["text"],provisional=True,sourceStatus=doc["status"],
+                  unresolvedPrice=True,warning="Прочитанный пункт; полная редакция договора не проверена.") for r in rows]
+    return answer,sources
 
 
 def _structured_pending_amount(doc):
@@ -254,11 +297,11 @@ def _structured_pending_amount(doc):
 
 
 
-def total_readout(graph):
+def total_readout(graph, *, selected_doc=None):
     """Literal quoted total, only when a unique complete project contract supports it."""
     if not total_requested(graph.query):
         return None
-    doc = _single_contract(graph, price=True)
+    doc = _single_contract(graph, price=True, selected_doc=selected_doc)
     if not doc:
         return None
     candidates = _candidates(doc)
@@ -302,20 +345,131 @@ _REQUISITES_QUERY = re.compile(
     r"\s+(?:(?:по|в|из)\s+)?(?:договор[ауе]|контракт[ауе])[?.!]*$", re.I)
 
 
-def information_readout(graph, con=None):
+_ROLE_WORD = r"(?:заказчик|генподрядчик|подрядчик|субподрядчик|поставщик|исполнитель)(?:а|и|ов|ом|ами)?"
+_PARTY_LIST_QUERY = re.compile(
+    r"^(?:(?:кто|назови(?:те)?|укажи(?:те)?|перечисли(?:те)?)\s+)?"
+    + _ROLE_WORD + r"(?:\s*(?:,|и|а также)\s*" + _ROLE_WORD + r"){1,3}"
+    r"\s+(?:(?:по|в)\s+)?(?:договор[ауе]|контракт[ауе])[?.!]*$",re.I
+)
+_IDENTITY_QUERY = re.compile(
+    r"^(?:(?:какой|какая|какие|укажи(?:те)?|назови(?:те)?|покажи(?:те)?)\s+)?"
+    r"(?:(?:номер|дата)(?:\s+(?:и|,\s*)\s*(?:номер|дата))?(?:\s+(?:заключения|подписания))?"
+    r"|(?:номер\s+и\s+дата|дата\s+и\s+номер))\s+(?:договор[ауе]|контракт[ауе])[?.!]*$",re.I
+)
+_HEADER_DATE = re.compile(r"(?<!\d)(?:\d{1,2}[./]\d{1,2}[./](?:19|20)\d{2}|(?:19|20)\d{2}-\d{2}-\d{2})(?!\d)")
+# Paper forms often print separate day/month blanks rather than a dotted date.
+# Require a closing day quote or an explicit year suffix, and all three
+# numeric components; unreadable handwritten digits are never guessed.
+_HEADER_SPACED_DATE = re.compile(
+    r"(?<!\d)[«\"„“]?\s*(?P<day>\d{1,2})\s*(?P<daymark>[»\"”]|[._/\-])?\s+"
+    r"(?P<month>\d{1,2})\s*[_./\-]?\s+(?P<year>(?:19|20)\d{2})(?P<yearmark>\s*г(?:ода)?\.?)?(?!\d)",re.I
+)
+
+
+
+# Past-tense or passive signing questions ask for a historical date;
+# they are never commands to sign a draft or check someone's authority.
+_SIGN_DATE = re.compile(
+    r"^(?:(?:а|и|ну|тогда|теперь)[, ]+){0,2}"
+    r"(?:когда|какого\s+числа|в\s+какую\s+дату)\s+"
+    r"(?:(?:был\s+)?(?:подписан|заключ[её]н|оформлен)|подписали|заключили|оформили)"
+    r"\s+(?:этот\s+)?(?:договор|контракт)(?:\s+(?:был\s+)?(?:подписан|заключ[её]н))?[?.!]*$"
+    r"|^(?:(?:а|и|ну|тогда|теперь)[, ]+){0,2}"
+    r"(?:когда|какого\s+числа|в\s+какую\s+дату)\s+(?:этот\s+)?(?:договор|контракт)"
+    r"\s+(?:был\s+)?(?:подписан|заключ[её]н|оформлен|подписали|заключили)[?.!]*$",
+    re.I,
+)
+_SIGN_DATE_CONTEXT = re.compile(
+    r"^(?:(?:а|и|ну|тогда|теперь)[, ]+){0,2}(?:когда|какого\s+числа|в\s+какую\s+дату)"
+    r"\s+(?:(?:его|он)\s+)?(?:был\s+)?(?:подписан|заключ[её]н|оформлен|подписали|заключили|оформили)[?.!]*$",
+    re.I,
+)
+
+
+def signing_date_requested(query, *, implicit=False):
+    q=norm(query).strip()
+    return bool(_SIGN_DATE.fullmatch(q) or implicit and _SIGN_DATE_CONTEXT.fullmatch(q))
+
+
+def information_requested(query):
+    q=norm(query)
+    if signing_date_requested(q):return "identity"
+    q=re.sub(r"^(?:(?:а|и|ну)[, ]+){1,2}", "", q)
+    if _IDENTITY_QUERY.fullmatch(q):return "identity"
+    if _PARTY_QUERY.fullmatch(q) or _PARTY_RELATION_QUERY.fullmatch(q) or _PARTY_LIST_QUERY.fullmatch(q):return "parties"
+    if _REQUISITES_QUERY.fullmatch(q):return "requisites"
+    return ""
+
+
+def _identity_readout(doc,query):
+    from . import letter_addressee
+    # Only the beginning of this contract, not dates from its appendices.
+    head=letter_addressee.top_rows(doc)[:12]
+    heading=next((r for r in head if letter_addressee.CONTRACT_TITLE.match(r["text"].strip())),None)
+    if not heading:return None
+    i=head.index(heading)
+    rows=[heading]+head[i+1:i+3]
+    number=re.search(r"№\s*([\w./—-]+)",heading["text"])
+    from datetime import datetime
+    def valid_date(value):
+        for fmt in ("%d.%m.%Y","%d/%m/%Y","%Y-%m-%d"):
+            try:
+                datetime.strptime(value,fmt)
+                return True
+            except ValueError:
+                pass
+        return False
+    dates=[(m.group(),row) for row in rows for m in _HEADER_DATE.finditer(row["text"]) if valid_date(m.group())]
+    for row in rows:
+        for m in _HEADER_SPACED_DATE.finditer(row["text"]):
+            if not (m["daymark"] or m["yearmark"]):continue
+            value=f'{int(m["day"]):02d}.{int(m["month"]):02d}.{m["year"]}'
+            if valid_date(value):dates.append((value,row))
+    dates=list(dict.fromkeys((value,row["ref"]) for value,row in dates))
+    q=norm(query); fields=[]; used=[heading]
+    if "номер" in q:
+        fields.append("Номер договора: "+(number[1] if number else "не удалось однозначно прочитать в шапке."))
+    if "дата" in q or signing_date_requested(q):
+        if len(dates)==1:
+            fields.append("Дата договора: "+dates[0][0])
+            used.extend(r for r in rows if r["ref"]==dates[0][1])
+        else:
+            clue=_HEADER_DATE.search(doc["name"])
+            fields.append("Дата договора: в шапке не установлена."
+                          +(" В имени файла указано "+clue[0]+", это не подтверждение даты." if clue else ""))
+            used.extend(rows[1:])
+    preliminary=bool(doc.get("ocr") or doc["status"]!="confirmed")
+    extra={"provisional":True,"sourceStatus":doc["status"],
+           "warning":"Распознанная шапка; сверьте оригинал."} if preliminary else {}
+    sources=[dict(**ref(doc,r["ref"]),text=r["text"],**extra) for r in {r["ref"]:r for r in used}.values()]
+    return "\n".join(fields)+(" Сверьте оригинал." if preliminary else ""),sources
+
+
+def information_readout(graph, con=None, *, selected_doc=None):
     """Read the declared parties or locate an explicit requisites section.
 
     The flattened OCR page may mix addresses of two legal parties on one line;
     do not invent associations or expose it as an already verified field.
     """
     query = norm(graph.query)
-    parties_requested = bool(_PARTY_QUERY.fullmatch(query) or _PARTY_RELATION_QUERY.fullmatch(query))
-    requisites_requested = bool(_REQUISITES_QUERY.fullmatch(query))
-    if not (parties_requested or requisites_requested):
-        return None
-    doc = _single_contract(graph)
+    mode=information_requested(query)
+    if not mode:return None
+    doc = _single_contract(graph, selected_doc=selected_doc)
+    partial=False
+    if not doc and mode in {"parties","identity"}:
+        doc=_single_contract(graph,allow_partial=True,selected_doc=selected_doc)
+        partial=bool(doc)
+        if doc and not _read_pages(doc,[{"ref":"Стр. 1 · 1"}]):
+            return None
     if not doc:
         return None
+    if mode=="identity":
+        result=_identity_readout(doc,query)
+        if partial and result:
+            answer,sources=result
+            return answer+" Договор прочитан не полностью; приведена видимая шапка.",[dict(r,partialRead=True,provisional=True,sourceStatus=doc["status"]) for r in sources]
+        return result
+    requisites_requested=mode=="requisites"
     from . import letter_addressee, party_names, letter_requisites
 
     preliminary = doc.get("ocr") or doc["status"] != "confirmed"
@@ -370,13 +524,25 @@ def information_readout(graph, con=None):
             parties = party_names.declared_parties(text)
             if (len(parties)!=2 or len({tuple(p["identity"]) for p in parties})!=2
                     or len({p["role"] for p in parties})!=2):
-                return None
-            rows, offset = [], 0
-            for row in head:
-                end = offset+len(row["text"])
-                if any(offset < party["end"] and party["start"] < end for party in parties):
-                    rows.append(row)
-                offset=end+1
+                # Some native contracts use explicit header labels instead
+                # of narrative definitions «далее — Заказчик». Only exact
+                # legal identities on unique role-labelled original rows.
+                pairs=[]
+                for row in head[:12]:
+                    m=re.fullmatch(r"\s*(Заказчик|Генподрядчик|Подрядчик|Субподрядчик|Поставщик|Покупатель|Исполнитель)\s*[:=]\s*(.+)",row["text"],re.I)
+                    if m and (identity:=party_names.card_identity(m[2])):
+                        pairs.append((m[1].capitalize(),m[2].strip(),tuple(identity),row))
+                if len(pairs)!=2 or len({v[0] for v in pairs})!=2 or len({v[2] for v in pairs})!=2:
+                    return None
+                parties=[dict(role=v[0],displayCompany=v[1]) for v in pairs]
+                rows=[v[3] for v in pairs]
+            else:
+                rows, offset = [], 0
+                for row in head:
+                    end = offset+len(row["text"])
+                    if any(offset < party["end"] and party["start"] < end for party in parties):
+                        rows.append(row)
+                    offset=end+1
         answer = ("Стороны прямо указаны в преамбуле договора:\n"
                   + "\n".join(f'{party["role"]}: {party["displayCompany"]}.' for party in parties)
                   + "\nРоли приведены так, как названы в самом договоре.")
@@ -388,4 +554,7 @@ def information_readout(graph, con=None):
     if requisites_requested:
         sources.append(dict(**ref(doc, "Стр. "+str(section["page"])), provisional=bool(preliminary),sourceStatus=doc["status"],
                             warning="Страница реквизитов: сверяйте по оригиналу."))
+    if partial:
+        answer+=" Договор прочитан не полностью; приведены только стороны из видимой преамбулы."
+        sources=[dict(r,partialRead=True,provisional=True,sourceStatus=doc["status"]) for r in sources]
     return answer,sources

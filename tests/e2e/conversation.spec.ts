@@ -68,7 +68,7 @@ test('concise pending contract answer expands on request and survives opening a 
     if(!response.ok) throw Error(await response.text())
     const state=await response.json()
     const form=new FormData()
-    form.set('file',new Blob(['Договор субподряда № Б-21\n3.1. Цена договора согласно приложению № 2 составляет 21 456 780 рублей, без учёта НДС. Начисление производится дополнительно.']),'Договор субподряда.txt')
+    form.set('file',new Blob(['Договор субподряда № Б-21\n3.1. Цена договора согласно приложению № 2 составляет 21 456 780 рублей, без учёта НДС. Начисление производится дополнительно.\n4.1. Начало выполнения работ: с даты подписания договора.\n4.2. Окончание выполнения работ: 19 недель с момента подписания договора.\n5.1. Оплата производится в течение 16 рабочих дней после подписания акта.\n6.1. Подрядчик сообщает заказчику о повышении цены за 4 календарных дня.']),'Договор субподряда.txt')
     const upload=await fetch('/api/p/'+state.project.id+'/upload?scope=project&block=site',{method:'POST',headers:auth,body:form})
     if(!upload.ok) throw Error(await upload.text())
   })
@@ -79,7 +79,7 @@ test('concise pending contract answer expands on request and survives opening a 
     await input.press('Enter')
     return p.getByTestId('chat-turn').last()
   }
-  const first=await ask(page,'Какая общая цена по договору?')
+  const first=await ask(page,'ценна по договорову какая?')
   await expect(first.locator('.reply-body')).toContainText('21 456 780')
   await expect(first.locator('.reply-body')).toContainText('без учёта НДС')
   await expect(first.locator('.reply-body')).not.toContainText('согласно приложению')
@@ -97,5 +97,84 @@ test('concise pending contract answer expands on request and survives opening a 
   const detail=await ask(newPage,'Подробнее')
   await expect(detail.locator('.reply-body')).toContainText('согласно приложению')
   await expect(detail.locator('.chat-sources .source').first()).toBeVisible()
+  const deadline=await ask(newPage,'а слоки?')
+  await expect(deadline.locator('.reply-body')).toContainText('19 недель')
+  await expect(deadline.locator('.reply-body')).not.toContainText('4 календарных')
+  await expect(deadline.locator('.chat-full-answer')).toHaveCount(0)
+  await newPage.reload()
+  await newPage.getByLabel('Поручение',{exact:true}).click()
+  const refine=await ask(newPage,'рабт')
+  await expect(refine.locator('.reply-body')).toContainText('19 недель')
+  await expect(refine.locator('.chat-sources .source')).toHaveCount(0)
+  await refine.locator('summary').click()
+  await expect(refine.locator('.chat-sources .source').first()).toBeVisible()
+  const payment=await ask(newPage,'оплты')
+  await expect(payment.locator('.reply-body')).toContainText('16 рабочих дней')
+  await expect(payment.locator('.reply-body')).not.toContainText('19 недель')
   await newPage.close()
+})
+
+test('a stuck command stops showing pending and permits a new question',async({page})=>{
+  await page.clock.install()
+  await page.goto('/')
+  await expect(page.locator('.switch')).toBeVisible()
+  // This request is deliberately never answered. No server-side mutation is sent.
+  let held: import('@playwright/test').Route | undefined
+  await page.route('**/api/p/*/command',route=>{held=route})
+  const input=page.getByLabel('Поручение',{exact:true}).last()
+  await input.fill('Какой срок выполнения работ по договору?')
+  const issued=page.waitForRequest(r=>r.url().endsWith('/command')&&r.method()==='POST')
+  await input.press('Enter')
+  await issued
+  const turn=page.getByTestId('chat-turn').last()
+  await expect(turn.getByRole('status')).toContainText('Выполняю поручение')
+  await page.clock.fastForward(180_001)
+  await expect(turn.getByRole('alert')).toContainText('Ответ не получен за 3 минуты')
+  await expect(turn.getByRole('status')).toHaveCount(0)
+  await expect(input).toBeEnabled()
+  if(held) await held.abort().catch(()=>{})
+})
+
+test('browser recovers a committed answer when the first network response is lost',async({page})=>{
+  await page.goto('/')
+  await expect(page.locator('.switch')).toBeVisible()
+  await page.evaluate(async()=>{
+    const token=localStorage.getItem('stroysvod.acceptance.v1')||localStorage.getItem('stroysvod.session')
+    const auth={Authorization:'Bearer '+token}
+    const a=await fetch('/api/projects?own=org',{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({
+      project:{name:'Восстановление · договор Лиственница'},
+      blocks:[{id:'site',type:'object',name:'Цех Лиственница'},{id:'org',type:'organization',kind:'Генподрядчик',name:'Учебная организация'}],
+      links:[{from:'site',to:'org',relation:'генподряд'}]
+    })})
+    if(!a.ok) throw Error(await a.text())
+    const state=await a.json()
+    const form=new FormData()
+    form.set('file',new Blob(['Договор подряда № ЛС-66\n1.1. Цена договора составляет 136 000 рублей.\n2.1. Окончание выполнения работ: 27 календарных дней с даты подписания договора.']),'Договор.txt')
+    const r=await fetch('/api/p/'+state.project.id+'/upload?scope=project&block=site',{method:'POST',headers:auth,body:form})
+    if(!r.ok) throw Error(await r.text())
+  })
+  await page.reload()
+  const input=page.getByLabel('Поручение',{exact:true}).last()
+  await input.fill('Какая общая цена по договору?')
+  await input.press('Enter')
+  await expect(page.getByTestId('chat-turn').last()).toContainText('136 000')
+  let held: import('@playwright/test').Route | undefined
+  await page.route('**/api/p/*/command',async route=>{
+    held=route
+    const response=await route.fetch()
+    expect(response.ok()).toBeTruthy()
+    // Backend really committed. Hold the original HTTP response.
+  })
+  await input.fill('срок работы')
+  await input.press('Enter')
+  const answer=page.getByTestId('chat-turn').last()
+  await expect(answer).toContainText('27 календарных дней',{timeout:20000})
+  await expect(answer).not.toContainText('Результат поручения получен с сервера')
+  await expect(answer).not.toContainText('Выполняю поручение')
+  await expect(input).toBeEnabled()
+  if(held) await held.abort().catch(()=>{})
+  await page.unroute('**/api/p/*/command')
+  await input.fill('Ну чё там?')
+  await input.press('Enter')
+  await expect(page.getByTestId('chat-turn').last()).toContainText('27 календарных дней')
 })

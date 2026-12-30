@@ -1326,6 +1326,7 @@ def extract_pdf(data, progress=None):
     first = 1
     chars = 0
     batch_size = PDF_BATCH_PAGES
+    reduced_batch = False
     while first <= min(total or PDF_MAX_PAGES, PDF_MAX_PAGES):
         remaining = deadline - time.monotonic()
         if remaining <= 1:
@@ -1333,7 +1334,24 @@ def extract_pdf(data, progress=None):
         stop = min(first + batch_size - 1, total or PDF_MAX_PAGES, PDF_MAX_PAGES)
         try:
             part = parse_worker("pdf", data, first, stop, timeout=min(60, remaining))
-        except (ValueError, json.JSONDecodeError):
+        except (ValueError, json.JSONDecodeError) as exc:
+            if isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                # A slow Windows CPU or concurrent OCR can exhaust a multi-page
+                # worker. Retry the same physical interval at progressively
+                # smaller size, never label a timed-out original corrupt.
+                count=stop-first+1
+                if count>1 and deadline-time.monotonic()>1:
+                    batch_size=max(1,count//2)
+                    reduced_batch=True
+                    continue
+                if total is not None:
+                    warnings.add(f"Стр. {first} · OCR не завершено: превышено время обработки страницы")
+                    incomplete.append(first)
+                    first+=1
+                    batch_size=1
+                    reduced_batch=True
+                    if progress:progress(first-1,total)
+                    continue
             if total is None:
                 raise
             warnings.add(f"Стр. {first}–{stop} · обработка части не завершена")
@@ -1364,7 +1382,8 @@ def extract_pdf(data, progress=None):
             first = n + 1
         warnings.update(w for w in part["warnings"] if not w.startswith("Текст не найден."))
         result["ocr"] |= part["ocr"]
-        batch_size = PDF_BATCH_PAGES if part["ocr"] else PDF_NATIVE_BATCH_PAGES
+        preferred = PDF_BATCH_PAGES if part["ocr"] else PDF_NATIVE_BATCH_PAGES
+        batch_size = min(batch_size,preferred) if reduced_batch else preferred
         if progress:
             progress(first - 1, total)
         if first <= coverage["completed"]:

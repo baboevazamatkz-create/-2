@@ -165,9 +165,13 @@ def new_project(data: Import):
 
 
 def save_block(p, b: Block):
+    from . import source_scope
+    source_scope.ensure_all(p)
     old = next((item for item in p["blocks"] if item["id"] == b.id), None)
     if old:
         require(b.type == old["type"], "Нельзя менять тип блока")
+        if old['name']!=b.name or old['kind']!=b.kind:
+            p.get('blockRegister',{}).pop(b.id,None)
         if old["kind"] != b.kind and old["type"] == "organization":
             require(
                 all(d.get("organization") != b.id for d in p["drafts"]),
@@ -186,37 +190,34 @@ def save_block(p, b: Block):
             {"from": p["blocks"][0]["id"], "to": b.id, "relation": "проект"}
         )
 
+    source_scope.ensure_all(p)
+    source_scope.restore_drafts(p)
 
 def remove_block(p, key):
+    from . import source_scope
     require(key != p.get("own"), "Нельзя удалить свою организацию")
-    require(
-        find(p["blocks"], key)["type"] != "project", "Нельзя удалить проект с холста"
-    )
-    require(
-        all(key not in d["blocks"] for d in p["docs"]),
-        "Сначала перенесите документы в другой блок",
-    )
+    card=find(p["blocks"],key)
+    require(card["type"] != "project", "Нельзя удалить проект с холста")
+    source_scope.ensure_all(p)
+    source_scope.detached_draft(p,card)
     p["links"] = [l for l in p["links"] if key not in (l["from"], l["to"])]
-    for draft in p["drafts"]:
-        require(
-            draft["block"] != key and draft.get("organization") != key,
-            "Сначала измените объект в связанном поручении",
-        )
     p["blocks"] = [b for b in p["blocks"] if b["id"] != key]
+    p.get('blockRegister',{}).pop(key,None)
+    source_scope.ensure_all(p)
 
 
 def suggest(p, name, text):
-    """Attach to matching departments and organisations, keeping exact title matches."""
+    """Retain internal evidence scope, but never file sources into department archives."""
     import re
 
     s = (name + " " + text[:6000]).lower()
     ids = []
     for b in p["blocks"][1:]:
+        if b['type'] in ('pto','supply'):
+            continue
         label = b["name"].lower()
         clues = {
             "knowledge": "шаблон|бланк|регламент|приказ|форма ",
-            "pto": "исполнительн|схема|акт |кс-2|кс-3|журнал|ведомост",
-            "supply": "поставк|закупк|снабж|материал",
         }
         needle = clues.get(b["type"])
         if (
@@ -246,6 +247,7 @@ def from_document(p, doc):
         "Субподрядчик",
     }
     new = []
+    sites=[]
     for f in doc["facts"]:
         if f["state"] != "confirmed" or f["key"] not in parties | {"Объект"}:
             continue
@@ -278,6 +280,15 @@ def from_document(p, doc):
             save_block(p, match)
             match = p["blocks"][-1]
             new.append(match["id"])
-        if match["id"] not in doc["blocks"]:
-            doc["blocks"].append(match["id"])
+        if typ=="object":
+            sites.append(match)
+    # A unique reviewed object name is semantic evidence belonging to the
+    # source, not a visual filing relation. Never replace another object's
+    # existing explicit context or bind participant cards automatically.
+    if doc.get("scope")=="project" and len({b["id"] for b in sites})==1:
+        from . import source_scope
+        source_scope.ensure(p,doc)
+        if not any(t["type"] in source_scope.SITES for t in doc["sourceContext"]["targets"]):
+            doc["sourceContext"]["targets"].append(source_scope.descriptor(sites[0],p["blocks"]))
+            source_scope.refresh(p,doc)
     return new

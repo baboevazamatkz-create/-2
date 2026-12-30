@@ -45,6 +45,15 @@ ACTUAL_KIND={'journal','scheme','protocol'}
 PLAN_KIND={'design','estimate'}
 
 
+def actual_work_question(query):
+    # A single factual-work question is not an invitation to substitute
+    # contractual or designed quantities. Comparisons retain both sources.
+    return bool(re.search(r"\b(?:факт\w*|выполненн\w*|выполнен\w*)\b",query,re.I)
+                and re.search(r"\b(?:работ\w*|монтаж\w*|армирован\w*|объ[её]м\w*|строительств\w*)\b",query,re.I)
+                and not re.search(r"\b(?:договор\w*|контракт\w*|оплат\w*|цен\w*|стоимост\w*)\b",query,re.I)
+                and not re.search(r"\b(?:сравн\w*|сопостав\w*|разниц\w*|проектн\w*|сметн\w*)\b",query,re.I))
+
+
 def canonical(value):
     return unicodedata.normalize('NFC',value).casefold().replace('–','-').replace('‑','-').replace('−','-')
 
@@ -160,6 +169,11 @@ def select(graph):
                      or NOTE_LIKE.search(query) or VISUAL_CONTENT.search(query))
             and matching.linked_answer(graph) is not None):
         return None
+    if len(marks)>1 and len(pages)==1 and len(named)==1 and re.search(r"\b(?:отдельно|раздельно)\b",query,re.I):
+        d=named[0]; page=pages[0]
+        if 1<=page<=min(PDF_MAX_PAGES,d.get("pdf_coverage",{}).get("total",PDF_MAX_PAGES)):
+            return Selection('selected','',(target(d,page),),graph.site,graph.company,
+                             'Указан один PDF и одна физическая страница. Области читаются раздельно; количества не складываются и не приписываются маркам автоматически.')
     if len(marks)>1 or len(pages)>1:
         return Selection('ambiguous',', '.join(marks),(),graph.site,graph.company,'Уточните одну марку конструкции или одну физическую страницу. Несколько поручений не объединены.')
     mark=marks[0] if marks else ''

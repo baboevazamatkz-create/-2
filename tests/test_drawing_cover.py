@@ -10,6 +10,13 @@ def cover(key, code='EL-4501-04', title='Наружное освещение', *
 
 
 class CoverCode(unittest.TestCase):
+    def test_project_code_natural_question_uses_original_not_filename(self):
+        d=cover("a",name="EL-4501-99.pdf")
+        r=dc.lookup(graph("Какой шифр проекта в рабочем чертеже EL-4501-99.pdf?",(d,)))
+        self.assertEqual(r[0],"answer")
+        self.assertIn("EL-4501-04",r[1])
+        self.assertNotIn("EL-4501-99",r[1])
+
     def test_literal_cover_code_and_inflected_title(self):
         d=cover('native',status='review',name='Чужой код 1988-А.pdf')
         r=dc.lookup(graph('Какой шифр чертежа наружного освещения?',pending=(d,)))

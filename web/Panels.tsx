@@ -311,11 +311,48 @@ function Edit({ b, kind, organizationRole }: { b?: Block; kind?: Kind; organizat
     </Modal>
   )
 }
+const registerDigits: Readonly<Record<string, number>> = {
+  'ИНН': 12,
+  'КПП': 9,
+  'ОГРН': 15,
+  'БИК': 9,
+  'Расчётный счёт': 20,
+  'Корреспондентский счёт': 20,
+}
+
+function RegisterValueInput({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) {
+  const limit=registerDigits[label]
+  const digits=(text:string)=>text.replace(/[^0-9]/g,'')
+  return <input aria-label={label} type="text" value={value}
+    maxLength={limit??(label==='Наименование'?100:500)} inputMode={limit?'numeric':undefined}
+    required={label==='Наименование'}
+    onChange={e=>onChange(limit?digits(e.target.value).slice(0,limit):e.target.value)}
+    onPaste={limit?e=>{
+      e.preventDefault()
+      const input=e.currentTarget
+      const start=input.selectionStart??value.length,end=input.selectionEnd??start
+      const insert=digits(e.clipboardData.getData('text')).slice(0,Math.max(0,limit-value.length+end-start))
+      const next=value.slice(0,start)+insert+value.slice(end)
+      onChange(next)
+      requestAnimationFrame(()=>{if(input.isConnected&&document.activeElement===input)input.setSelectionRange(start+insert.length,start+insert.length)})
+    }:undefined}/>
+}
+
 function BlockView({ b }: { b: Block }) {
-  const { p, state, open, save } = useApp()
-  const binding = state.organizationBindings?.find((item) => item.block === b.id)
+  const { p, open, save, base, tell, busy } = useApp()
   const [title, Icon, color] = describe(b)
-  const docs = b.type === 'project' ? p.docs : p.docs.filter((d) => d.blocks.includes(b.id))
+
+  type Register = { values: Record<string,string>; suggestions: Record<string,{source:string;value:string}>; revision:string; confirmed: boolean; archive: {id:string;title:string;sha:string}[] }
+  const [register,setRegister] = useState<Register|null>(null)
+  const [loading,setLoading]=useState(true)
+  useEffect(()=>{
+    let valid=true
+    setRegister(null);setLoading(true)
+    request(base+'/blocks/'+b.id+'/register').then(r=>{if(valid)setRegister(r)}).catch(e=>{if(valid)tell(String(e))}).finally(()=>{if(valid)setLoading(false)})
+    return ()=>{valid=false}
+  },[base,b.id])
+  const types = b.type==='pto' ? ['act','aosr'] : b.type==='supply' ? ['offer'] : []
+  const archived = register?.archive || []
   const related = p.links.filter((l) => [l.from, l.to].includes(b.id))
   return (
     <Modal title={b.name}>
@@ -337,14 +374,6 @@ function BlockView({ b }: { b: Block }) {
             Изменить
           </button>
         </div>
-        {b.type === 'organization' && (
-          <button
-            className="btn registry-entry"
-            onClick={() => open({ type: 'organization-registry', id: b.id })}
-          >
-            <Link2 /> {binding ? 'Посмотреть привязку к реестру' : 'Привязать к реестру организаций'}
-          </button>
-        )}
         {related.length > 0 && (
           <div className="tags">
             {related.map((l) => (
@@ -359,20 +388,28 @@ function BlockView({ b }: { b: Block }) {
             ))}
           </div>
         )}
-        <div className="row">
-          <h3>Документы · {docs.length}</h3>
-          <button className="btn primary" onClick={() => open({ type: 'upload', id: b.id })}>
-            <Upload />
-            Загрузить
-          </button>
-        </div>
-        <div className="surface">
-          {docs.length ? (
-            docs.map((d) => <DocRow key={d.id} d={d} />)
-          ) : (
-            <Empty text="В блоке пока нет документов" />
-          )}
-        </div>
+        {loading&&<small role="status">Подбираю данные по документам…</small>}
+        {register && <form className="stack" onSubmit={async e=>{
+          e.preventDefault()
+          if(await save('/blocks/'+b.id+'/register',{values:register.values,expectedRevision:register.revision})){
+            tell('Данные блока подтверждены')
+            setRegister(await request(base+'/blocks/'+b.id+'/register'))
+          }
+        }}>
+          <div className="row"><h3 className="grow">{b.type==='organization'?'Реквизиты организации':'Данные блока'}</h3>{register.confirmed&&<small>Подтверждено</small>}</div>
+          {Object.entries(register.values).map(([label,value])=><label key={label}>
+            {label}
+            <RegisterValueInput label={label} value={value}
+              onChange={next=>setRegister({...register,confirmed:false,values:{...register.values,[label]:next}})}/>
+            {register.suggestions[label]?.value===value&&<small>{register.confirmed?'Источник · ':'Предложение · '}{register.suggestions[label].source}</small>}
+          </label>)}
+          <button className="btn primary" disabled={busy}><Check/>Подтвердить данные</button>
+        </form>}
+        {types.length>0&&<><h3>Архив сформированных документов</h3>
+          {archived.length===0?<Empty text="Нет сформированных документов"/>:archived.map(d=><button key={d.id} className="btn" onClick={async()=>{
+              try { download(await request(base+'/orders/'+d.id+'/word?sha='+encodeURIComponent(d.sha),'GET',undefined,true), d.title+'.docx') } catch(e){tell(String(e))}
+            }}><Download/>{d.title}</button>)}
+        </>}
       </div>
     </Modal>
   )

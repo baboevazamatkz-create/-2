@@ -257,4 +257,6 @@ def project(con, owner, pid):
     p = apply_local_ai_policy(json.loads(row[0]))
     for doc in p["docs"]:
         describe_source(p, doc)
+    from . import source_scope
+    source_scope.ensure_all(p)
     return p

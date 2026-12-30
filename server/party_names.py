@@ -98,6 +98,20 @@ def exact_identity(value):
     return legal[1][0]," ".join(match["name"][1:-1].casefold().split())
 
 
+def card_identity(value):
+    """Exact whole name of a user-entered organization node.
+    Omitted quotation marks are only a UI spelling variant, never inferred
+    from prose/OCR. Legal form and every letter of the name must agree."""
+    exact=exact_identity(value)
+    if exact:
+        return exact
+    normalized=" ".join(value.split())
+    m=re.fullmatch(r"(?P<kind>"+SHORT+r"|"+LONG+r")\s+(?P<name>[\w .,'’&()/-]{2,120})", normalized,re.I)
+    if not m or re.search(r"\b(?:ООО|АО|ПАО|ЗАО|ОАО|ТОО|ГУП|МУП)\b",m["name"],re.I):
+        return None
+    return exact_identity(m["kind"]+" «"+m["name"].strip()+"»")
+
+
 _OCR_SHORT=r"(?:"+SHORT+r"|[ОO0]{3})"
 _OCR_PAIR=re.compile(r"(?<!\w)(?P<full>"+FULL_NAME+r")\s*[([]?\s*"
                      r"(?P<abbrev>"+_OCR_SHORT+r")\s*(?P<quoted>"+QUOTED+r")",re.I)

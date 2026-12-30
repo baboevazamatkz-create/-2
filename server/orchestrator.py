@@ -243,6 +243,15 @@ def select_form(graph, order):
             and not (graph.p.get("sample") in {"orbit","terminal","handyga"}
                      and graph.p["docs"] and all(d.get("demoSource") for d in graph.p["docs"]))):
         error = "Не найден подтверждённый чистый бланк коммерческого предложения своей организации. Загрузите DOCX с заголовком и полями текста/работ, либо сначала создайте и согласуйте чистый бланк на основе собственной фирменной шапки. Чужой, учебный бланк или письмо-запрос КП не использованы."
+    # An ordinary project with an explicit organization or uploaded project
+    # sources must not silently get a training AOSR/act when no real form
+    # exists. An explicitly selected legacy preview is not an auto-selection.
+    teaching=bool(graph.p.get("sample") in {"orbit","terminal","handyga"} and graph.p["docs"]
+                  and all(d.get("demoSource") for d in graph.p["docs"]))
+    real_context=bool(graph.p.get("own") or any(d.get("scopeExplicit") and not d.get("demoSource") for d in graph.p["docs"]))
+    if (kind in {"aosr","act","offer"} and not selected and not error and not supplied
+            and real_context and not teaching):
+        error="В этом проекте нет подходящего реального бланка запрошенного документа. Загрузите форму в базу организации или знаний. Учебный образец не использован."
     # Real user uploads in a form/knowledge base must not be silently
     # substituted with a training artifact when classification is uncertain.
     # Keep explicitly created teaching examples separate from user projects.
@@ -320,6 +329,9 @@ def select_form(graph, order):
 def assemble(p, order):
     kind = order["type"]
     graph = Evidence(p, order["query"], order["block"], order.get("organization", ""))
+    if order.get("detachedScope"):
+        graph.blocked=True
+        graph.issues.append("Контекст прежнего поручения удалён со схемы. Уточните объект или организацию; ранее созданные файлы сохранены.")
     template, text, error, options = select_form(graph, order)
     template_id = template["id"] if template else ("" if error else "builtin")
     tags = list(dict.fromkeys(TAG.findall(text)))
@@ -425,6 +437,12 @@ def assemble(p, order):
                      version=1,key=key,value=value)] if value else []
 
     def source(key):
+        # Explicit native form role/requisites slots use a user-confirmed
+        # register (never an automatically suggested/unconfirmed card).
+        from . import block_register
+        if template and not template.get("derivedTable") and not template.get("derivedOrder") and key not in ("Адресат","Подписант","Текст письма"):
+            registered=block_register.direct_value(graph,template,key,kind)
+            if registered is not None:return registered
         if template and template.get("derivedOrder"):
             return order_sample.values(graph,template,order,key)
         if layout_only:
@@ -444,7 +462,7 @@ def assemble(p, order):
             # No guessed outgoing number, signer, person or contract amount.
             if key not in correspondence.CONTEXT:
                 return []
-            opts = graph.contractual(key)
+            opts = graph.participants(key) if block_register.participant(graph,key) else graph.contractual(key)
             if key in ("Объект", "Генподрядчик"):
                 card = graph.site if key == "Объект" else graph.company
                 if card and any(
@@ -648,6 +666,22 @@ def assemble(p, order):
             text = text.replace("{{Текст письма}}", LETTER_BODIES[kind])
         else:
             error = "В акте обнаружено поле текста письма. Проверьте назначение формы."
+    # Explicit user assertions are private to this exact draft and physical
+    # form. They do not create or confirm any source record or authorization.
+    from . import draft_chat
+    physical_keys=list(dict.fromkeys(TAG.findall(text)))
+    chat_binding=draft_chat.binding(order,template_id,template["revision"] if template else "",graph.site,graph.company)
+    manual_applied={}
+    if not error and not graph.blocked and order.get("manualBinding")==chat_binding:
+        for key,value in order.get("manualFields",{}).items():
+            if key not in physical_keys or key not in fields or fields[key] or not draft_chat.valid_value(value):
+                continue
+            if key=="Адресат" and recipient.get("provisional") or key=="Подписант" and executive.get("provisional",{}).get("inCell"):
+                continue
+            supplied=request_value(key,value,"Данные пользователя для этого черновика")[0]
+            fields[key]=supplied
+            values[key]=[supplied]
+            manual_applied[key]=value
     missing = [k for k, v in fields.items() if not v]
     pending = []
     for d in graph.pending:
@@ -866,6 +900,12 @@ def assemble(p, order):
     # Even a legacy partial/builtin preview uses empty missing fields.
     # Pending source values remain separately attributed in its advisory
     # registry and, when enabled, the verified Word appendix.
+    chat_fields=draft_chat.field_entries(physical_keys,fields,displayed,
+                    template["tableDerived"].get("fieldMap",[]) if template and template.get("derivedTable") else [],manual_applied)
+    if kind=="correspondence" and fields.get("Текст письма") and order.get("correspondenceText"):
+        for entry in chat_fields:
+            if entry["key"]=="Текст письма":
+                entry["manual"]=True
     body = error if shared_invalid else fill(text, displayed, blank_missing=True)
     if not body:
         body = error
@@ -939,6 +979,10 @@ def assemble(p, order):
         "warnings": warning,
         "conflicts": candidates,
         "missing": missing,
+        "chatFields": chat_fields,
+        "chatBinding": chat_binding,
+        "blankFields": [e for e in chat_fields if not e["filled"]],
+        "manualInput": bool(manual_applied),
         "blocked": blocked,
         "stage": (
             "paused"
@@ -1040,7 +1084,14 @@ def save_order(p, order, key=None):
                     edited=True,
                     omittedTerms=[],
                 )
+        if any(data.get(k)!=saved.get(k) for k in ("query","template","block","organization","record")):
+            saved.pop("manualFields",None);saved.pop("manualBinding",None)
         saved.update(data)
+        for scope_key in list(saved.get("detachedScope",{})):
+            if data.get(scope_key):
+                saved["detachedScope"].pop(scope_key,None)
+        if not saved.get("detachedScope"):
+            saved.pop("detachedScope",None)
         if order.type=="custom" and order_sample.wants(order.query) and not saved.get("orderDate"):
             saved["orderDate"]=order_sample.creation_date(saved)
         if order.type=="correspondence" and not saved.get("letterDate"):

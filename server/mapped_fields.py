@@ -166,7 +166,7 @@ def eligible(template):
             continue
         if key == "Объект" and re.search(r"\b(?:адрес\w*|местоположени\w*)\b", label):
             continue
-        if key in form_fields.ORG_FIELDS and re.search(r"\b(?:представител\w*|реквизит\w*|подпис\w*|адрес\w*)\b", label):
+        if key in form_fields.ORG_FIELDS and re.search(r"\b(?:представител\w*|реквизит\w*|подпис\w*|адрес\w*|директор\w*|банк\w*|инн|кпп|огрн|бик)\b", label):
             continue
         if key == "Протокол" and re.search(r"\bрезультат\w*\b", label):
             continue
@@ -189,10 +189,18 @@ def resolve(graph, template, job, links):
     result = {}
     if graph.blocked or graph.conflicts:
         return result
+    from . import block_register
     for hint in eligible(template):
         key = hint["canonical"]
+        register_field=block_register.hinted_value(graph,hint)
+        if register_field:
+            result[hint["field"]]=register_field
+            continue
         if key in IDENTITY:
             options = _contract(graph, key, template["id"]) or _own_card(graph,key,template["id"])
+            registered = block_register.participant(graph, key)
+            if registered:
+                options = registered
         elif key in WORK and job:
             related = links.get(key, [])
             if key == "Требуется":
@@ -208,4 +216,15 @@ def resolve(graph, template, job, links):
             continue
         if options:
             result[hint["field"]] = options
+    # Role-specific requisites may map to several distinct slots of a complex
+    # original form. Use only an unambiguous labelled, physical output slot.
+    from . import block_register
+    for hint in template['tableDerived'].get('fieldMap',[]):
+        if (hint.get('confidence') not in {'exact','semantic'} or not hint.get('outputSlot')
+                or hint.get('placement')=='label_cell' or not hint.get('canonical')):
+            continue
+        if hint['field'] not in result:
+            options=block_register.hinted_value(graph,hint)
+            if options:
+                result[hint['field']]=options
     return result if not graph.conflicts else {}

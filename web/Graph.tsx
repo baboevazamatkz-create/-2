@@ -33,7 +33,7 @@ import {
   ClipboardCheck,
   Banknote,
 } from 'lucide-react'
-import { type Block, count, describe, useApp, hasSharedSources, sharedOutputBlocked } from './model'
+import { type Block, describe, useApp, hasSharedSources, sharedOutputBlocked } from './model'
 
 type Card = Node<{ b: Block }, 'card'>
 const anchors = ['l', 'r', 't', 'b'] as const
@@ -56,8 +56,6 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
     b = data.b
   const [label, Icon, color] = describe(b)
   const project = b.type === 'project'
-  const docs = project ? p.docs : p.docs.filter((d) => d.blocks.includes(b.id))
-  const pending = docs.filter((d) => d.status === 'review').length
   const text =
     b.type === 'organization'
       ? b.name
@@ -126,11 +124,8 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
                 <>
                   <MapPin />
                   <span className="city">{b.kind}</span>
-                  <i />
                 </>
               )}
-              <FileText />
-              {count(docs.length)}
             </div>
           </div>
         </>
@@ -143,16 +138,7 @@ function CardNode({ data }: { data: NodeProps<Card>['data'] }) {
             <strong>{b.type === 'organization' ? label : b.name}</strong>
           </div>
           <div className="card-desc">{text}</div>
-          <div className="info">
-            <FileText />
-            {count(docs.length)}
-            {pending > 0 && (
-              <span title="Данные не проверены" className="small-pending">
-                <i />
-                {pending} не проверено
-              </span>
-            )}
-          </div>
+
         </>
       )}
     </div>
@@ -442,7 +428,7 @@ function PhoneCards() {
             )}
             <div className="grow">
               <b>{b.type === 'organization' ? label : b.name}</b>
-              <small>{b.type === 'organization' ? b.name : count(docs.length)}</small>
+              <small>{b.type === 'organization' ? b.name : label}</small>
             </div>
             {docs.some((d) => d.status === 'review') && <i aria-label="Не проверено" />}
           </button>

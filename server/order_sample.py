@@ -275,10 +275,25 @@ def derived_layouts(graph,selected=""):
 def request_value(key,value,label):
     return [dict(id="request-"+key,doc="request",ref=label,kind="request",name="Поручение",version=1,key=key,value=value)] if value else []
 
+def nominal_directive(topic):
+    """Draft a minimal directive from an explicit action noun, not a fact.
+    Only unambiguous singular feminine action objects are inflected; names,
+    dates, commission members, mandates and extra duties are never guessed."""
+    m=re.fullmatch(r"(?:о|об)\s+(назначении|создании|проведении|организации|утверждении)\s+([а-яё]{4,}(?:ции|сии))([ \wёЁ.,/-]{0,160})[.!]?",topic,re.I)
+    if not m or re.search(r"\b(?:якобы|не|кроме|если|после|до)\b",topic,re.I):
+        return ""
+    action={"назначении":"Назначить","создании":"Создать","проведении":"Провести",
+            "организации":"Организовать","утверждении":"Утвердить"}[m[1].casefold()]
+    obj=m[2][:-1]+"ю"
+    return (action+" "+obj+m[3]).rstrip(" .")+"."
+
+
 def values(graph,template,order,key):
     topic,body=request_parts(order["query"])
     if key==TOPIC:return request_value(key,topic,"Дословная тема приказа из поручения")
-    if key==BODY:return request_value(key,body,"Дословные распоряжения пользователя, не факт и не изданный приказ")
+    if key==BODY:
+        if body:return request_value(key,body,"Дословные распоряжения пользователя, не факт и не изданный приказ")
+        return request_value(key,nominal_directive(topic),"Черновой пункт из явно заданной темы; не изданный приказ")
     if key==DATE:return request_value(key,order.get("orderDate",""),"Дата создания черновика · местное время")
     if key==SIGNER:
         executive=letter_signatory.executive(graph,template,allow_pending=False)

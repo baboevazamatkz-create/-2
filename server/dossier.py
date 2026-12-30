@@ -84,6 +84,11 @@ def delivery_index(p, draft):
                 "ref": quote["location"], "text": quote["text"], "sha256": quote["text_digest"],
             })
     for field in draft.get("linkEvidence", []):
+        # Recipient/signatory may be explicitly supplied by the requester.
+        # This evidence is retained in the manifest but is not a source
+        # document or a revocable library grant (same rule as fields above).
+        if field["doc"] == "request":
+            continue
         add(
             field["doc"],
             (

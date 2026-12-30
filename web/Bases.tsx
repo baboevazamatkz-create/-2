@@ -90,22 +90,20 @@ export function Bases() {
   const [selected, select] = useState('project')
   const [kind, setKind] = useState('')
   const [status, setStatus] = useState('')
-  const [blockFilter, setBlockFilter] = useState('')
   const [ownChoice, setOwnChoice] = useState('')
   const eligibleOwn = p.blocks.filter(b=>b.type==='organization' && state.roles.includes(b.kind))
   const shared = (state.sharedSources || []).filter(d => d.available)
   const items = p.docs.filter(d => d.scope === selected)
   const sharedItems = shared.filter(d => d.scope === selected)
   const kinds = [...new Set([...items,...sharedItems].map(d=>d.kind))].sort((a,b)=>(state.kinds[a]||a).localeCompare(state.kinds[b]||b,'ru'))
-  const files = items.filter(d=>(!kind||d.kind===kind)&&(!status||d.status===status)&&(!blockFilter||d.blocks.includes(blockFilter)))
-  const sharedFiles = sharedItems.filter(d=>(!kind||d.kind===kind)&&(!status||status==='confirmed')&&(!blockFilter||d.blocks.includes(blockFilter)))
+  const files = items.filter(d=>(!kind||d.kind===kind)&&(!status||d.status===status))
+  const sharedFiles = sharedItems.filter(d=>(!kind||d.kind===kind)&&(!status||status==='confirmed'))
   const activeJobs = uploads.filter(j=>j.project===p.id && (j.status==='queued'||j.status==='processing'))
   const loading = (scope:string) => activeJobs.some(j=>j.scope === scope)
   const visibleJobs = activeJobs.filter(j=>j.scope===selected || !j.scope)
   const errors = uploads.filter(j=>j.project===p.id && j.status==='failed' && (j.scope||'project')===selected)
-  const blockFor = (scope:string) => p.blocks.find(b=>scope==='knowledge'?b.type==='knowledge':scope==='organization'?b.id===(p.own||'company'):b.type==='object')?.id||p.blocks[0].id
-  const choose = (key:string) => { if(key!==selected){select(key);setKind('');setStatus('');setBlockFilter('')} }
-  const upload = (key:string) => {choose(key);open({type:'upload',id:blockFor(key),scope:key})}
+  const choose = (key:string) => { if(key!==selected){select(key);setKind('');setStatus('')} }
+  const upload = (key:string) => {choose(key);open({type:'upload',scope:key})}
   const current=bases.find(b=>b.key===selected)!
   return <section className="page bases-page" aria-label="Три базы">
     <div className="content bases-workspace">
@@ -137,7 +135,6 @@ export function Bases() {
       <div className="register-filters">
         <select aria-label="Вид документа" value={kind} onChange={e=>setKind(e.target.value)}><option value="">Все виды</option>{kinds.map(k=><option value={k} key={k}>{state.kinds[k]||k}</option>)}</select>
         <select aria-label="Статус документа" value={status} onChange={e=>setStatus(e.target.value)}><option value="">Все статусы</option><option value="confirmed">Проверен</option><option value="review">Не проверен</option><option value="rejected">Отклонён</option></select>
-        {selected==='project'&&<select aria-label="Блок проекта" value={blockFilter} onChange={e=>setBlockFilter(e.target.value)}><option value="">Все блоки</option>{p.blocks.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select>}
       </div>
       {errors.map(job=><div className="base-load-error" key={job.id} role="alert"><AlertCircle size={16}/><span>{job.name} · {job.error||'Ошибка загрузки'}</span><button className="icon" aria-label="Скрыть ошибку загрузки" onClick={()=>dismissFailedUpload(job.id)}><X size={16}/></button></div>)}
       {visibleJobs.length>0&&<div className="base-upload-jobs" aria-label="Загрузка документов">

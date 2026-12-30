@@ -18,6 +18,7 @@ import {
   AppContext,
   labMode,
   hasSharedSources,
+  sharedOutputBlocked,
   describe,
   download,
   nav,
@@ -29,6 +30,7 @@ import {
   type Page,
   type Layer,
   type ChatTurn,
+  type Outcome,
   type Context,
   type UploadJob,
 } from './model'
@@ -171,6 +173,7 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
   type PendingUpload = { job: UploadJob; file: File }
   const uploadQueue = useRef<PendingUpload[]>([])
   const activeState = useRef(state)
+  const receiptVersions = useRef<Record<string,number>>({})
   activeState.current = state
   const queueSession = useRef(sessionKey())
   useEffect(() => {
@@ -357,15 +360,73 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
     if (hasSharedSources(state)) privateChatProjects.current.add(project)
     append({pending:true})
     if (!stayInDraft) setLayers([])
+    let receiving = true
+    const sameSession = () => live.current && sessionKey() === issuedSession
+    const applyState = (next: State) => {
+      if (!sameSession()) return
+      if (activeState.current.project.id === project && next.project.id === project
+        && activeState.current.project.version <= next.project.version) activeState.current = next
+      setState(prev => prev.project.id !== project || next.project.id !== project
+        || prev.project.version > next.project.version ? prev : next)
+    }
+    type Recovered = {result:Outcome,version:number}
+    const checkReceipt = async (): Promise<Recovered | undefined> => {
+      if (!sameSession()) return
+      try {
+        const receipt = await request(base + '/command-result/' + id)
+        if (receipt.state === 'done' && receipt.result && Number.isInteger(receipt.version) && sameSession())
+          return {result:receipt.result as Outcome,version:receipt.version as number}
+      } catch { /* Transient status failure is not a second execution. */ }
+    }
+    const recover = async (): Promise<{recovered: Recovered}> => {
+      while (receiving && sameSession()) {
+        await new Promise(resolve=>window.setTimeout(resolve, 2000))
+        if (!receiving || !sameSession()) break
+        const result = await checkReceipt()
+        if (result && receiving && sameSession()) return {recovered:result}
+      }
+      return new Promise(()=>{})
+    }
+    const showRecovered = async ({result,version}: Recovered) => {
+      receiptVersions.current[project]=Math.max(receiptVersions.current[project]||0,version)
+      // Update the workspace before enabling a second command. Otherwise the
+      // next quick follow-up could submit the obsolete project version.
+      try { applyState(await request('/workspace','GET',undefined,false,12_000)) }
+      catch { /* Receipt itself is authoritative; no second execution. */ }
+      append({pending:false,result,notice:'Результат поручения получен с сервера.'})
+    }
     try {
-    let failure = 'Не удалось выполнить поручение. Повторите попытку.'
     const previous = chats[project]?.at(-1)?.result?.context
-    const next = await save(externalChannel?'/integrations/command':'/command', { query, task, proposal, formChoice, context: previous || undefined, automatic: true, version: p.version, ...(externalChannel?{channel:externalChannel,authorizeQueryTransfer:true}:{}) }, 'POST', (message) => {failure=message}, true)
-    const result = next?.result
-    if (!next || !result) {
-      append({pending:false,error:failure})
+    const draftContext = chats[project]?.at(-1)?.result?.draftContext
+    const pending = request(base+(externalChannel?'/integrations/command':'/command'), 'POST',
+      { query, task, proposal, formChoice, context: previous || undefined, automatic: true,
+        chatOutput: !stayInDraft, draftContext: draftContext || undefined,
+        requestId:id, version:Math.max(p.version,receiptVersions.current[project]||0,
+          activeState.current.project.id===project?activeState.current.project.version:0),
+        ...(externalChannel?{channel:externalChannel,authorizeQueryTransfer:true}:{}) })
+      .then((next:State)=>({next})).catch((error:unknown)=>({error}))
+    const outcome = await Promise.race([pending,recover()])
+    receiving = false
+    if ('recovered' in outcome) {
+      await showRecovered(outcome.recovered)
       return
     }
+    if ('error' in outcome) {
+      // A lost response may already have committed. Never blindly resend.
+      const recovered=await checkReceipt()
+      if (recovered) await showRecovered(recovered)
+      else append({pending:false,error:outcome.error instanceof Error ? outcome.error.message : 'Ответ не получен. Проверьте список поручений.'})
+      return
+    }
+    const next=outcome.next
+    const result = next?.result
+    if (!next || !result) {
+      const recovered=await checkReceipt()
+      if (recovered) await showRecovered(recovered)
+      else append({pending:false,error:'Ответ не получен. Проверьте список поручений.'})
+      return
+    }
+    applyState(next)
     const externalNotice=next.external ? ({validated:"Предложение внешней модели проверено ядром.",not_needed:"Задача решена ядром без внешнего запроса.",fallback:"Модель не дала допустимое предложение; использован локальный путь."} as Record<string,string>)[next.external.status] : undefined
     append({pending:false,result,notice:externalNotice})
     const draft = next.project.drafts.find(d => d.id === result.draft)
@@ -379,7 +440,48 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
         append({notice:ok ? 'Файл передан браузеру для скачивания.' : 'Не удалось скачать файл. Откройте текущую редакцию черновика и повторите попытку.'})
       }
     }
-    } finally { chatRunning.current = false; if (live.current) setChatBusy(false) }
+    } catch (err) {
+      append({pending:false,error:err instanceof Error ? err.message : 'Не удалось выполнить поручение. Проверьте список поручений.'})
+    } finally { receiving=false; chatRunning.current = false; if (live.current) setChatBusy(false) }
+  }
+  // The inline form choice uses the same authorized, versioned edit as the
+  // advanced editor, followed by an ordinary command for this draft. A fresh
+  // server-issued chat receipt is required before exposing a new Word/reply.
+  const chooseDraftForm: Context['chooseDraftForm'] = async (draftId, templateId) => {
+    if (busy || chatRunning.current || sharedOutputBlocked(state)) return
+    const draft = p.drafts.find(d=>d.id===draftId)
+    const template = draft?.templates.find(t=>t.id===templateId)
+    if (!draft || !template || draft.stage==='paused' || draft.artifact.sha256) return
+    const issuedSession = sessionKey(), project = p.id
+    chatRunning.current=true
+    setChatBusy(true)
+    let next: State | undefined
+    try {
+      next=await save('/orders?key='+encodeURIComponent(draftId)+'&version='+p.version, {
+        type:draft.type,query:draft.query,template:template.id,record:draft.record,
+        block:draft.block,selections:draft.selections,organization:draft.organization,
+        partial:draft.partial,authority:draft.authority,
+        ...(draft.type==='correspondence'?{correspondenceText:draft.correspondenceText||'',templateRevision:template.revision||''}:{})
+      })
+    } finally {
+      chatRunning.current=false
+      if (live.current) setChatBusy(false)
+    }
+    if (!next || !live.current || sessionKey()!==issuedSession || activeState.current.project.id!==project || next.project.id!==project) return
+    const changed=next.project.drafts.find(d=>d.id===draftId)
+    if (!changed || changed.activeTemplate!==template.id) { tell('Форма больше недоступна. Повторите поручение.'); return }
+    // Do not use the pre-edit project revision in the follow-up request.
+    receiptVersions.current[project]=Math.max(receiptVersions.current[project]||0,next.project.version)
+    if (activeState.current.project.version<=next.project.version) activeState.current=next
+    // With a selected stationery and no text, retry the original creation
+    // question to give the existing drafting pipeline a chance to write it.
+    // Every other case retries only this explicit draft, without granting
+    // permission to create a partial document or changing its scope.
+    if (changed.type==='correspondence' && !changed.correspondenceText && next.project.activeTask===draftId) {
+      await command(changed.query)
+    } else {
+      await command('Повтори сборку',draftId)
+    }
   }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
@@ -394,7 +496,7 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
   const connected = (v: boolean) =>
     setState((prev) => (prev.project.id === p.id ? { ...prev, connected: v } : prev))
   const setChatText: Context['setChatText'] = (value) => setDraftTexts(old => ({ ...old, [p.id]: typeof value === 'function' ? value(old[p.id] || '') : value }))
-  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, busy: !!busy, uploads, enqueueUploads, dismissFailedUpload }
+  const value = { chat: chats[p.id] || [], chatBusy, chatText: draftTexts[p.id] || '', setChatText, connected, state, p, base, page, go, open, close, tell, save, file, command, chooseDraftForm, busy: !!busy, uploads, enqueueUploads, dismissFailedUpload }
   return (
     <AppContext.Provider value={value}>
       <div className={'app ' + (toggle ? 'toggled' : '')}>
