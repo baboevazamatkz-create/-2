@@ -219,6 +219,9 @@ async def invalid(request, exc):
 
 
 def store(con, owner, p):
+    from . import source_scope
+    source_scope.ensure_all(p)
+    source_scope.restore_drafts(p)
     p["version"] += 1
     con.execute(
         "UPDATE projects SET state=?,name=? WHERE id=? AND owner=?",
@@ -606,6 +609,7 @@ def snapshot_for(owner, p):
 
 
 def bind_own_organization(con, owner, p, key):
+    from . import source_scope
     block = find(p["blocks"], key)
     require(block["type"] == "organization" and block["kind"] in graph.ROLES,
             "Выберите организацию проекта")
@@ -618,7 +622,8 @@ def bind_own_organization(con, owner, p, key):
         # base. Never transfer a participant's file, a shared source, or demo material.
         if (doc["scope"] == "organization" and doc.get("scopeExplicit")
                 and not doc.get("demoSource") and not doc.get("shared")
-                and set(doc["blocks"]) == {root}):
+                and set(doc["blocks"]) == {root}
+                and not source_scope.unresolved(p,doc)):
             attach(p, doc, [root, key])
             shared_library.revoke_source_doc(con, owner, p["id"], doc["id"])
             collaboration_sources.revoke_doc(con, owner, p["id"], doc["id"])
@@ -637,11 +642,19 @@ def choose_own_organization(pid: str, key: graph.Key, owner: Owner, background: 
 @app.delete(BASE + "/blocks/{key}")
 def remove(pid: str, key: str, owner: Owner):
     with edit(owner, pid) as (con, p):
-        organizations.before_card_remove(con, owner, p, key)
+        require(key != p.get("own"), "Нельзя удалить свою организацию")
+        require(find(p["blocks"],key)["type"] != "project", "Нельзя удалить проект с холста")
+        # Explicit deletion of a non-own diagram card also removes its
+        # registry binding and revokes card-dependent grants, never the
+        # registered identity or local source bytes.
+        if organizations.current(con, owner, pid, key):
+            source_scope.revoke_identity(p,key)
+            organizations.unbind(con, owner, p, key, p["version"])
+        collaboration_sources.revoke_block(con, owner, p, key)
         graph.remove_block(p, key)
         shared_library.revoke_for_unbind(con, owner, pid, key)
         collaboration.revoke_for_unbind(con, owner, pid, key)
-        collaboration_sources.revoke_block(con, owner, p, key)
+        collaboration_sources.revoke_inactive(con,owner,p)
     return snapshot_for(owner, p)
 
 
@@ -694,6 +707,9 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
     # Reject an already impossible upload before spending minutes on OCR.
     # add_document still rechecks quota and graph placement transactionally.
     require(not block or any(b["id"] == block for b in p["blocks"]), "Выберите существующий блок")
+    from . import source_scope
+    requested_context=source_scope.descriptor(next(b for b in p["blocks"] if b["id"]==block),p["blocks"]) if block and block!=p["blocks"][0]["id"] else None
+    original_blocks=p["blocks"]
     require(len(p["docs"]) < 100 and sum(d["size"] for d in p["docs"]) + len(data) <= 150 * 1024 * 1024,
             "Лимит тестового проекта — 100 файлов и 150 МБ")
     with workers:
@@ -706,30 +722,44 @@ def upload(pid: str, file: UploadFile, owner: Owner, background: BackgroundTasks
             "Этот оригинал уже подключён из библиотеки",
             409,
         )
-        blocks = (
-            [block]
-            if block
-            else graph.suggest(p, name, "\n".join(l["text"] for l in parsed["lines"]))
-        )
+        from . import source_scope
         parsed["readerVersion"] = reread.READER_VERSION
         parsed["scopeExplicit"] = bool(scope)
         if scope:
             parsed["scope"] = scope
-            # Role labels on a blank form are field names, not ownership links.
-            if not block and scope in ("organization", "knowledge"):
-                if scope == "knowledge":
-                    targets = [b["id"] for b in p["blocks"] if b["type"] == "knowledge"]
-                elif p.get("own"):
-                    targets = [p["own"]]
-                else:
-                    targets = [
-                        b["id"]
-                        for b in p["blocks"]
-                        if b["type"] == "organization" and b["kind"] == "Генподрядчик"
-                    ]
-                blocks = [p["blocks"][0]["id"]] + (targets if len(targets) == 1 else [])
+        # Explicit legacy block requests express semantic context. Actual
+        # three-base uploads are independent from participant/department cards.
+        if block and any(b["id"] == block for b in p["blocks"]):
+            blocks=[block]
+        elif block:
+            blocks=[p["blocks"][0]["id"]]
+        elif scope:
+            # If a unique site disappeared during long OCR, retain its
+            # semantic identity as a detached source rather than silently
+            # assigning the original to a different newly created site.
+            initial=p.copy()
+            initial["blocks"]=original_blocks
+            chosen=source_scope.base_targets(initial,scope,parsed)
+            old_targets=[source_scope.descriptor(b,original_blocks) for b in original_blocks
+                         if b["id"] in chosen and b["type"]!="project"]
+            blocks=[p["blocks"][0]["id"]]+[match["id"] for target in old_targets if (match:=source_scope._match(target,p["blocks"]))]
+
+        else:
+            # The chat attachment path still infers the destination base,
+            # but old diagram suggestions are classification only, not links.
+            inferred=dict(parsed,name=name,blocks=graph.suggest(p,name,"\n".join(l["text"] for l in parsed["lines"])))
+            from .documents import describe_source
+            describe_source(p,inferred)
+            parsed["scope"],parsed["kind"]=inferred["scope"],inferred["kind"]
+            blocks=source_scope.base_targets(p,parsed["scope"],parsed)
         doc, created = add_document(p, name, data, parsed, blocks)
         if created:
+            if not block and scope and old_targets:
+                doc["sourceContext"]={"schema":1,"base":doc["scope"],"root":True,"targets":old_targets}
+                source_scope.refresh(p,doc)
+            if requested_context and not any(b["id"]==block and source_scope.identity(b)==source_scope._target_key(requested_context) for b in p["blocks"]):
+                doc["sourceContext"]={"schema":1,"base":doc["scope"],"root":False,"targets":[requested_context]}
+                source_scope.refresh(p,doc)
             con.execute("INSERT INTO files VALUES (?,?,?)", (pid, doc["id"], data))
     if created:
         background.add_task(provisional.prewarm, owner, pid, doc["id"], doc["revision"])

@@ -386,7 +386,11 @@ class Evidence:
             self.blocked = True
             self.issues.append("Объект в поручении и выбранная карточка не совпадают либо название неизвестно")
         approved = {d["id"] for d in confirmed(p)}
+        from . import source_scope
         for d in p["docs"]:
+            if not source_scope.eligible(p,d):
+                self.excluded.append(d)
+                continue
             attached = set(d["blocks"])
             here = attached & sites
             owners = attached & companies

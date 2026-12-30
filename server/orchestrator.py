@@ -329,6 +329,9 @@ def select_form(graph, order):
 def assemble(p, order):
     kind = order["type"]
     graph = Evidence(p, order["query"], order["block"], order.get("organization", ""))
+    if order.get("detachedScope"):
+        graph.blocked=True
+        graph.issues.append("Контекст прежнего поручения удалён со схемы. Уточните объект или организацию; ранее созданные файлы сохранены.")
     template, text, error, options = select_form(graph, order)
     template_id = template["id"] if template else ("" if error else "builtin")
     tags = list(dict.fromkeys(TAG.findall(text)))
@@ -1084,6 +1087,11 @@ def save_order(p, order, key=None):
         if any(data.get(k)!=saved.get(k) for k in ("query","template","block","organization","record")):
             saved.pop("manualFields",None);saved.pop("manualBinding",None)
         saved.update(data)
+        for scope_key in list(saved.get("detachedScope",{})):
+            if data.get(scope_key):
+                saved["detachedScope"].pop(scope_key,None)
+        if not saved.get("detachedScope"):
+            saved.pop("detachedScope",None)
         if order.type=="custom" and order_sample.wants(order.query) and not saved.get("orderDate"):
             saved["orderDate"]=order_sample.creation_date(saved)
         if order.type=="correspondence" and not saved.get("letterDate"):

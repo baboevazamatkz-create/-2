@@ -304,18 +304,24 @@ def describe_source(p, d):
 
 def series(p, d):
     # Only like-for-like sources in the same responsibility area can replace one another.
-    targets = tuple(
-        sorted(
-            b["id"]
-            for b in p["blocks"]
-            if b["id"] in d["blocks"]
-            and (
-                b["type"] in SITES
-                or b["type"] == "organization"
-                and d.get("scope") == "organization"
+    from . import source_scope
+    context=d.get("sourceContext")
+    if context:
+        targets=tuple(sorted(
+            (t["type"],t["kind"],source_scope._name(t["name"]),t.get("originalCard","") if t.get("ambiguous") else "")
+            for t in context["targets"]
+            if t["type"] in SITES or t["type"]=="organization" and d.get("scope")=="organization"
+        ))
+    else:
+        targets = tuple(
+            sorted(
+                (b["type"],b.get("kind",""),source_scope._name(b["name"]),
+                 b["id"] if sum(source_scope.identity(a)==source_scope.identity(b) for a in p["blocks"])>1 else "")
+                for b in p["blocks"]
+                if b["id"] in d["blocks"]
+                and (b["type"] in SITES or b["type"]=="organization" and d.get("scope")=="organization")
             )
         )
-    )
     return (d["name"], d.get("scope"), d.get("kind"), targets)
 
 
@@ -347,7 +353,8 @@ def attach(p, doc, ids):
         doc.pop("letterDerived", None)
         doc.pop("tableDerived", None)
         doc.pop("orderDerived", None)
-    doc["blocks"] = list(dict.fromkeys(ids))
+    from . import source_scope
+    source_scope.set_targets(p,doc,ids)
 
 
 class Placement(Model):
@@ -502,6 +509,7 @@ def review(p, key, decision, role):
             "kind",
             "scope",
             "blocks",
+            "sourceContext",
             "facts",
             "slots",
             "formProfile",
@@ -590,10 +598,11 @@ def review(p, key, decision, role):
 
 
 def confirmed(p):
+    from . import source_scope
     replaced = {d.get("replaces") for d in p["docs"]}
     seen = set()
     for d in p["docs"]:
-        if d["status"] != "confirmed" or d["id"] in replaced:
+        if d["status"] != "confirmed" or d["id"] in replaced or not source_scope.eligible(p,d):
             continue
         key = series(p, d)
         if key in seen and d.get("kind") in ("other", "record", "estimate", None):

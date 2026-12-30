@@ -141,7 +141,7 @@ test('После проверки реквизитов схема заполня
     buffer: Buffer.from('Заказчик: Тестовая компания\nОбъект: Участок Б\nПоставщик: Лишний блок'),
   })
   await openUploadedReview(page,'договор.txt')
-  await expect(page.getByRole('dialog')).toContainText('Связать организации')
+  await expect(page.getByRole('dialog')).toContainText('Создать карточки организаций')
   await page.getByTitle('Отклонить поле').last().click()
   await btn(page, 'Подтвердить данные').click()
   await btn(page, 'Схема проекта').click()

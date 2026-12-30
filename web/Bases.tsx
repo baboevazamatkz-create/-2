@@ -102,16 +102,8 @@ export function Bases() {
   const loading = (scope:string) => activeJobs.some(j=>j.scope === scope)
   const visibleJobs = activeJobs.filter(j=>j.scope===selected || !j.scope)
   const errors = uploads.filter(j=>j.project===p.id && j.status==='failed' && (j.scope||'project')===selected)
-  // The source library is not attached to a visible diagram card. Keep the
-  // existing internal evidence scope when the object is unambiguous; never
-  // silently assign a source to the first of multiple construction objects.
-  const blockFor = (scope:string) => {
-    const objects=p.blocks.filter(b=>b.type==='object')
-    if(scope==='project') return objects.length===1?objects[0].id:p.blocks.find(b=>b.type==='project')?.id||p.blocks[0].id
-    return p.blocks.find(b=>scope==='knowledge'?b.type==='knowledge':b.id===(p.own||'company'))?.id||p.blocks[0].id
-  }
   const choose = (key:string) => { if(key!==selected){select(key);setKind('');setStatus('')} }
-  const upload = (key:string) => {choose(key);open({type:'upload',id:blockFor(key),scope:key})}
+  const upload = (key:string) => {choose(key);open({type:'upload',scope:key})}
   const current=bases.find(b=>b.key===selected)!
   return <section className="page bases-page" aria-label="Три базы">
     <div className="content bases-workspace">

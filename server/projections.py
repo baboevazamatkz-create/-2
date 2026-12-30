@@ -38,6 +38,7 @@ def fingerprint(p):
                 d["kind"],
                 d["scope"],
                 d["blocks"],
+                d.get("sourceContext"),
                 d.get("replaces"),
             )
             for d in p["docs"]
