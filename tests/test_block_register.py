@@ -96,6 +96,21 @@ class BlockRegister(unittest.TestCase):
         self.assertIn("ИНН: 7701234567",value("Реквизиты организации","Реквизиты организации","correspondence")[0]["value"])
         self.assertEqual(value("Реквизиты","ИНН"),[])
 
+    def test_verified_role_label_falls_back_until_register_is_confirmed(self):
+        self.create("client","Заказчик","ООО «Парус»")
+        raw=("Договор: Д-601\nГенподрядчик: Фиктивный Маяк\nЗаказчик: ООО «Парус»\n"
+             "Реквизиты заказчика: БИН 000000000007\nОбъект: Объект Берег\n").encode()
+        upload(self.c,self.p,"Договор.txt",raw,"project","site","contract")
+        p=self.c.get("/api/workspace").raise_for_status().json()["project"]
+        def value(p,label):
+            graph=Evidence(p,"")
+            return block_register.direct_value(graph,{"slots":[{"key":"Реквизиты","label":label,"raw":label}]},"Реквизиты","offer")
+        self.assertEqual(value(p,"Реквизиты заказчика")[0]["value"],"БИН 000000000007")
+        self.assertEqual(value(p,"Реквизиты генподрядчика"),[])
+        self.assertEqual(value(p,"ИНН заказчика"),[])
+        p=self.confirm("client")
+        self.assertEqual(value(p,"Реквизиты заказчика"),[])
+
     def test_archive_type_and_explicit_assignment(self):
         blocks=[dict(id='a',type='pto'),dict(id='s',type='supply')]
         order=dict(id='x',type='custom',query='Составь акт испытаний',artifact={'sha256':'ok'})

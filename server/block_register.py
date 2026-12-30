@@ -246,7 +246,31 @@ def direct_value(graph,template,key,kind):
     roles=participant_roles(label)
     qualifier=re.search(r"\b(?:директор\w*|представител\w*|адрес\w*|банк\w*|реквизит\w*|инн|кпп|огрн|бик|счет\w*|счёт\w*)\b|\b[рк]/с\b",label,re.I)
     if qualifier:
-        return hinted_value(graph,{"label":label,"participantRoles":roles,"canonical":key}) if len(roles)==1 else []
+        if len(roles)!=1:return []
+        b=role_block(graph,roles[0])
+        if not b:return []
+        entry=hinted_value(graph,{"label":label,"participantRoles":roles,"canonical":key})
+        if entry or current(graph.p,b):
+            # An explicitly confirmed register, including a deliberate empty
+            # field, is authoritative for this role.
+            return entry
+        # Preserve previously verified, role-labelled document requisites
+        # while the participant register has not yet been confirmed. Generic
+        # company names, bank values for other parties, and unlabeled values
+        # cannot enter this field.
+        if key=="Реквизиты" and re.search(r"реквизит\w*",label,re.I):
+            candidates=[]
+            docs={d["id"]:d for d in graph.docs}
+            for value in graph._document_participants(key):
+                doc=docs.get(value.get("doc"),{})
+                if not value.get("original") or value.get("effective")!="confirmed":continue
+                line=next((r["text"] for r in doc.get("lines",[]) if r["ref"]==value.get("ref")),"")
+                pair=re.fullmatch(r"(.{1,80}?)\s*[:=|]\s*(.+)",line)
+                if (pair and participant_roles(pair[1])==roles and re.search(r"реквизит\w*",pair[1],re.I)
+                    and pair[2].strip()==value.get("value")):
+                    candidates.append(value)
+            return candidates
+        return []
     return participant(graph,key) or None
 
 
