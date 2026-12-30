@@ -1006,7 +1006,32 @@ def set_local_setting(pid, data, owner, request, key):
     return snapshot_for(owner, p)
 
 
-def visual_technical_command(pid, data, owner, request, intent):
+def _capture_language_basis(con, owner, p):
+    """Snapshot the owner-local project and live grants before the first LLM."""
+    role=con.execute("SELECT role FROM owners WHERE id=?",(owner,)).fetchone()
+    require(role,"Войдите в аккаунт",401)
+    view=shared_library.project_view(con,owner,p,strict=False)
+    return dict(version=p["version"],role=role[0],sharedContext=view["sharedContext"],
+                sharedIncomplete=view["sharedIncomplete"])
+
+
+def _check_language_basis(con, owner, p, request, basis):
+    if basis is None:
+        return
+    require(p["version"]==basis["version"] and p.get("localPlanner"),
+            "Проект или настройка изменились. Повторите поручение.",409)
+    role=con.execute("SELECT role FROM owners WHERE id=?",(owner,)).fetchone()
+    require(role and role[0]==basis["role"],"Права или роль изменились. Повторите поручение.",409)
+    if auth.MODE=="account":
+        token=request.headers.get("authorization","")
+        require(token.startswith("Bearer ") and auth.session_identity(token[7:])==owner,
+                "Войдите в аккаунт",401)
+    view=shared_library.project_view(con,owner,p)
+    require(not basis["sharedIncomplete"] and view["sharedContext"]==basis["sharedContext"],
+            "Общие основания изменились. Повторите поручение.",409)
+
+
+def visual_technical_command(pid, data, owner, request, intent, *, language_basis=None):
     """Read one automatically targeted PDF page without a DB writer lock.
 
     Existing questions/drafts retain the normal workflow; only an explicit
@@ -1024,6 +1049,7 @@ def visual_technical_command(pid, data, owner, request, intent):
     with database() as con:
         con.execute("BEGIN")
         p=project(con,owner,pid)
+        _check_language_basis(con,owner,p,request,language_basis)
         require(data.version is None or p["version"]==data.version,"Проект изменился. Обновите страницу.",409)
         view=shared_library.project_view(con,owner,p)
         selection=technical_pages.select(workflow.search_graph(view,query))
@@ -1053,6 +1079,7 @@ def visual_technical_command(pid, data, owner, request, intent):
     else:answer,sources=technical_pages.describe_failure(selection)
     result=workflow.Result(kind="clarify",intent="search",answer=answer,sources=sources,method=technical_pages.METHOD)
     with edit(owner,pid) as (con,p):
+        _check_language_basis(con,owner,p,request,language_basis)
         require(p["version"]==basis_version,"Проект изменился. Повторите поручение.",409)
         if auth.MODE=="account":
             token=request.headers.get("authorization","")
@@ -1108,9 +1135,13 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     from . import chat_ai
     with local_intent.interactive_budget(data.requestId is not None):
         with database() as con:
+            con.execute("BEGIN")
             p = project(con, owner, pid)
             require(data.version is None or p["version"] == data.version,
                     "Проект изменился. Обновите страницу.", 409)
+            language_basis = (_capture_language_basis(con,owner,p)
+                              if p.get("localPlanner") and data.automatic and not
+                              (data.task or data.proposal or data.formChoice) else None)
         # A draft completion is an explicit, local user assertion, not a
         # free-language query to be rewritten by a model. Exact spelling/word
         # order normalization is also cheap and precedes the optional model.
@@ -1124,24 +1155,27 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             plan=chat_ai.plan(p,data.model_copy(update={"query":normalized}))
         else:
             plan=chat_ai.plan(p,data)
-        if plan.query != data.query:
-            # Bind AI interpretation to exactly the snapshot used for context.
+        if plan.attempted or plan.query != data.query or plan.context != data.context:
+            # A field-only model proposal can keep the query unchanged.
+            # Bind every attempted interpretation to its pre-model snapshot.
             data = data.model_copy(update={"query": plan.query, "context": plan.context,
                                            "version": p["version"]})
         with chat_ai.route(plan.route,plan.model):
             result = _command(pid, data, owner, request,
-                              language_mentions=plan.mentions, language_attempted=plan.attempted)
+                              language_mentions=plan.mentions, language_attempted=plan.attempted,
+                              language_basis=language_basis if plan.attempted else None)
         return chat_ai.present(result, plan)
 
 
 def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
-             allow_local_llm=True, language_mentions=(), language_attempted=False):
+             allow_local_llm=True, language_mentions=(), language_attempted=False, language_basis=None):
     query = data.query.strip()
     # When the project predates own-organization binding, recover it from the
     # unique selected role and redundant evidence instead of rejecting every task.
     with database() as con:
         con.execute("BEGIN IMMEDIATE")
         identity_project = project(con, owner, pid)
+        _check_language_basis(con,owner,identity_project,request,language_basis)
         require(data.version is None or identity_project["version"] == data.version,
                 "Проект изменился. Обновите страницу.", 409)
         role = con.execute("SELECT role FROM owners WHERE id=?", (owner,)).fetchone()[0]
@@ -1150,6 +1184,11 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             bind_own_organization(con, owner, identity_project, key)
             store(con, owner, identity_project)
             data = data.model_copy(update={"version": identity_project["version"]})
+            if language_basis is not None:
+                # The only permitted version change is this server-owned
+                # migration after the original plan basis was checked.
+                language_basis=dict(language_basis,version=identity_project["version"])
+                _check_language_basis(con,owner,identity_project,request,language_basis)
         from . import draft_chat
         draft_plan=draft_chat.prepare(identity_project,data,query)
         # Interpret user language centrally. Explicit approvals, actions and
@@ -1165,6 +1204,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                 data=data.model_copy(update={"query":query})
     if draft_plan is not None:
         with edit(owner,pid) as (con,p):
+            _check_language_basis(con,owner,p,request,language_basis)
             require(data.version is None or p["version"]==data.version,"Проект изменился. Обновите страницу.",409)
             view=shared_library.project_view(con,owner,p)
             result=draft_chat.reply(con,p,view,data,draft_plan)
@@ -1178,6 +1218,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         # Explicit contextual references cannot fall through to a broad search,
         # draft action or model. Revalidate the exact owner-local source receipt.
         with edit(owner, pid) as (con, p):
+            _check_language_basis(con,owner,p,request,language_basis)
             require(data.version is None or p["version"] == data.version,
                     "Проект изменился. Обновите страницу.", 409)
             view = shared_library.project_view(con, owner, p)
@@ -1195,11 +1236,12 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             remember_command_result(p,data,result,view)
         return dict(**snapshot_for(owner, p), result=result.model_dump())
     intent, method = workflow.interpret(data.query, data.proposal)
-    visual=visual_technical_command(pid,data,owner,request,intent)
+    visual=visual_technical_command(pid,data,owner,request,intent,language_basis=language_basis)
     if visual is not None:return visual
     with database() as con:
         con.execute("BEGIN")
         p = project(con, owner, pid)
+        _check_language_basis(con,owner,p,request,language_basis)
         require(
             data.version is None or p["version"] == data.version,
             "Проект изменился. Обновите страницу.",
@@ -1297,6 +1339,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         with database() as con:
             con.execute("BEGIN")
             current = project(con, owner, pid)
+            _check_language_basis(con,owner,current,request,language_basis)
             require(
                 current["version"] == basis_version
                 and current.get("localExcerpt")
@@ -1328,6 +1371,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         else None
     )
     with edit(owner, pid) as (con, p):
+        _check_language_basis(con,owner,p,request,language_basis)
         if use_model or excerpt_enabled or letter_enabled:
             require(
                 p["version"] == basis_version

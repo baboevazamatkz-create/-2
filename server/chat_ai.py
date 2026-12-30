@@ -157,10 +157,10 @@ def plan(project, data):
     except (ValueError, TypeError, RecursionError, TimeoutError, OSError):
         value=None
     if not isinstance(value,dict) or set(value)!={"topic","mentions"}:
-        return Plan(data.query, data.context, route="core-fallback")
+        return Plan(data.query, data.context, route="core-fallback", attempted=True)
     topic=value["topic"]
     if not isinstance(topic,str) or topic not in topics or value["mentions"] != []:
-        return Plan(data.query, data.context, route="core-fallback")
+        return Plan(data.query, data.context, route="core-fallback", attempted=True)
     canonical=(data.query.rstrip(" ?.!")+" в этом документе?" if topic=="same_source" else topics[topic])
     if topic in CONTEXT_TOPICS:
         if not conversation.requested(canonical):
@@ -173,7 +173,7 @@ def plan(project, data):
             or contract_terms.followup_request(canonical)
             or contract_terms.fragment_request(canonical)
             or context_tax.requested(canonical)):
-        return Plan(data.query, data.context, route="core-fallback")
+        return Plan(data.query, data.context, route="core-fallback", attempted=True)
     return Plan(canonical, prior, route="local-intent", attempted=True,model=local_intent.executed_model_name())
 
 
