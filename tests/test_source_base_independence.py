@@ -46,4 +46,3 @@ class BaseIndependence(unittest.TestCase):
         self.assertFalse(source_scope.eligible(p,doc)); self.assertEqual(doc["blocks"],["root"])
         p["blocks"].append(dict(id="c",name="A",type="object")); source_scope.ensure_all(p)
         self.assertTrue(source_scope.eligible(p,doc)); self.assertEqual(doc["blocks"],["c"])
-

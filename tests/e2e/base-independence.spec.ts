@@ -43,4 +43,3 @@ test('Deleting a contractor preserves its project-base original and searchable c
   await input.fill('Какой аванс по договору?'); await input.press('Enter')
   await expect(page.getByTestId('chat-turn').last()).toContainText('17 %')
 })
-
