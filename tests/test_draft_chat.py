@@ -53,6 +53,33 @@ class DraftChat(unittest.TestCase):
         self.assertNotIn("Иванов Пётр Сергеевич",text(third))
         self.assertEqual(len(c["project"]["docs"]),1)
 
+    def test_aosr_missing_fields_fill_without_new_task_or_fact(self):
+        d=Document()
+        d.add_paragraph("Акт освидетельствования скрытых работ")
+        for k in ("Объект","Работы","Дата работ","Материал","Объём"):
+            d.add_paragraph(k+": {{"+k+"}}")
+        b=io.BytesIO();d.save(b)
+        upload(self.c,self.p,"АОСР оригинальный бланк.docx",b.getvalue(),"knowledge","rules","aosr_form")
+        a=self.ask("Подготовь АОСР на монтаж трассы")
+        r=a["result"]
+        self.assertTrue(r["artifactSha"],r)
+        self.assertTrue(r["draftContext"],r)
+        before=a["project"]["drafts"][0]
+        missing={x["canonical"] for x in before["blankFields"]}
+        self.assertIn("Дата работ",missing)
+        self.assertIn("Материал",missing)
+        b=self.ask("Дата работ: 12.01.2027; материал: Труба ПНД; объём: 24 м3",r["draftContext"])
+        after=b["project"]["drafts"][0]
+        self.assertEqual(after["id"],before["id"])
+        self.assertTrue(b["result"]["artifactSha"],b["result"])
+        self.assertEqual(after["fields"]["Дата работ"]["doc"],"request")
+        self.assertEqual(after["fields"]["Материал"]["value"],"Труба ПНД")
+        self.assertFalse(any(x["canonical"] in {"Дата работ","Материал","Объём"} for x in after["blankFields"]))
+        raw=self.c.get(self.p+"/orders/"+after["id"]+"/word").raise_for_status().content
+        for v in ("12.01.2027","Труба ПНД","24 м3"):
+            self.assertIn(v,text(raw))
+        self.assertEqual(len(b["project"]["docs"]),2)
+
     def test_unrelated_question_does_not_change_old_draft(self):
         a=self.ask("Составь письмо о согласовании графика")
         r=a["result"]
