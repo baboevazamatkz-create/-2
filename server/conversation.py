@@ -197,7 +197,7 @@ def mint(con, owner, p, graph, result):
     typed_term=contract_terms.request(graph.query)
     term_topic=(typed_term or {}).get("topic")
     is_time=term_topic in {"start","end","duration","execution","general","payment","validity","notice","guarantee","guarantee_validity","warranty","obligation_deadline"}
-    history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat,
+    history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat,query=graph.query,
                           **({"taxAnchor": anchor} if anchor else {}),
                           termAnchor=bool(repeat and (getattr(graph,"term_request",False) or is_time)),
                           contractAnchor=bool(repeat and len({s.get("doc") for s in result.sources})==1 and all(s.get("kind") in contract_clause.KINDS for s in result.sources)))

@@ -725,6 +725,11 @@ def search_result(con, graph, principal, model_proposal=()):
                       method="Локально · проверка фактического источника")
     quantity = quantities.requested_volume(graph)
     answer, sources = quantity if quantity is not None else rag.answer(con, graph)
+    if quantity is None and sources:
+        from . import document_context
+        expanded=document_context.heading_fallback(con,graph,sources)
+        if expanded is not None:
+            return Result(intent="search",**expanded)
     if answer == rag.UNKNOWN and not sources:
         pending = provisional.retrieve(graph)
         if pending:

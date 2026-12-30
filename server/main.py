@@ -34,6 +34,8 @@ from . import (
     correspondence_suggestion,
     decisions,
     dossier,
+    document_context,
+    grounded_answer,
     excerpt_intent,
     form_intent,
     form_field_suggestion,
@@ -1237,9 +1239,14 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             and semantic_lookup.wants_model(query)
             and local_intent.available()
         )
+        # General local analysis is independent of the fixed legacy topic list.
+        # It is optional only when the model is unavailable or the action is not read-only.
+        grounded_enabled=bool(allow_local_llm and p.get("localPlanner") and data.automatic
+            and not (data.task or data.proposal or data.formChoice) and intent=="search"
+            and grounded_answer.eligible(query) and local_intent.available())
         initial_view = (
             shared_library.project_view(con, owner, p)
-            if enabled or excerpt_enabled
+            if enabled or excerpt_enabled or grounded_enabled
             else None
         )
         form_candidates = (
@@ -1276,7 +1283,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                     letter_items = letter_drafting.source_candidates(con, letter_graph)
         basis_version = p["version"]
         before_context = (
-            initial_view["sharedContext"] if use_model or excerpt_enabled or letter_enabled else []
+            initial_view["sharedContext"] if use_model or excerpt_enabled or letter_enabled or grounded_enabled else []
         )
     # The model receives only query and bounded form-title metadata; never facts,
     # storage records, document bodies, credentials or a database transaction.
@@ -1291,7 +1298,9 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
     letter_plan = (external_letter if external_letter and not letter_items else
                    (letter_drafting.propose(query, letter_items) if letter_enabled else letter_fallback))
     excerpt_candidates = []
-    if excerpt_enabled and not form_candidates:
+    grounded_candidates=()
+    grounded_context=""
+    if (excerpt_enabled or grounded_enabled) and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
         # This second read snapshot is closed before the excerpt model starts.
         with database() as con:
@@ -1299,8 +1308,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             current = project(con, owner, pid)
             require(
                 current["version"] == basis_version
-                and current.get("localExcerpt")
-                and (not use_model or current.get("localPlanner")),
+                and (not excerpt_enabled or current.get("localExcerpt"))
+                and (not (use_model or grounded_enabled) or current.get("localPlanner")),
                 "Проект или настройка изменились. Повторите поручение.",
                 409,
             )
@@ -1320,18 +1329,30 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             )
             search_graph = workflow.search_graph(current_view, query)
             baseline = workflow.search_result(con, search_graph, owner, proposal)
-            if baseline.answer == rag.UNKNOWN and not baseline.sources:
+            # Keep authoritative typed readers and conflict/ACL refusals intact.
+            # The general LLM handles otherwise unresolved or raw-fragment questions.
+            if grounded_enabled and baseline.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD} and not search_graph.blocked and not search_graph.conflicts:
+                grounded_candidates=grounded_answer.prepare(document_context.candidates(con,search_graph))
+                # Earlier conversation is only evidence with a current, owner-bound receipt.
+                saved=current.get("chatReceipts",{}).get(data.context or "",{})
+                repeat=saved.get("repeat")
+                if repeat and repeat.get("signature")==conversation.repeat_signature(con,owner,current,current_view):
+                    old=workflow.Result(**repeat["result"])
+                    if conversation.repeat_receipt(con,owner,current,search_graph,old):
+                        grounded_context=(saved.get("query","")+"\n"+(old.summary or old.answer))[:400]
+            if excerpt_enabled and not grounded_candidates and baseline.answer == rag.UNKNOWN and not baseline.sources:
                 excerpt_candidates = excerpt_intent.candidates(con, search_graph)
+    selected_grounded=grounded_answer.propose(query,grounded_candidates,grounded_context) if grounded_candidates else None
     selected_excerpt = (
         excerpt_intent.propose(query, excerpt_candidates)
         if excerpt_candidates
         else None
     )
     with edit(owner, pid) as (con, p):
-        if use_model or excerpt_enabled or letter_enabled:
+        if use_model or excerpt_enabled or letter_enabled or grounded_enabled:
             require(
                 p["version"] == basis_version
-                and (not (use_model or letter_enabled) or p.get("localPlanner"))
+                and (not (use_model or letter_enabled or grounded_enabled) or p.get("localPlanner"))
                 and (not excerpt_enabled or p.get("localExcerpt")),
                 "Проект или настройка изменились. Повторите поручение.",
                 409,
@@ -1347,7 +1368,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         if intent == "spec":
             shared_library.reject_output(con, owner, p)
         view = shared_library.project_view(con, owner, p)
-        if use_model or excerpt_enabled or letter_enabled:
+        if use_model or excerpt_enabled or letter_enabled or grounded_enabled:
             require(
                 view["sharedContext"] == before_context,
                 "Общие основания изменились. Повторите поручение.",
@@ -1482,6 +1503,16 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                 and letter_drafting.BASIS.search(query) and not p.get("localExcerpt")):
             result.answer += (" Для выдержек из подтверждённых документов отдельно разрешите "
                               "локальной модели читать выдержки в разделе «Три базы».")
+        if selected_grounded:
+            live_graph=workflow.search_graph(view,query)
+            require(result.intent=="search" and result.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD}
+                and grounded_answer.prepare(document_context.candidates(con,live_graph))==grounded_candidates,
+                "Основания для ответа изменились. Повторите поручение.",409)
+            selected_model=selected_grounded.get("model")
+            result=workflow.Result(intent="search",kind=selected_grounded["kind"],answer=selected_grounded["answer"],
+                sources=selected_grounded["sources"],method=selected_grounded["method"],aiRoute="local-model",aiModel=selected_model)
+            if view.get("journey"):
+                view["journey"][-1]["method"]=result.method
         if excerpt_candidates:
             live_graph = workflow.search_graph(view, query)
             require(
