@@ -34,10 +34,19 @@ def period(query):
     return [(("май" if m[1][:2]=="ма" and not m[1].startswith("мар") else m[1][:3]), m[2] or "") for m in MONTH.finditer(label(query))]
 
 
+def periodic_code(query):
+    """A rate-code quantity for a named period means recorded execution,
+    unless the user explicitly asks for planning/price or comparison."""
+    q=label(query)
+    return bool(re.search(r"\b(?:сколько|объем\w*|количеств\w*)\b",q)
+                and RATE_CODE.search(q) and MONTH.search(q)
+                and not re.search(r"план\w*|смет\w*|проектн\w*|остаток|сравн\w*|стоимост|цен[аыу]|сумм|рубл|срок|платеж|договор",q))
+
+
 def gate(query):
     q = label(query)
     return (bool(re.search(r"\b(?:сколько|объем\w*|количеств\w*)\b", q))
-            and bool(re.search(r"фактическ|выполнен|журнал\s+учета|\bкс[- ]?6\b", q))
+            and bool(re.search(r"фактическ|выполнен|журнал\s+учета|\bкс[- ]?6\b", q) or periodic_code(query))
             and not re.search(r"стоимост|цен[аыу]|сумм|рубл|срок|платеж|договор", q))
 
 

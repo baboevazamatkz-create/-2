@@ -962,6 +962,11 @@ def visual_technical_command(pid, data, owner, request, intent):
             or not technical_pages.may_request(data.query)):
         return None
     query=data.query.strip()
+    from . import execution_grid
+    if execution_grid.periodic_code(query):
+        # A rate code and reporting month identify a native execution
+        # journal question; a similarly shaped PDF drawing mark is not it.
+        return None
     with database() as con:
         con.execute("BEGIN")
         p=project(con,owner,pid)

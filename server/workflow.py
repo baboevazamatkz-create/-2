@@ -607,10 +607,13 @@ def contractual_timing(con, graph):
 def search_result(con, graph, principal, model_proposal=()):
     from . import technical_pages
     actual_only=technical_pages.actual_work_question(graph.query)
-    from .execution_grid import readout
+    from .execution_grid import readout, periodic_code
     execution = readout(con, graph)
     if execution is not None:
         return Result(intent="search", method="Локально · журнал выполненных работ", **execution)
+    if periodic_code(graph.query):
+        return Result(kind="clarify",intent="search",method="Локально · журнал выполненных работ",
+                      answer="В доступных журналах не найден однозначный фактический объём по этой расценке и периоду. Уточните журнал или период.")
     actual_docs={d["id"] for d in graph.docs+graph.pending if d["scope"]=="project"
                  and d["kind"] in technical_pages.ACTUAL_KIND|{"record"}}
     if actual_only and not actual_docs:
