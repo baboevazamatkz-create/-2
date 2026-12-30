@@ -430,7 +430,7 @@ export async function loginAccount(username: string, password: string): Promise<
   authStore.setItem(auth, token)
   return state
 }
-export async function request(path: string, method = 'GET', data?: unknown, binary = false) {
+export async function request(path: string, method = 'GET', data?: unknown, binary = false, timeoutMs?: number) {
   const token = authStore.getItem(auth)
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = 'Bearer ' + token
@@ -438,8 +438,9 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
   // A vanished connection must not leave an assistant turn pending forever.
   // Aborting the browser request does not guarantee server cancellation.
   const commandRequest = method === 'POST' && /\/(?:integrations\/)?command$/.test(path)
-  const controller = commandRequest ? new AbortController() : undefined
-  const deadline = controller ? window.setTimeout(() => controller.abort(), 180_000) : undefined
+  const receiptRequest = method === 'GET' && /\/command-result\//.test(path)
+  const controller = commandRequest || receiptRequest || timeoutMs !== undefined ? new AbortController() : undefined
+  const deadline = controller ? window.setTimeout(() => controller.abort(), timeoutMs ?? (receiptRequest ? 5_000 : 180_000)) : undefined
   try {
   const res = await fetch('/api' + path, {
     method,
@@ -458,6 +459,8 @@ export async function request(path: string, method = 'GET', data?: unknown, bina
   }
   return await (binary ? res.blob() : res.json())
   } catch (error) {
+    if ((receiptRequest || timeoutMs !== undefined) && controller?.signal.aborted)
+      throw new Error('Сервер пока не ответил на проверку поручения.')
     if (controller?.signal.aborted)
       throw new Error('Ответ не получен за 3 минуты. Проверьте список поручений: сервер мог завершить работу. Не отправляйте поручение повторно вслепую.')
     throw error

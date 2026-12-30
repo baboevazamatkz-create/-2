@@ -36,6 +36,7 @@ class Command(Model):
     proposal: str | None = Field(default=None, max_length=32)
     formChoice: form_intent.Choice | None = None
     context: Key | None = None
+    requestId: str | None = Field(default=None, pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
 
 
 class Result(Model):

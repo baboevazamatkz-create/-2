@@ -120,3 +120,47 @@ test('a stuck command stops showing pending and permits a new question',async({p
   await expect(input).toBeEnabled()
   if(held) await held.abort().catch(()=>{})
 })
+
+test('browser recovers a committed answer when the first network response is lost',async({page})=>{
+  await page.goto('/')
+  await expect(page.locator('.switch')).toBeVisible()
+  await page.evaluate(async()=>{
+    const token=localStorage.getItem('stroysvod.acceptance.v1')||localStorage.getItem('stroysvod.session')
+    const auth={Authorization:'Bearer '+token}
+    const a=await fetch('/api/projects?own=org',{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({
+      project:{name:'Восстановление · договор Лиственница'},
+      blocks:[{id:'site',type:'object',name:'Цех Лиственница'},{id:'org',type:'organization',kind:'Генподрядчик',name:'Учебная организация'}],
+      links:[{from:'site',to:'org',relation:'генподряд'}]
+    })})
+    if(!a.ok) throw Error(await a.text())
+    const state=await a.json()
+    const form=new FormData()
+    form.set('file',new Blob(['Договор подряда № ЛС-66\n1.1. Цена договора составляет 136 000 рублей.\n2.1. Окончание выполнения работ: 27 календарных дней с даты подписания договора.']),'Договор.txt')
+    const r=await fetch('/api/p/'+state.project.id+'/upload?scope=project&block=site',{method:'POST',headers:auth,body:form})
+    if(!r.ok) throw Error(await r.text())
+  })
+  await page.reload()
+  const input=page.getByLabel('Поручение',{exact:true}).last()
+  await input.fill('Какая общая цена по договору?')
+  await input.press('Enter')
+  await expect(page.getByTestId('chat-turn').last()).toContainText('136 000')
+  let held: import('@playwright/test').Route | undefined
+  await page.route('**/api/p/*/command',async route=>{
+    held=route
+    const response=await route.fetch()
+    expect(response.ok()).toBeTruthy()
+    // Backend really committed. Hold the original HTTP response.
+  })
+  await input.fill('срок работы')
+  await input.press('Enter')
+  const answer=page.getByTestId('chat-turn').last()
+  await expect(answer).toContainText('27 календарных дней',{timeout:20000})
+  await expect(answer).toContainText('Результат поручения получен с сервера')
+  await expect(answer).not.toContainText('Выполняю поручение')
+  await expect(input).toBeEnabled()
+  if(held) await held.abort().catch(()=>{})
+  await page.unroute('**/api/p/*/command')
+  await input.fill('Ну чё там?')
+  await input.press('Enter')
+  await expect(page.getByTestId('chat-turn').last()).toContainText('27 календарных дней')
+})

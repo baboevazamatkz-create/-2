@@ -1007,12 +1007,45 @@ def visual_technical_command(pid, data, owner, request, intent):
         # OCR is not a confirmed fact or a contextual answer receipt, even
         # when the source itself is already reviewed. No draft is changed.
         p["lastCommand"]={"kind":"clarify","draft":None,"awaitingPartial":False,"version":p["version"]+1}
+        remember_command_result(p,data,result,live)
     return dict(**snapshot_for(owner,p),result=result.model_dump())
+
+
+def remember_command_result(p, data, result, view):
+    if not data.requestId:
+        return
+    last=p["lastCommand"]
+    last["requestId"]=data.requestId
+    # Never persist recoverable answer content for shared sources.
+    if view.get("sharedContext") or any(d.get("shared") for d in view["docs"]):
+        return
+    value=result.model_dump()
+    if len(json.dumps(value,ensure_ascii=False).encode("utf-8")) <= 128*1024:
+        last["response"]=value
+
+
+@app.get(BASE + "/command-result/{request_id}")
+def command_result(pid: str, request_id: str, owner: Owner):
+    # A receipt is private to the exact owner/project/revision/request ID.
+    # This read deliberately avoids reconstructing the large workspace.
+    with database() as con:
+        row=con.execute("SELECT state FROM projects WHERE id=? AND owner=?",(pid,owner)).fetchone()
+        require(row,"Проект не найден",404)
+        p=json.loads(row[0])
+        last=p.get("lastCommand") or {}
+        if last.get("requestId") != request_id:
+            value={"state":"pending"}
+        elif p["version"] != last.get("version") or not last.get("response"):
+            value={"state":"unavailable"}
+        else:
+            value={"state":"done","result":last["response"],"version":p["version"]}
+    return JSONResponse(value,headers={"Cache-Control":"no-store"})
 
 
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
-    return _command(pid, data, owner, request)
+    with local_intent.interactive_budget(data.requestId is not None):
+        return _command(pid, data, owner, request)
 
 
 def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
@@ -1049,6 +1082,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             # A contextual answer is not a request for partial draft approval.
             p["lastCommand"] = {"kind": result.kind, "draft": None,
                                 "awaitingPartial": False, "version": p["version"]+1, "context": result.context}
+            remember_command_result(p,data,result,view)
         return dict(**snapshot_for(owner, p), result=result.model_dump())
     intent, method = workflow.interpret(data.query, data.proposal)
     visual=visual_technical_command(pid,data,owner,request,intent)
@@ -1064,8 +1098,14 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         if (intent in {"letter", "delay"} and not data.task and not data.proposal
                 and correspondence.prefer_native_stationery(workflow.Evidence(p, query), intent)):
             intent, method = "correspondence", "Подбор собственного бланка письма независимо от темы"
+        # Short conversational factual follow-ups are resolved against
+        # current sources first. A slow optional model must not stall them.
+        short_followup = bool(data.requestId and data.context and intent=="search"
+                              and len(query)<=100 and len(query.split())<=9
+                              and not matching.creation(query))
         enabled = (
             allow_local_llm
+            and not short_followup
             and p.get("localPlanner", False)
             and data.automatic
             and not data.proposal
@@ -1076,6 +1116,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         )
         excerpt_enabled = bool(
             allow_local_llm
+            and not short_followup
             and p.get("localExcerpt", False)
             and data.automatic
             and not data.proposal
@@ -1101,8 +1142,10 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
                 or (intent == "search" and semantic_lookup.wants_model(query))
             )
         )
+        nominal=letter_drafting.neutral_plan(query) if intent=="correspondence" else None
         letter_enabled = bool(enabled and intent == "correspondence"
-                              and letter_drafting.tail_from(query))
+                              and letter_drafting.tail_from(query)
+                              and (not nominal or letter_drafting.BASIS.search(query)))
         letter_items = []
         if letter_enabled:
             active = next((d for d in p["drafts"] if d["id"] == p.get("activeTask")), None)
@@ -1393,6 +1436,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             "awaitingPartial": bool(last_draft and last_draft.get("awaiting") == "partial"),
             "version": p["version"] + 1,
         }
+        remember_command_result(p,data,result,view)
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
 

@@ -16,6 +16,9 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from threading import BoundedSemaphore
+from contextvars import ContextVar
+from contextlib import contextmanager
+from time import monotonic
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -69,6 +72,28 @@ SCHEMA = {
     "additionalProperties": False,
 }
 WORKERS = BoundedSemaphore(1)
+_INTERACTIVE_DEADLINE = ContextVar("bis_interactive_deadline", default=None)
+
+
+@contextmanager
+def interactive_budget(enabled):
+    token = _INTERACTIVE_DEADLINE.set(monotonic()+55 if enabled else None)
+    try:
+        yield
+    finally:
+        _INTERACTIVE_DEADLINE.reset(token)
+
+
+def remaining():
+    value=_INTERACTIVE_DEADLINE.get()
+    return None if value is None else value-monotonic()
+
+
+def require_time():
+    left=remaining()
+    if left is not None and left <= 0:
+        raise TimeoutError("interactive local model budget exhausted")
+    return left
 METHOD = "Локальная Qwen3-4B · проверенный план и подтверждённые источники"
 
 
@@ -124,6 +149,7 @@ def file_hash(path, identity):
 def sha256_file(stream):
     h = sha256()
     for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        require_time()
         h.update(chunk)
     return h.hexdigest()
 
@@ -286,8 +312,10 @@ def complete(prompt_text, schema_value, mode="fields"):
         return ""
     try:
         binary, model = config
+        require_time()
         if not verify_runtime(binary, model):
             return ""
+        require_time()
         with tempfile.TemporaryDirectory(prefix="bis-local-intent-") as folder:
             path = Path(folder)
             prompt, schema, output = (
@@ -343,6 +371,9 @@ def complete(prompt_text, schema_value, mode="fields"):
                     # request as long as free-text generation on a slow CPU.
                     # Its verified output is at most a handful of short IDs.
                     wall = 95 if windows and mode == "drafting_compact" else 150 if windows else 90
+                    left=remaining()
+                    if left is not None:
+                        wall=max(0.1,min(wall,left))
                     returncode = process.wait(timeout=wall)
                 except subprocess.TimeoutExpired:
                     try:

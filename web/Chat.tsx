@@ -39,7 +39,7 @@ export function ChatHistory() {
               open({type:'draft',id:draft.id})
               if(result.focus) open({type:'document',id:result.focus.doc,ref:result.focus.ref,field:result.focus.field})
             }}>Открыть</button></div>}
-            {result.draft && !draft && <small>Черновик больше недоступен.</small>}
+            {result.draft && !draft && <small>{turn.notice === 'Результат поручения получен с сервера.' ? 'Поручение сохранено. Обновляется список черновиков.' : 'Черновик больше недоступен.'}</small>}
             {suggestion && <button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(turn.query,undefined,suggestion)}>Подготовить черновик</button>}
             {form && <div><p>Поручение после уточнения: {form.query}</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(form.query,undefined,undefined,{id:form.id,revision:form.revision,digest:form.digest})}>Подтвердить форму и подготовить черновик</button></div>}
             {letterhead && <div><p>{letterhead.title} · {letterhead.ref}. Только разметка, данные не подтверждаются.</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(letterhead.query,undefined,undefined,{id:letterhead.id,revision:letterhead.revision,digest:letterhead.digest,slot:letterhead.slot,layoutOnly:true} as FormChoice)}>Использовать этот бланк (только разметка)</button></div>}

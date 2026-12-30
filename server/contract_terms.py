@@ -211,6 +211,11 @@ def request(query):
         topic = "validity"
     else:
         topic = "general"
+    defaulted_work=(topic=="general" and bool(re.search(
+        r"\b(?:какой|каков)\s+срок\b|^срок\s+по\s+(?:договору|контракту)\b",q))
+        and not _VALIDITY.search(q))
+    if defaulted_work:
+        topic="duration"
     numbers = {_identifier(m.group(1)) for m in _NUMBER.finditer(q)}
     numbers.update(_identifier(m.group(1)) for m in _BARE_NUMBER.finditer(q) if any(c.isdigit() for c in m.group(1)))
     roles = set(_PARTY.findall(q))
@@ -224,7 +229,7 @@ def request(query):
                 ) if topic=="obligations" else ""
     return dict(topic=topic, numbers=numbers, roles=roles, points=point, target=target, obligation=obligation,
                 action=action, object_roots=object_roots,
-                interpret=bool(_ASK_INTERPRET.search(q)),
+                interpret=bool(_ASK_INTERPRET.search(q)),defaulted_work=defaulted_work,
                 qualifier=("performed" if topic=="payment" and _PERFORMED.search(q) else
                            "replacement" if topic=="guarantee" and _REPLACEMENT.search(q) else
                            "advance" if _ADVANCE.search(q) else "balance" if _BALANCE.search(q) else ""))
@@ -552,29 +557,54 @@ def _amendment_issue(doc, req):
 
 # Elliptical factual questions only: parse a bounded noun phrase, never an
 # arbitrary command or previous chat text. The caller validates the source.
-_FOLLOWUP_TERM = re.compile(
-    r"^(?:(?:нет|а|и|тогда|теперь|еще|уточни(?:те)?|скажи(?:те)?)[, ]+)*"
-    r"(?:(?:какой|какая|какие|какова|каков|когда)\s+)?"
-    r"(?:"
-    r"(?:сроки?|дата|продолжительность)\s+(?:(?:выполнения|исполнения|производства|начала|окончания|завершения|сдачи)\s+)?(?:работ|строительства|монтажа|поставки|услуг)"
-    r"|(?:начало|окончание|завершение|сдача)\s+(?:(?:выполнения|исполнения|производства)\s+)?(?:работ|строительства|монтажа|поставки|услуг)"
-    r"|сроки?\s+(?:выплаты\s+аванса|оплаты(?:\s+работ)?|аванса|предоплаты|расчетов|действия|(?:банковской\s+)?гарантии|уведомления)"
-    r")\s*[?.!]*$", re.I
+_FOLLOWUP_WORDS = re.compile(
+    r"^(?:нет|ну|а|и|же|тогда|теперь|еще|именно|пожалуйста|уточни(?:те)?|скажи(?:те)?|"
+    r"покажи(?:те)?|како[йея]|каков[аоы]?|какие|какую|когда|сколько|в|на|за|до|по|"
+    r"каког[оа]|срок\w*|дат\w*|продолжительност\w*|длительност\w*|времен\w*|"
+    r"дн\w*|день|недел\w*|месяц\w*|год\w*|час\w*|"
+    r"начал\w*|начина\w*|оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*|"
+    r"общ\w*|планов\w*|начальн\w*|конечн\w*|календарн\w*|рабоч\w*|"
+    r"выполнени\w*|выполненн\w*|исполнени\w*|производств\w*|"
+    r"работ(?:а|ы|у|е|ой|ою|ам|ами|ах)?|строительств\w*|монтаж\w*|поставк\w*|услуг\w*|"
+    r"оплат\w*|выплат\w*|аванс\w*|предоплат\w*|расчет\w*|"
+    r"действи\w*|банковск\w*|гарант\w*|уведомлени\w*|извещени\w*)$"
 )
+_FOLLOWUP_TIME = re.compile(r"\b(?:срок\w*|дат\w*|когда|продолжительност\w*|длительност\w*|"
+                            r"начал\w*|начина\w*|оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*|"
+                            r"сколько\s+(?:врем\w*|дней|недель|месяцев|лет|часов))\b")
+_FOLLOWUP_START = re.compile(r"\b(?:начал\w*|начина\w*)\b")
+_FOLLOWUP_END = re.compile(r"\b(?:оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*)\b")
 
 
 def followup_request(query):
-    if any(c in query for c in ";\n\r"):
+    if len(query) > 150 or any(c in query for c in ";\n\r:«»"):
         return None
     q=norm(query)
-    if not _FOLLOWUP_TERM.fullmatch(q):
+    if _CONTRACT.search(q) or not _FOLLOWUP_TIME.search(q):
         return None
-    # Only the recognized term is augmented with the fixed contract domain.
-    # This is parsing, not rewriting or expanding the user's instructions.
-    q=q.rstrip(" ?.!")
-    if not _CLOCK.search(q):
-        q="срок " + q
-    return request(q + " по договору")
+    if not re.fullmatch(r"[а-яa-z ,?.!-]+", q):
+        return None
+    words=re.findall(r"[а-яa-z]+", q)
+    if not words or len(words)>16 or any(not _FOLLOWUP_WORDS.fullmatch(w) for w in words):
+        return None
+    if _ACTUAL.search(q):
+        return None  # Actual completion must come from records, not the contract.
+    # Parse only this bounded factual phrase. Grammatical endings do not
+    # affect the work/deadline class. A different explicit object or action
+    # is not accepted by this grammar.
+    canon=q.rstrip(" ?.!")
+    if not _CLOCK.search(canon):
+        canon="срок "+canon
+    req=request(canon+" по договору")
+    if not req:
+        return None
+    if _WORK.search(q) and not (_PAYMENT.search(q) or _GUARANTEE.search(q) or _NOTICE.search(q)):
+        req["topic"]=("start" if _FOLLOWUP_START.search(q) else
+                      "end" if _FOLLOWUP_END.search(q) else "duration")
+        # Generic work inflections are not specific target entities. Named
+        # scope words such as монтаж/поставка remain target constraints.
+        req["target"]={r for r in req["target"] if r != "работ"}
+    return req
 
 
 def readout(graph, *, request_data=None, selected_doc=None):
@@ -635,4 +665,6 @@ def readout(graph, *, request_data=None, selected_doc=None):
              "В договоре указано следующее; наступление обязательства или расчёт по нему не определены.")
         return _clarify(why+"\n"+_quote(chosen),sources)
     note=" По автоматически прочитанному тексту; сверьте оригинал." if sources and sources[0].get("provisional") else ""
-    return dict(kind="answer",answer="В договоре указано:\n"+_quote(chosen)+note,sources=sources)
+    lead = ("Если речь о сроке выполнения работ, в договоре указано:\n"
+            if req.get("defaulted_work") else "В договоре указано:\n")
+    return dict(kind="answer",answer=lead+_quote(chosen)+note,sources=sources)

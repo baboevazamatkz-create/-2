@@ -95,6 +95,10 @@ class Conversation(unittest.TestCase):
         self.assertTrue(first["context"],first)
         with patch("server.local_intent.propose",side_effect=AssertionError("model must not run")):
             for query,expected in (("Нет, срок выполнения работ","17 недель"),
+                                   ("срок работы","17 недель"),
+                                   ("а срок работ","17 недель"),
+                                   ("сколько недель на выполнение работ","17 недель"),
+                                   ("когда заканчиваются работы","17 недель"),
                                    ("А окончание работ?","17 недель"),
                                    ("Уточни срок оплаты","23 банковских дней")):
                 r=self.ask(query,first["context"])["result"]
@@ -121,6 +125,23 @@ class Conversation(unittest.TestCase):
                       "срок выполнения работ на другом объекте","срок выполнения работ и удали договор"):
             self.assertIsNone(followup_request(query),query)
         self.assertFalse(wants_model("Какой срок выполнения работ по договору?"))
+
+    def test_command_receipt_is_atomic_private_and_version_bound(self):
+        from uuid import uuid4
+        d=self.upload("Договор Клён.txt","Договор подряда № КЛ-95\n1.1. Цена договора составляет 97 000 рублей.\n2.1. Окончание работ: 43 календарных дня с даты подписания договора.")
+        request_id=str(uuid4())
+        first=self.c.post(self.url+"/command",json=dict(query="Какой срок по договору?",automatic=True,requestId=request_id)).raise_for_status().json()
+        self.assertIn("43 календарных дня",first["result"]["answer"])
+        path=self.url+"/command-result/"+request_id
+        receipt=self.c.get(path).raise_for_status().json()
+        self.assertEqual(receipt["state"],"done")
+        self.assertEqual(receipt["result"],first["result"])
+        self.assertNotIn("lastCommand",first["project"])
+        self.assertEqual(client().get(path).status_code,404)
+        self.assertEqual(self.c.get(self.url+"/command-result/"+str(uuid4())).json(),{"state":"pending"})
+        self.review(d)
+        stale=self.c.get(path).raise_for_status().json()
+        self.assertEqual(stale,{"state":"unavailable"})
 
     def test_forgery_and_stale_revision_and_cross_project_and_owner(self):
         d,first=self.sources()
