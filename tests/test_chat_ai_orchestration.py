@@ -48,6 +48,16 @@ class LanguageBoundary(unittest.TestCase):
         self.assertEqual(p.query,QUESTION)
         self.assertEqual(p.route,"core-fallback")
 
+    def test_other_documents_keep_original_field_and_source_receipt(self):
+        p={**PROJECT,"chatReceipts":{KEY:{"refs":[{"doc":"certificate","ref":"1"}]}}}
+        q="А кем обеспечивалась поставка?"
+        with patch("server.local_intent.available",return_value=True), \
+             patch("server.local_intent.complete",return_value='{"topic":"same_source","mentions":[]}'):
+            plan=chat_ai.plan(p,self.command(q,context=KEY))
+        self.assertEqual(plan.query,q.rstrip("?")+" в этом документе?")
+        self.assertEqual(plan.context,KEY)
+        self.assertEqual(plan.route,"local-intent")
+
     def test_unknown_context_does_not_become_another_receipt(self):
         with patch("server.local_intent.available",return_value=True),              patch("server.local_intent.complete",side_effect=AssertionError("unknown receipt")):
             p=chat_ai.plan(PROJECT,self.command(context="a"*32))

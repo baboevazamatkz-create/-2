@@ -22,9 +22,11 @@ CONTRACT_TOPICS = {
     "work_start": "начало работ", "work_end": "окончание работ",
     "payment": "срок оплаты", "guarantee": "срок банковской гарантии",
 }
+CONTEXT_TOPICS = {"repeat": "повтори ответ", "details": "подробнее",
+                  "same_source": "тот же документ; не изменять слова запроса"}
 SCHEMA = {
     "type": "object", "properties": {
-        "topic": {"type": "string", "enum": ["", *CONTRACT_TOPICS]},
+        "topic": {"type": "string", "enum": ["", *CONTRACT_TOPICS, *CONTEXT_TOPICS]},
         "mentions": local_intent.SCHEMA["properties"]["mentions"],
     }, "required": ["topic", "mentions"], "additionalProperties": False,
 }
@@ -78,7 +80,7 @@ def _receipt(project, data):
     if not key:
         return None
     saved = project.get("chatReceipts", {}).get(key, {})
-    if not saved.get("contractAnchor") or not saved.get("repeat"):
+    if not saved.get("repeat") and not saved.get("refs"):
         return None
     return key
 
@@ -86,6 +88,9 @@ def _receipt(project, data):
 def _context_candidate(data, project):
     q = data.query.strip()
     if not _READ_SHAPE.fullmatch(q) or _DANGER.search(q) or _ENTITY.search(q):
+        return None
+    if any(len(str(item.get("name","")))>2 and str(item["name"]).casefold() in q.casefold()
+           for item in project.get("blocks",[])+project.get("docs",[]) if item.get("name")):
         return None
     # This is only an interpretation aid; conversation.resolve still checks
     # receipt signature, digest, source status, role and unique contract.
@@ -118,8 +123,20 @@ def plan(project, data):
         except (ValueError,TypeError,TimeoutError,OSError):
             spans=[]
         return Plan(data.query,data.context,tuple(spans), "local-intent" if spans else "core-fallback", True)
-    prompt = json.dumps({"query": data.query, "context": "previous answer referred to one contract",
-                         "topics": CONTRACT_TOPICS}, ensure_ascii=False)
+    saved=project["chatReceipts"][prior]
+    topics={}
+    if saved.get("repeat"):
+        topics.update({k:v for k,v in CONTEXT_TOPICS.items() if k!="same_source"})
+    if saved.get("refs") and len({r.get("doc") for r in saved["refs"]})==1:
+        # New question within a prior native source: original query remains
+        # intact, and only a fixed reference is added to its existing words.
+        topics["same_source"]=CONTEXT_TOPICS["same_source"]
+    if saved.get("contractAnchor") and saved.get("repeat"):
+        topics.update(CONTRACT_TOPICS)
+    if not topics:
+        return baseline
+    prompt = json.dumps({"query": data.query, "context": "previous answer has a revision-bound source receipt",
+                         "topics": topics}, ensure_ascii=False)
     try:
         raw = local_intent.complete(prompt, SCHEMA, "chat_intent")
         value=load_model_json(raw.strip().removesuffix("[end of text]").strip())
@@ -128,9 +145,13 @@ def plan(project, data):
     if not isinstance(value,dict) or set(value)!={"topic","mentions"}:
         return Plan(data.query, data.context, route="core-fallback")
     topic=value["topic"]
-    if not isinstance(topic,str) or topic not in CONTRACT_TOPICS or value["mentions"] != []:
+    if not isinstance(topic,str) or topic not in topics or value["mentions"] != []:
         return Plan(data.query, data.context, route="core-fallback")
-    canonical=CONTRACT_TOPICS[topic]
+    canonical=(data.query.rstrip(" ?.!")+" в этом документе?" if topic=="same_source" else topics[topic])
+    if topic in CONTEXT_TOPICS:
+        if not conversation.requested(canonical):
+            return Plan(data.query,data.context,route="core-fallback")
+        return Plan(canonical,prior,route="local-intent",attempted=True)
     # Verify the selected topic is *actually* supported by the contextual
     # parser before replacing the wording. No out-of-band action or ID.
     candidate=data.model_copy(update={"query":canonical,"context":prior})
