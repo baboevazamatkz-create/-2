@@ -1098,7 +1098,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             # Bind AI interpretation to exactly the snapshot used for context.
             data = data.model_copy(update={"query": plan.query, "context": plan.context,
                                            "version": p["version"]})
-        with chat_ai.route(plan.route):
+        with chat_ai.route(plan.route,plan.model):
             result = _command(pid, data, owner, request,
                               language_mentions=plan.mentions, language_attempted=plan.attempted)
         return chat_ai.present(result, plan)

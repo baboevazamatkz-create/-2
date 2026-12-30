@@ -33,6 +33,7 @@ SCHEMA = {
 _RENDER_SCHEMA = {"type": "object","properties":{"choice":{"type":"string","enum":["concise","complete"]}},
                   "required":["choice"],"additionalProperties":False}
 _ROUTE = ContextVar("bis_chat_ai_route", default="core")
+_PLAN_MODEL = ContextVar("bis_chat_plan_model", default=None)
 _READ_SHAPE = re.compile(r"^[а-яёА-ЯЁ ,?.!–—-]{2,120}$")
 _DANGER = re.compile(r"\b(?:не|ни|без|кроме|либо|или|друг\w*|сравн\w*|нов\w*|отправ\w*|удал\w*|подпиш\w*|оплат(?:и|ите)|поменя\w*|исправ\w*|созда\w*|состав\w*|утверд\w*|отмен\w*|утер\w*|добав\w*|выгруз\w*)\b",re.I)
 _ENTITY = re.compile(r"\b(?:ооо|ао|пао|ип|зао|инн|огрн|бик|нужно|соглашени\w*|приложени\w*|пункт\w*|раздел\w*|контракт\w*|договор\w*)\b",re.I)
@@ -45,21 +46,24 @@ class Plan:
     mentions: tuple = ()
     route: str = "core"
     attempted: bool = False
+    model: str | None = None
 
 
 @contextmanager
-def route(name):
+def route(name, model=None):
     token = _ROUTE.set(name)
+    model_token = _PLAN_MODEL.set(model)
     try:
         yield
     finally:
         _ROUTE.reset(token)
+        _PLAN_MODEL.reset(model_token)
 
 
 def mark(result):
     result.aiRoute = _ROUTE.get()
     if result.aiRoute=="local-intent":
-        result.aiModel=local_intent.executed_model_name() or None
+        result.aiModel=_PLAN_MODEL.get()
     # Existing validated model operations remain independent: form selection,
     # text drafting, semantic excerpt selection. Make their origin visible.
     if result.method.startswith("Внешняя модель"):
@@ -129,7 +133,8 @@ def plan(project, data):
             spans=local_intent.propose(data.query)
         except (ValueError,TypeError,TimeoutError,OSError):
             spans=[]
-        return Plan(data.query,data.context,tuple(spans), "local-intent" if spans else "core-fallback", True)
+        return Plan(data.query,data.context,tuple(spans), "local-intent" if spans else "core-fallback", True,
+                    local_intent.executed_model_name() if spans else None)
     saved=project["chatReceipts"][prior]
     topics={}
     if saved.get("repeat"):
@@ -158,7 +163,7 @@ def plan(project, data):
     if topic in CONTEXT_TOPICS:
         if not conversation.requested(canonical):
             return Plan(data.query,data.context,route="core-fallback")
-        return Plan(canonical,prior,route="local-intent",attempted=True)
+        return Plan(canonical,prior,route="local-intent",attempted=True,model=local_intent.executed_model_name())
     # Verify the selected topic is *actually* supported by the contextual
     # parser before replacing the wording. No out-of-band action or ID.
     candidate=data.model_copy(update={"query":canonical,"context":prior})
@@ -166,7 +171,7 @@ def plan(project, data):
             or contract_terms.followup_request(canonical)
             or contract_terms.fragment_request(canonical)):
         return Plan(data.query, data.context, route="core-fallback")
-    return Plan(canonical, prior, route="local-intent", attempted=True)
+    return Plan(canonical, prior, route="local-intent", attempted=True,model=local_intent.executed_model_name())
 
 
 def present(response, plan):
