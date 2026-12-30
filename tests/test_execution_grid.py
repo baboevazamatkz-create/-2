@@ -104,6 +104,18 @@ class ExecutionGridTests(unittest.TestCase):
         self.assertFalse(periodic_code("Какой плановый объём работ по ФЕР27-02-012-01 за май 2025?"))
         self.assertFalse(periodic_code("Какая стоимость по ФЕР27-02-012-01 за май 2025?"))
 
+    def test_duplicate_identical_period_value_is_not_summed(self):
+        import openpyxl
+        b=openpyxl.load_workbook(io.BytesIO(workbook(second=True)))
+        b.active["G11"]=b.active["F11"].value
+        raw=io.BytesIO();b.save(raw)
+        records=scan(raw.getvalue())["records"]
+        kind,answer,_=select("Какой фактический объём укладки каменного бордюра за май 2025?",records)
+        self.assertEqual(kind,"answer")
+        self.assertIn("25 м",answer)
+        self.assertNotIn("50 м",answer)
+        self.assertIn("не суммируется",answer)
+
     def test_http_original_proof_and_scope(self):
         from test_shared_library import project, session, upload
         from server.storage import database

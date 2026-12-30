@@ -235,6 +235,17 @@ def select(query, records, incomplete=False):
         candidates=[c for c in candidates if c["column"] in requested_cols]
     if p:
         candidates=[c for c in candidates if all(any(m==n and (not y or y==z) for n,z in period(c["header"])) for m,y in p)]
+    # A journal can repeat the same month in multiple layout columns.
+    # If every matched literal quantity and unit is identical, answer the
+    # common reading without summing. Unequal/empty values still require
+    # clarification. The caller has already proved one exact physical row.
+    if p and len(candidates)>1 and all(c["amount"] for c in candidates):
+        values={(c["amount"][0],c["amount"][1]) for c in candidates}
+        periods={tuple(period(c["header"])) for c in candidates}
+        if len(values)==1 and len(periods)==1:
+            amount,unit=next(iter(values))
+            cols=", ".join(c["column"] for c in candidates)
+            return "answer",f"В журнале выполненных работ указано: {amount} {unit} ({candidates[0]['header']}). Значение одинаковое в колонках {cols}; не суммируется.",matches
     if len(candidates)!=1 or not candidates[0]["amount"]:
         readings=[f'{c["header"]} ({c["column"]}): {c["amount"][0]} {c["amount"][1]}' for c in candidates if c["amount"]]
         detail="; ".join(readings[:4])
