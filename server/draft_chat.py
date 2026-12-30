@@ -193,4 +193,3 @@ def reply(con,p,view,cmd,plan):
         return clarify("Не удалось вставить данные в выбранные поля. Предыдущая редакция сохранена. Уточните название поля или значение.",saved["id"])
     con.execute("RELEASE chat_fill")
     return clarify("Документ обновлён. Заполнено полей: "+str(len(values))+".",saved["id"])
-

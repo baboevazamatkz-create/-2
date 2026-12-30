@@ -2,7 +2,7 @@
 import re
 from hashlib import sha256
 from pydantic import BaseModel, Field
-from .projects import find, require, uid
+from .projects import require, uid
 from .party_names import equal_identity
 
 COMPANY = ('Наименование', 'ИНН', 'КПП', 'ОГРН', 'Юридический адрес', 'Генеральный директор',

@@ -147,7 +147,7 @@ class SyntheticHTTP(unittest.TestCase):
         a=self.load("one.docx",word("Договор строительного подряда № КР-201",
              "Цена договора составляет 7 120 000 рублей.",
              "Срок выполнения работ составляет 12 календарных недель."))
-        b=self.load("two.docx",word("Договор строительного подряда № КР-202",
+        self.load("two.docx",word("Договор строительного подряда № КР-202",
              "Цена договора составляет 1 120 000 рублей.",
              "Срок выполнения работ составляет 36 календарных недель."))
         with patch.dict("os.environ",{"BIS_AUTO_LOCAL_AI":"1"}),              patch("server.local_intent.available",return_value=True),              patch("server.local_intent.complete",return_value='{"topic":"work_schedule","mentions":[]}') as model:

@@ -95,4 +95,3 @@ class DraftChat(unittest.TestCase):
         self.assertIsNone(parse("какая дата работ?",entries))
         self.assertEqual(parse("17.01.2027",entries)["values"],{"a":"17.01.2027"})
         self.assertIsNone(parse("подпиши акт",entries))
-

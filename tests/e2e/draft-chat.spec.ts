@@ -63,4 +63,3 @@ test('Word is downloaded directly from chat and missing data produces a new revi
   expect(final).toContain('Сидоров Артём Павлович')
   expect(final).not.toContain('Иванов Пётр Сергеевич')
 })
-

@@ -1,5 +1,6 @@
 import { openChatDraft } from './chat-helper'
 import { test, expect } from '@playwright/test'
+import {execFileSync} from 'node:child_process'
 import {wordFixture,uploadFixture} from './word-fixture'
 
 test('Непроверенные сведения показаны отдельно от подтвержденных полей', async ({page}) => {
@@ -29,9 +30,14 @@ test('Непроверенные сведения показаны отдель�
   await expect(hint).toContainText('не проверено')
   await expect(hint).toContainText('Договор.txt')
   await expect(page.locator('.paper')).not.toContainText('⟦Договор⟧')
-  await page.getByRole('button',{name:'Добавить предварительные значения в приложение к черновику'}).click()
+  // Chat already authorizes the partial draft. An additional confirmation
+  // is unnecessary, but the separate appendix must still be present.
   await expect(page.getByRole('dialog').getByRole('button',{name:'Скачать Word'})).toBeVisible()
   const download=page.waitForEvent('download')
   await page.getByRole('dialog').getByRole('button',{name:'Скачать Word'}).click()
-  expect((await download).suggestedFilename()).toMatch(/\.docx$/)
+  const file=await download
+  expect(file.suggestedFilename()).toMatch(/\.docx$/)
+  const text=execFileSync('pandoc',['-f','docx','-t','plain',(await file.path())!],{encoding:'utf8'})
+  expect(text).toContain('УЧ-827')
+  expect(text).toContain('НЕ ПРОВЕРЕНО')
 })
