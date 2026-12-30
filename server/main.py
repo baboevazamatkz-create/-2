@@ -1402,7 +1402,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             # The general LLM handles otherwise unresolved or raw-fragment questions.
             if grounded_enabled and (baseline.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD} or (data.context and (search_graph.blocked or search_graph.conflicts))):
                 scoped,grounded_prior,grounded_context,grounded_allowed=grounded_scope(con,owner,current,current_view,data,query)
-                grounded_candidates=grounded_answer.prepare(document_context.candidates(con,scoped,allowed_docs=grounded_allowed,prior_sources=grounded_prior))
+                grounded_candidates=grounded_answer.prepare(document_context.candidates(con,scoped,allowed_docs=grounded_allowed,prior_sources=grounded_prior,prior_question=grounded_context.split("\n",1)[0]))
             if excerpt_enabled and not grounded_candidates and baseline.answer == rag.UNKNOWN and not baseline.sources:
                 excerpt_candidates = excerpt_intent.candidates(con, search_graph)
     selected_grounded=grounded_answer.propose(query,grounded_candidates,grounded_context) if grounded_candidates else None
@@ -1571,7 +1571,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             live_graph,live_prior,live_context,live_allowed=grounded_scope(con,owner,p,view,data,query)
             require(result.intent=="search" and (result.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD} or grounded_allowed is not None)
                 and live_allowed==grounded_allowed and live_prior==grounded_prior and live_context==grounded_context
-                and grounded_answer.prepare(document_context.candidates(con,live_graph,allowed_docs=live_allowed,prior_sources=live_prior))==grounded_candidates,
+                and grounded_answer.prepare(document_context.candidates(con,live_graph,allowed_docs=live_allowed,prior_sources=live_prior,prior_question=live_context.split("\n",1)[0]))==grounded_candidates,
                 "Основания для ответа изменились. Повторите поручение.",409)
             selected_model=selected_grounded.get("model")
             result=workflow.Result(intent="search",kind=selected_grounded["kind"],answer=selected_grounded["answer"],

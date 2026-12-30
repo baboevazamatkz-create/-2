@@ -145,14 +145,26 @@ _INTERROGATIVES = (
 )
 
 
-def query_views(query):
+def query_views(query,prior_question=""):
     q=norm(query).strip(" ?!.,")
     for pattern,hint in _INTERROGATIVES:
         m=re.match(pattern,q)
         if m:
             # No topic or source-name dictionary: search for the grammatical
             # slot plus the untouched subject words, alongside the original.
-            return (query,hint+" "+q[m.end():].strip())
+            subject=q[m.end():].strip()
+            # An elliptical continuation ("а ...?") inherits only the
+            # previous query's subject words, not its interrogative facet.
+            if len(subject.split())<2 and prior_question:
+                prev=norm(prior_question).strip(" ?!.,")
+                for pattern,_ in _INTERROGATIVES:
+                    pm=re.match(pattern,prev)
+                    if pm:
+                        prev=prev[pm.end():].strip()
+                        break
+                if prev and len(prev)<=120:
+                    subject=(subject+" "+prev).strip()
+            return (query,hint+" "+subject)
     return (query,)
 
 
@@ -176,7 +188,7 @@ def _nearby(doc,refs):
     return list({r['ref']:r for r in found}.values())[:28]
 
 
-def candidates(con,graph,*,allowed_docs=None,prior_sources=()):
+def candidates(con,graph,*,allowed_docs=None,prior_sources=(),prior_question=""):
     """Rank complete source passages with lexical, semantic and verified context.
 
     Rank and answer are separate. Each source is rechecked after the LLM;
@@ -188,7 +200,7 @@ def candidates(con,graph,*,allowed_docs=None,prior_sources=()):
                if d['kind'] not in FORMS|{'archive'} and current_document(graph.p['id'],d)
                and (allowed_docs is None or d['id'] in allowed_docs)}
     confirmed=[d for d in graph.docs if d['id'] in available]
-    views=query_views(graph.query)
+    views=query_views(graph.query,prior_question if prior_sources else "")
     lexical=rag.retrieve(con,graph.p,views[0],confirmed,limit=20)
     lists=[lexical]
     if knowledge.semantic_enabled():
@@ -198,7 +210,7 @@ def candidates(con,graph,*,allowed_docs=None,prior_sources=()):
         if knowledge.semantic_enabled(): lists.append(rag.retrieve(con,graph.p,q,confirmed,limit=16,semantic_floor=0.72,semantic_rank=True))
     if any(d['status']=='review' for d in available.values()):
         lists.append(provisional.retrieve(graph,limit=10))
-    group_by_key={}; rank={}; verified=set(); pinned=[]
+    group_by_key={}; rank={}; verified=set(); pinned=[]; nearby_keys=set()
     def add(hit,weight,*,pin=False):
         d=available.get(hit['doc'])
         if not d or d['version']!=hit['version'] or d['revision']!=hit['revision']:
@@ -213,6 +225,7 @@ def candidates(con,graph,*,allowed_docs=None,prior_sources=()):
         if key not in group_by_key: group_by_key[key]=_group(d,rows)
         rank[key]=rank.get(key,0)+weight
         if pin and key not in pinned: pinned.append(key)
+        return key
     for i in range(max(map(len,lists),default=0)):
         for n,ls in enumerate(lists):
             if i>=len(ls): continue
@@ -226,18 +239,27 @@ def candidates(con,graph,*,allowed_docs=None,prior_sources=()):
         if not d: continue
         refs=[s for s in prior_sources if s.get('doc')==ident and s.get('revision')==d['revision'] and s.get('version')==d['version']]
         for row in _nearby(d,refs):
-            add(dict(doc=ident,revision=d['revision'],version=d['version'],ref=row['ref'],text=row['text']),0.18)
+            key=add(dict(doc=ident,revision=d['revision'],version=d['version'],ref=row['ref'],text=row['text']),0.24)
+            if key: nearby_keys.add(key)
     # Prefer literal grammatical slot labels in the expanded search view,
     # not only the broad subject shared by dozens of unrelated obligations.
+    cue={}
     if len(views)>1:
         hint=next((h for pattern,h in _INTERROGATIVES if re.match(pattern,norm(graph.query).strip(" ?!.,"))),"")
         for key,g in group_by_key.items():
-            text=norm(g['text'])
-            words=hint.split()
-            # Multiple generic label matches strengthen ranking; no facts are
-            # inferred from them and the raw source remains the only answer.
-            rank[key]+=sum(0.16 for w in words if len(w)>3 and re.search(r"\b"+re.escape(w[:5])+r"[а-яё]*\b",text))
-            rank[key]+=sum(0.30 for a,b in zip(words,words[1:]) if (a+" "+b) in text)
+            text=norm(g['text']);words=hint.split()
+            hits=sum(1 for w in words if len(w)>3 and re.search(r"\b"+re.escape(w[:5])+r"[а-яё]*\b",text))
+            pairs=sum(1 for a,b in zip(words,words[1:]) if (a+" "+b) in text)
+            lead=text[:140]
+            label=any(re.search(r"(?:^|[\d.)]\s+)"+re.escape(w)+r"\b[^\n]{0,85}[:—–]",lead) for w in words if len(w)>3)
+            cue[key]=0.025*hits+0.11*pairs+0.13*label
+            if key in nearby_keys and (hits or pairs or label): cue[key]+=0.07
+            rank[key]+=0.16*hits+0.3*pairs+0.5*label
+    # On context-dependent follow-ups retain the most relevant neighboring
+    # clause even if a repetitive document elsewhere dominates global search.
+    if nearby_keys and cue:
+        best=max(nearby_keys,key=lambda k:cue.get(k,0)+0.05*rank[k])
+        if cue.get(best,0)>0.06 and best not in pinned: pinned.append(best)
     prior_ids={s.get('doc') for s in prior_sources}
     if prior_ids:
         # Prior source is an explicit, revision-checked conversational anchor,
@@ -252,7 +274,7 @@ def candidates(con,graph,*,allowed_docs=None,prior_sources=()):
             texts=[knowledge.mask(group_by_key[k]['text']) for k in keys]
             all_scores=[knowledge.neural_scores(graph.p['id'],q,texts) for q in views]
             scores=[max(v[i] for v in all_scores) for i in range(len(keys))]
-            keys=[k for _,k in sorted(zip(scores,keys),key=lambda v:-(v[0]+0.11*rank[v[1]]))]
+            keys=[k for _,k in sorted(zip(scores,keys),key=lambda v:-(v[0]+0.11*rank[v[1]]+cue.get(v[1],0)))]
         except (OSError,ValueError,RuntimeError):
             pass
     keys=list(dict.fromkeys(pinned+keys))
