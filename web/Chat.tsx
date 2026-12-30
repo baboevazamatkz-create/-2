@@ -33,7 +33,8 @@ function DraftAttachment({draft,result}: {draft: Draft; result: Outcome}) {
   const newest=!result.artifactSha || result.artifactSha===draft.artifact.sha256
   const ready=Boolean(draft.artifact.sha256) && newest && !sharedOutputBlocked(state)
   const blanks=draft.blankFields || Object.entries(draft.fields).filter(([,v])=>!v).map(([key],i)=>({key,label:key,number:i+1,canonical:key,filled:false,manual:false}))
-  const list=(items:typeof blanks)=>items.map(v=> <li key={v.key}>{v.label}</li>)
+  const list=(items:typeof blanks,full=false)=>items.map(v=> <li key={v.key} title={v.label}>{full||v.label.length<=75?v.label:'Поле '+v.number+' · '+v.label.slice(0,65).trimEnd()+'…'}</li>)
+  const example=blanks.length>0?(blanks[0].label.length>75?'Поле '+blanks[0].number:blanks[0].label):''
   async function saveWord() {
     if(!ready || sending)return
     setSending(true)
@@ -51,8 +52,8 @@ function DraftAttachment({draft,result}: {draft: Draft; result: Outcome}) {
     {newest&&blanks.length>0&&<div className="draft-missing">
       <small>Не заполнено: {blanks.length}</small>
       <ul>{list(blanks.slice(0,5))}</ul>
-      {blanks.length>5&&<details><summary>Ещё {blanks.length-5}</summary><ul>{list(blanks.slice(5))}</ul></details>}
-      <small>Сообщите недостающие данные в чате, и я пришлю обновлённый файл. Например: «{blanks[0].label}: …».</small>
+      {blanks.length>5&&<details><summary>Ещё {blanks.length-5}</summary><ul>{list(blanks.slice(5),true)}</ul></details>}
+      <small>Сообщите недостающие данные в чате, и я пришлю обновлённый файл. Например: «{example}: …».</small>
     </div>}
   </>
 }
