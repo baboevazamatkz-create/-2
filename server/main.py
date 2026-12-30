@@ -1408,7 +1408,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             elif not direct:
                 specimen=table_sample.recognize(specimen_graph,lambda doc: shared_library.source_bytes(con,p,doc),table_report)
                 if specimen:
-                    find(p["docs"],specimen["id"])["tableDerived"]=specimen["tableDerived"]
+                    table_sample.remember(find(p["docs"],specimen["id"]),specimen["tableDerived"])
+                    table_sample.remember(find(view["docs"],specimen["id"]),specimen["tableDerived"])
                     table_template=specimen["id"]
                 # Own-base proof is independent of the old act. Re-use the
                 # vetted stationery engine only when a unique mapped AOSR

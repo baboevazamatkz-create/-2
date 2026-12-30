@@ -300,7 +300,13 @@ def render(con, p, draft):
     if selected == "builtin":
         data = draft_privacy.redact(builtin(draft["body"]))[0]
     else:
-        source = find(p["docs"], selected)
+        source = dict(find(p["docs"], selected))
+        if draft["type"] == "custom":
+            meta = table_sample.meta_for(source,draft["query"])
+            if meta:
+                source["tableDerived"] = meta
+            else:
+                source.pop("tableDerived",None)
         raw = shared_library.source_bytes(con, p, source)
         if draft["type"] == "correspondence" and source.get("letterDerived"):
             meta = source["letterDerived"]

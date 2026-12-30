@@ -42,7 +42,7 @@ def _match(target, blocks):
 
 
 def _clear_derived(doc):
-    for name in ("letterLayout", "letterDerived", "tableDerived", "orderDerived"):
+    for name in ("letterLayout", "letterDerived", "tableDerived", "tableDerivedHistory", "orderDerived"):
         doc.pop(name,None)
 
 

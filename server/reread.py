@@ -20,7 +20,7 @@ MAX_HISTORY_BYTES = 100 * 1024 * 1024
 MAX_ACTIVE_OWNER = 4
 MAX_ACTIVE_GLOBAL = 12
 PARSED_KEYS = {"lines", "layout", "slots", "facts", "items", "ocr", "uncertain", "warnings", "pdf_coverage", "provisional_visibility", "native_estimate"}
-RESET_KEYS = {"checked", "reviewer", "formProfile", "letterLayout", "letterDerived", "tableDerived", "history"} | PARSED_KEYS
+RESET_KEYS = {"checked", "reviewer", "formProfile", "letterLayout", "letterDerived", "tableDerived", "tableDerivedHistory", "history"} | PARSED_KEYS
 
 
 class Start(Model):
