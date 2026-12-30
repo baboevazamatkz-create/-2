@@ -110,7 +110,7 @@ def _context_candidate(data, project):
     return _receipt(project, data)
 
 
-def plan(project, data):
+def plan(project, data, *, general_grounded=False):
     baseline = Plan(data.query, data.context)
     if not _eligible(data):
         return baseline
@@ -119,6 +119,11 @@ def plan(project, data):
     if (conversation.requested(data.query) or conversation.contract_fact_context(project, data)
             or contract_terms.request(data.query) or context_tax.requested(data.query)
             or contract_clause.total_requested(data.query) or contract_clause.information_requested(data.query)):
+        return baseline
+    # The new general search path interprets the user's actual question against
+    # retrieved evidence and the verified prior turn. Do not spend the only CPU
+    # inference budget forcing a free query into a list of predefined topics.
+    if general_grounded and project.get("localPlanner") and local_intent.available():
         return baseline
     prior = _context_candidate(data, project)
     # Restrict first-pass free-language model to genuinely unresolved queries.

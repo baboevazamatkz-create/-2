@@ -1123,7 +1123,7 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             from .query_language import normalized_query
             entities=tuple(b.get("name","") for b in p["blocks"])+tuple(d.get("name","") for d in p["docs"])
             normalized=normalized_query(data.query,entities)
-            plan=chat_ai.plan(p,data.model_copy(update={"query":normalized}))
+            plan=chat_ai.plan(p,data.model_copy(update={"query":normalized}),general_grounded=True)
         else:
             plan=chat_ai.plan(p,data)
         if plan.query != data.query:
@@ -1256,7 +1256,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             enabled
             and (
                 form_candidates
-                or (intent == "search" and semantic_lookup.wants_model(query))
+                or (intent == "search" and not grounded_enabled and semantic_lookup.wants_model(query))
             )
         )
         nominal=letter_drafting.neutral_plan(query) if intent=="correspondence" else None
