@@ -311,6 +311,33 @@ function Edit({ b, kind, organizationRole }: { b?: Block; kind?: Kind; organizat
     </Modal>
   )
 }
+const registerDigits: Readonly<Record<string, number>> = {
+  'ИНН': 12,
+  'КПП': 9,
+  'ОГРН': 15,
+  'БИК': 9,
+  'Расчётный счёт': 20,
+  'Корреспондентский счёт': 20,
+}
+
+function RegisterValueInput({label,value,onChange}:{label:string;value:string;onChange:(value:string)=>void}) {
+  const limit=registerDigits[label]
+  const digits=(text:string)=>text.replace(/[^0-9]/g,'')
+  return <input aria-label={label} type="text" value={value}
+    maxLength={limit??(label==='Наименование'?100:500)} inputMode={limit?'numeric':undefined}
+    required={label==='Наименование'}
+    onChange={e=>onChange(limit?digits(e.target.value).slice(0,limit):e.target.value)}
+    onPaste={limit?e=>{
+      e.preventDefault()
+      const input=e.currentTarget
+      const start=input.selectionStart??value.length,end=input.selectionEnd??start
+      const insert=digits(e.clipboardData.getData('text')).slice(0,Math.max(0,limit-value.length+end-start))
+      const next=value.slice(0,start)+insert+value.slice(end)
+      onChange(next)
+      requestAnimationFrame(()=>{if(input.isConnected&&document.activeElement===input)input.setSelectionRange(start+insert.length,start+insert.length)})
+    }:undefined}/>
+}
+
 function BlockView({ b }: { b: Block }) {
   const { p, state, open, save, base, tell, busy } = useApp()
   const binding = state.organizationBindings?.find((item) => item.block === b.id)
@@ -378,8 +405,8 @@ function BlockView({ b }: { b: Block }) {
           <div className="row"><h3 className="grow">{b.type==='organization'?'Реквизиты организации':'Данные блока'}</h3>{register.confirmed&&<small>Подтверждено</small>}</div>
           {Object.entries(register.values).map(([label,value])=><label key={label}>
             {label}
-            <input aria-label={label} value={value} maxLength={label==='Наименование'?100:500} required={label==='Наименование'}
-              onChange={e=>setRegister({...register,confirmed:false, values:{...register.values,[label]:e.target.value}})}/>
+            <RegisterValueInput label={label} value={value}
+              onChange={next=>setRegister({...register,confirmed:false,values:{...register.values,[label]:next}})}/>
             {register.suggestions[label]&&<small>{register.suggestions[label].source}</small>}
           </label>)}
           <button className="btn primary" disabled={busy}><Check/>Подтвердить данные</button>
