@@ -21,6 +21,7 @@ function ChatDetails({ result, sources, open }: { result: Outcome; sources: Sour
   return <details className="chat-details" open={expanded}>
     <summary onClick={event=>{event.preventDefault();setExpanded(v=>!v)}}>{sources.length ? 'Источники' : 'Подробности'}</summary>
     {expanded && <>
+      {result.aiRoute && <small title={result.method}>{({core:'Проверяемое ядро', 'core-fallback':'Ядро · модель недоступна или не дала безопасного понимания', 'local-intent':'Локальная модель · понимание запроса; проверяемое ядро · ответ', 'local-intent+presentation':'Локальная модель · понимание и выбор изложения; факты проверены ядром', 'local-model':'Локальная модель · проверяемый результат', 'external-manual':'Внешняя модель · вручную запрошенная интерпретация'} as Record<string,string>)[result.aiRoute] || result.aiRoute}</small>}
       {!!result.summary && !result.expanded && <div className="chat-full-answer">{result.answer}</div>}
       {!!sources.length && <div className="chat-sources">{sources.map((s,index)=><button className="source" key={s.doc+s.ref} onClick={()=>open({type:'document',id:s.doc,ref:s.ref})}>{index+1}. {s.name} · версия {s.version} · {s.ref}{s.provisional && ' · Автоматически прочитано, не проверено'}</button>)}</div>}
     </>}
@@ -82,7 +83,8 @@ export function ChatHistory() {
             {suggestion && <button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(turn.query,undefined,suggestion)}>Подготовить черновик</button>}
             {form && <div><p>Поручение после уточнения: {form.query}</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(form.query,undefined,undefined,{id:form.id,revision:form.revision,digest:form.digest})}>Подтвердить форму и подготовить черновик</button></div>}
             {letterhead && <div><p>{letterhead.title} · {letterhead.ref}. Только разметка, данные не подтверждаются.</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(letterhead.query,undefined,undefined,{id:letterhead.id,revision:letterhead.revision,digest:letterhead.digest,slot:letterhead.slot,layoutOnly:true} as FormChoice)}>Использовать этот бланк (только разметка)</button></div>}
-            {(!draft?.artifact.sha256 && (!!sources?.length || !!result.summary && !result.expanded)) && <ChatDetails result={result} sources={sources||[]} open={open}/>}
+            {(!draft?.artifact.sha256 && (!!sources?.length || !!result.summary && !result.expanded || !!result.aiRoute && result.aiRoute!=='core')) && <ChatDetails result={result} sources={sources||[]} open={open}/>}
+            {draft?.artifact.sha256 && result.aiRoute && result.aiRoute!=='core' && <details className="chat-details"><summary>Как обработан запрос</summary><small>{result.aiRoute==='core-fallback'?'Ядро BIS · локальная модель не дала допустимый ответ вовремя':result.aiRoute.startsWith('local')?'Локальная модель и проверяемое ядро BIS':'Внешнее подключение по явному выбору'}</small></details>}
             {result.kind==='spec' && <div className="chat-spec"><b>Позиций: {p.spec.length}</b><button className="btn" disabled={!p.spec.length||hasSharedSources(state)} onClick={()=>file('/specification','Спецификация.xlsx')}>В Excel</button></div>}
             {result.kind==='search' && <button className="btn" onClick={()=>open({type:'search',query:turn.query})}>Искать в документах</button>}
           </>}

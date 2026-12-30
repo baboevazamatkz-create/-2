@@ -211,6 +211,7 @@ export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
   draftContext?: string | null
   artifactSha?: string | null
+  aiRoute?: string
   context?: string | null
   summary?: string | null
   expanded?: boolean

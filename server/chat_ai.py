@@ -1,0 +1,170 @@
+"""Bounded language mediation for ordinary local chat; the document core stays authoritative.
+
+No chat history, credentials, document contents or names leave this module over
+the network. The model can select a read-only intent for an owner-local,
+revision-bound receipt, or reuse exact user spans in the existing field planner.
+It cannot create actions, set document identities or generate factual values.
+"""
+import json
+import re
+from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from . import conversation, local_intent, matching, workflow, contract_terms, context_tax, semantic_lookup, contract_clause
+from .model_json import loads as load_model_json
+
+# Each value is an existing typed read-only query. Never execute model text.
+CONTRACT_TOPICS = {
+    "price": "цена", "number": "номер", "date": "дата",
+    "parties": "стороны", "requisites": "реквизиты",
+    "work_schedule": "срок выполнения работ",
+    "work_start": "начало работ", "work_end": "окончание работ",
+    "payment": "срок оплаты", "guarantee": "срок банковской гарантии",
+}
+SCHEMA = {
+    "type": "object", "properties": {
+        "topic": {"type": "string", "enum": ["", *CONTRACT_TOPICS]},
+        "mentions": local_intent.SCHEMA["properties"]["mentions"],
+    }, "required": ["topic", "mentions"], "additionalProperties": False,
+}
+_RENDER_SCHEMA = {"type": "object","properties":{"choice":{"type":"string","enum":["concise","complete"]}},
+                  "required":["choice"],"additionalProperties":False}
+_ROUTE = ContextVar("bis_chat_ai_route", default="core")
+_READ_SHAPE = re.compile(r"^[а-яёА-ЯЁ ,?.!–—-]{2,120}$")
+_DANGER = re.compile(r"\b(?:не|ни|без|кроме|либо|или|друг\w*|сравн\w*|нов\w*|отправ\w*|удал\w*|подпиш\w*|оплат(?:и|ите)|поменя\w*|исправ\w*|созда\w*|состав\w*|утверд\w*|отмен\w*|утер\w*|добав\w*|выгруз\w*)\b",re.I)
+_ENTITY = re.compile(r"\b(?:ооо|ао|пао|ип|зао|инн|огрн|бик|нужно|соглашени\w*|приложени\w*|пункт\w*|раздел\w*|контракт\w*|договор\w*)\b",re.I)
+
+
+@dataclass(frozen=True)
+class Plan:
+    query: str
+    context: str | None = None
+    mentions: tuple = ()
+    route: str = "core"
+    attempted: bool = False
+
+
+@contextmanager
+def route(name):
+    token = _ROUTE.set(name)
+    try:
+        yield
+    finally:
+        _ROUTE.reset(token)
+
+
+def mark(result):
+    result.aiRoute = _ROUTE.get()
+    # Existing validated model operations remain independent: form selection,
+    # text drafting, semantic excerpt selection. Make their origin visible.
+    if result.method.startswith("Внешняя модель"):
+        result.aiRoute="external-manual"
+    elif result.aiRoute=="core" and ("Qwen" in result.method or result.method.startswith("Локальная модель")):
+        result.aiRoute="local-model"
+
+
+
+def _eligible(data):
+    return bool(data.automatic and not (data.task or data.proposal or data.formChoice)
+                and not matching.creation(data.query)
+                and workflow.classify(data.query) in {"", "search", None}
+                and not _DANGER.search(data.query))
+
+
+def _receipt(project, data):
+    key = data.context or project.get("lastCommand", {}).get("context")
+    # An explicit unknown receipt must NEVER fall through to broad lookup.
+    if not key:
+        return None
+    saved = project.get("chatReceipts", {}).get(key, {})
+    if not saved.get("contractAnchor") or not saved.get("repeat"):
+        return None
+    return key
+
+
+def _context_candidate(data, project):
+    q = data.query.strip()
+    if not _READ_SHAPE.fullmatch(q) or _DANGER.search(q) or _ENTITY.search(q):
+        return None
+    # This is only an interpretation aid; conversation.resolve still checks
+    # receipt signature, digest, source status, role and unique contract.
+    return _receipt(project, data)
+
+
+def plan(project, data):
+    baseline = Plan(data.query, data.context)
+    if not _eligible(data):
+        return baseline
+    # Explicit already-understood references, typed contract conditions and
+    # known fast paths do not pay a model startup cost on an old CPU.
+    if (conversation.requested(data.query) or conversation.contract_fact_context(project, data)
+            or contract_terms.request(data.query) or context_tax.requested(data.query)
+            or contract_clause.total_requested(data.query) or contract_clause.information_requested(data.query)):
+        return baseline
+    prior = _context_candidate(data, project)
+    # Restrict first-pass free-language model to genuinely unresolved queries.
+    # The existing bounded model stages handle explicit correspondence/forms.
+    if not prior and (data.context or not semantic_lookup.wants_model(data.query)):
+        return baseline
+    if not project.get("localPlanner") or not local_intent.available():
+        return Plan(data.query, data.context, route="core-fallback")
+    left = local_intent.remaining()
+    if left is not None and left < 12:
+        return Plan(data.query, data.context, route="core-fallback")
+    if not prior:
+        try:
+            spans=local_intent.propose(data.query)
+        except (ValueError,TypeError,TimeoutError,OSError):
+            spans=[]
+        return Plan(data.query,data.context,tuple(spans), "local-intent" if spans else "core-fallback", True)
+    prompt = json.dumps({"query": data.query, "context": "previous answer referred to one contract",
+                         "topics": CONTRACT_TOPICS}, ensure_ascii=False)
+    try:
+        raw = local_intent.complete(prompt, SCHEMA, "chat_intent")
+        value=load_model_json(raw.strip().removesuffix("[end of text]").strip())
+    except (ValueError, TypeError, RecursionError, TimeoutError, OSError):
+        value=None
+    if not isinstance(value,dict) or set(value)!={"topic","mentions"}:
+        return Plan(data.query, data.context, route="core-fallback")
+    topic=value["topic"]
+    if not isinstance(topic,str) or topic not in CONTRACT_TOPICS or value["mentions"] != []:
+        return Plan(data.query, data.context, route="core-fallback")
+    canonical=CONTRACT_TOPICS[topic]
+    # Verify the selected topic is *actually* supported by the contextual
+    # parser before replacing the wording. No out-of-band action or ID.
+    candidate=data.model_copy(update={"query":canonical,"context":prior})
+    if not (conversation.contract_fact_context(project,candidate)
+            or contract_terms.followup_request(canonical)
+            or contract_terms.fragment_request(canonical)):
+        return Plan(data.query, data.context, route="core-fallback")
+    return Plan(canonical, prior, route="local-intent", attempted=True)
+
+
+def present(response, plan):
+    """Language-model choice between intact server-composed answer variants.
+
+    A model is never authorized to edit numbers, conditions, caveats, or source
+    identifiers. Full answer and references remain available regardless of its
+    choice. Skip a second call when the bounded interactive budget is low.
+    """
+    result=response.get("result",{})
+    if plan.route!="local-intent" or result.get("kind")!="answer":
+        return response
+    summary=result.get("summary")
+    answer=result.get("answer")
+    if not summary or not answer or summary==answer or len(answer)>1100 or result.get("expanded"):
+        return response
+    if local_intent.remaining() is not None and local_intent.remaining()<18:
+        return response
+    prompt=json.dumps({"query":plan.query,"concise":summary,"complete":answer},ensure_ascii=False)
+    try:
+        raw=local_intent.complete(prompt,_RENDER_SCHEMA,"chat_presentation")
+        parsed=load_model_json(raw.strip().removesuffix("[end of text]").strip())
+    except (ValueError,TypeError,RecursionError,TimeoutError,OSError):
+        return response
+    if isinstance(parsed,dict) and set(parsed)=={"choice"} and parsed["choice"] in ("concise","complete"):
+        result["aiRoute"]="local-intent+presentation"
+        if parsed["choice"]=="complete":
+            result["expanded"]=True
+    return response

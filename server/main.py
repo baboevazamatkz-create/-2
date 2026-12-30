@@ -1040,6 +1040,8 @@ def visual_technical_command(pid, data, owner, request, intent):
 
 
 def remember_command_result(p, data, result, view):
+    from . import chat_ai
+    chat_ai.mark(result)
     if not data.requestId:
         return
     last=p["lastCommand"]
@@ -1072,12 +1074,37 @@ def command_result(pid: str, request_id: str, owner: Owner):
 
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
+    from . import chat_ai
     with local_intent.interactive_budget(data.requestId is not None):
-        return _command(pid, data, owner, request)
+        with database() as con:
+            p = project(con, owner, pid)
+            require(data.version is None or p["version"] == data.version,
+                    "Проект изменился. Обновите страницу.", 409)
+        # A draft completion is an explicit, local user assertion, not a
+        # free-language query to be rewritten by a model. Exact spelling/word
+        # order normalization is also cheap and precedes the optional model.
+        from . import draft_chat
+        if draft_chat.prepare(p,data,data.query) is not None:
+            plan=chat_ai.Plan(data.query,data.context)
+        elif not (data.task or data.proposal or data.formChoice):
+            from .query_language import normalized_query
+            entities=tuple(b.get("name","") for b in p["blocks"])+tuple(d.get("name","") for d in p["docs"])
+            normalized=normalized_query(data.query,entities)
+            plan=chat_ai.plan(p,data.model_copy(update={"query":normalized}))
+        else:
+            plan=chat_ai.plan(p,data)
+        if plan.query != data.query:
+            # Bind AI interpretation to exactly the snapshot used for context.
+            data = data.model_copy(update={"query": plan.query, "context": plan.context,
+                                           "version": p["version"]})
+        with chat_ai.route(plan.route):
+            result = _command(pid, data, owner, request,
+                              language_mentions=plan.mentions, language_attempted=plan.attempted)
+        return chat_ai.present(result, plan)
 
 
 def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
-             allow_local_llm=True):
+             allow_local_llm=True, language_mentions=(), language_attempted=False):
     query = data.query.strip()
     # When the project predates own-organization binding, recover it from the
     # unique selected role and redundant evidence instead of rejecting every task.
@@ -1101,6 +1128,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             entities=tuple(b.get("name","") for b in identity_project["blocks"])+tuple(d.get("name","") for d in identity_project["docs"])
             interpreted=normalized_query(query,entities)
             if interpreted!=query:
+                language_mentions=()
+                language_attempted=False
                 query=interpreted
                 data=data.model_copy(update={"query":query})
     if draft_plan is not None:
@@ -1223,8 +1252,8 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
     form_suggestion = (
         form_intent.propose(query, form_candidates) if form_candidates else None
     )
-    proposal = (external_mentions or
-                (local_intent.propose(query) if use_model and not form_candidates else []))
+    proposal = (external_mentions or language_mentions or
+                (local_intent.propose(query) if use_model and not form_candidates and not language_attempted else []))
     letter_fallback = (letter_drafting.neutral_plan(query) or letter_drafting.literal_plan(query)
                        if not letter_enabled and intent == "correspondence" and data.automatic
                        and not data.task and not data.proposal and not data.formChoice else None)

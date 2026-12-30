@@ -303,7 +303,7 @@ def validate(query, raw):
 def complete(prompt_text, schema_value, mode="fields"):
     """One verified, resource-limited worker; callers validate output separately."""
     if (
-        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "drafting_compact", "field_hints"}
+        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "drafting_compact", "field_hints", "chat_intent", "chat_presentation"}
         or len(prompt_text) > 3000
     ):
         return ""

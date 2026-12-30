@@ -55,6 +55,7 @@ class Result(Model):
     expanded: bool = False
     draftContext: str | None = None
     artifactSha: str | None = None
+    aiRoute: str = "core"
 
 
 @dataclass(frozen=True)
