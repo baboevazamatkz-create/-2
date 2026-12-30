@@ -396,8 +396,10 @@ function App({ initial, historyOwner }: { initial: State; historyOwner: string }
     }
     try {
     const previous = chats[project]?.at(-1)?.result?.context
+    const draftContext = chats[project]?.at(-1)?.result?.draftContext
     const pending = request(base+(externalChannel?'/integrations/command':'/command'), 'POST',
       { query, task, proposal, formChoice, context: previous || undefined, automatic: true,
+        chatOutput: !stayInDraft, draftContext: draftContext || undefined,
         requestId:id, version:Math.max(p.version,receiptVersions.current[project]||0,
           activeState.current.project.id===project?activeState.current.project.version:0),
         ...(externalChannel?{channel:externalChannel,authorizeQueryTransfer:true}:{}) })

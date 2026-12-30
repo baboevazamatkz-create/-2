@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { useApp, sharedOutputBlocked, hasSharedSources, type Outcome, type FormChoice, type Source, type State } from './model'
+import { Download, FileText } from 'lucide-react'
+import { useApp, sharedOutputBlocked, hasSharedSources, type Outcome, type FormChoice, type Source, type State, type Draft } from './model'
 
 type LetterheadSuggestion = FormChoice & { title: string; query: string; slot: string; ref: string; layoutOnly: true }
 
@@ -25,6 +26,34 @@ function ChatDetails({ result, sources, open }: { result: Outcome; sources: Sour
     </>}
   </details>
 }
+function DraftAttachment({draft,result}: {draft: Draft; result: Outcome}) {
+  const {file,open,state,busy}=useApp()
+  const [sending,setSending]=useState(false)
+  const newest=!result.artifactSha || result.artifactSha===draft.artifact.sha256
+  const ready=Boolean(draft.artifact.sha256) && newest && !sharedOutputBlocked(state)
+  const blanks=draft.blankFields || Object.entries(draft.fields).filter(([,v])=>!v).map(([key],i)=>({key,label:key,number:i+1,canonical:key,filled:false,manual:false}))
+  const list=(items:typeof blanks)=>items.map(v=> <li key={v.key}>{v.label}</li>)
+  async function saveWord() {
+    if(!ready || sending)return
+    setSending(true)
+    try { await file('/orders/'+draft.id+'/word?sha='+encodeURIComponent(draft.artifact.sha256||''),draft.title+'.docx') }
+    finally { setSending(false) }
+  }
+  return <>
+    <div className="chat-draft chat-file" data-draft-id={draft.id}>
+      <FileText size={24} aria-hidden="true"/>
+      <b>{draft.title}<small>{ready ? 'Word · '+Math.max(1,Math.round((draft.artifact.size||0)/1024))+' КБ' : !newest ? 'Есть обновлённая редакция' : draft.stage==='blocked' ? 'Нужно уточнение' : 'Файл пока не готов'}</small></b>
+      {ready ? <button className="btn primary" disabled={sending || busy} onClick={saveWord}><Download size={16}/>{sending?'Скачивание…':'Скачать Word'}</button>
+       : !newest ? null : <button className="btn" onClick={()=>open({type:'draft',id:draft.id})}>Уточнить форму</button>}
+    </div>
+    {newest&&blanks.length>0&&<div className="draft-missing">
+      <small>Не заполнено: {blanks.length}</small>
+      <ul>{list(blanks.slice(0,5))}</ul>
+      {blanks.length>5&&<details><summary>Ещё {blanks.length-5}</summary><ul>{list(blanks.slice(5))}</ul></details>}
+      <small>Сообщите недостающие данные в чате, и я пришлю обновлённый файл. Например: «{blanks[0].label}: …».</small>
+    </div>}
+  </>
+}
 export function ChatHistory() {
   const { chat, p, open, file, command, busy, state } = useApp()
   const last = useRef<HTMLDivElement>(null)
@@ -44,17 +73,16 @@ export function ChatHistory() {
         <div className="chat-user"><small>Вы</small><div>{turn.query}</div></div>
         <div className="chat-assistant"><small>Помощник</small>
           {turn.pending ? <div role="status">Выполняю поручение… Можно продолжать работу в других разделах.</div> : turn.error ? <div role="alert">{turn.error}</div> : stale ? <div>Ответ скрыт: источник изменился или больше недоступен. Повторите исходный вопрос.</div> : result && <>
-            <div className="reply-body">{(result.expanded ? result.answer : result.summary || result.answer) || (draft ? (draft.artifact.sha256 ? 'Черновик подготовлен.' : 'Черновик создан.') : '')}</div>
+            <div className="reply-body">{draft?.artifact.sha256 && result.kind==='draft'
+              ? (result.intent==='draft_fill' && result.answer ? result.answer : 'Документ подготовлен.')
+              : ((result.expanded ? result.answer : result.summary || result.answer) || (draft ? 'Черновик создан.' : ''))}</div>
             {turn.notice && turn.notice!=='Результат поручения получен с сервера.' && <div role="status">{turn.notice}</div>}
-            {draft && <div className="chat-draft"><b>{draft.title}<small>{draft.stage === 'blocked' ? 'Не хватает оснований' : 'Текущая редакция черновика'}</small></b><button className="btn" onClick={()=>{
-              open({type:'draft',id:draft.id})
-              if(result.focus) open({type:'document',id:result.focus.doc,ref:result.focus.ref,field:result.focus.field})
-            }}>Открыть</button></div>}
+            {draft && <DraftAttachment draft={draft} result={result}/>}
             {result.draft && !draft && <small>{turn.notice === 'Результат поручения получен с сервера.' ? 'Поручение сохранено. Обновляется список черновиков.' : 'Черновик больше недоступен.'}</small>}
             {suggestion && <button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(turn.query,undefined,suggestion)}>Подготовить черновик</button>}
             {form && <div><p>Поручение после уточнения: {form.query}</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(form.query,undefined,undefined,{id:form.id,revision:form.revision,digest:form.digest})}>Подтвердить форму и подготовить черновик</button></div>}
             {letterhead && <div><p>{letterhead.title} · {letterhead.ref}. Только разметка, данные не подтверждаются.</p><button className="btn primary" disabled={busy||sharedOutputBlocked(state)} onClick={()=>command(letterhead.query,undefined,undefined,{id:letterhead.id,revision:letterhead.revision,digest:letterhead.digest,slot:letterhead.slot,layoutOnly:true} as FormChoice)}>Использовать этот бланк (только разметка)</button></div>}
-            {(!!sources?.length || !!result.summary && !result.expanded) && <ChatDetails result={result} sources={sources||[]} open={open}/>}
+            {(!draft?.artifact.sha256 && (!!sources?.length || !!result.summary && !result.expanded)) && <ChatDetails result={result} sources={sources||[]} open={open}/>}
             {result.kind==='spec' && <div className="chat-spec"><b>Позиций: {p.spec.length}</b><button className="btn" disabled={!p.spec.length||hasSharedSources(state)} onClick={()=>file('/specification','Спецификация.xlsx')}>В Excel</button></div>}
             {result.kind==='search' && <button className="btn" onClick={()=>open({type:'search',query:turn.query})}>Искать в документах</button>}
           </>}

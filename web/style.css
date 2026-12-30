@@ -1971,3 +1971,13 @@ main{position:relative}
 .chat-details summary { cursor:pointer; padding:3px 0; }
 .chat-details[open] .chat-sources { margin-top:6px }
 .chat-full-answer { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0; color:var(--text,#253047) }
+
+.chat-file { align-items:center; gap:10px; }
+.chat-file > svg { color:#2563eb; flex-shrink:0; }
+.chat-file .btn { flex-shrink:0; white-space:nowrap; }
+.draft-missing { font-size:13px; line-height:1.45; margin-top:6px; color:var(--muted,#64748b); }
+.draft-missing > ul, .draft-missing details ul { margin:5px 0 7px; padding-left:18px; }
+.draft-missing small { display:block; font-size:12px; }
+.draft-missing details { margin:4px 0 7px; }
+.draft-missing summary { cursor:pointer; color:var(--accent,#2563eb); }
+@media(max-width:550px){.chat-file .btn{font-size:12px;padding:7px}.chat-file>svg{display:none}}

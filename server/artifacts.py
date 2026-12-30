@@ -415,6 +415,8 @@ def render(con, p, draft):
                   "Принадлежность шапки — OCR" if executive_image else "")
     if executive_image:
         provenance += "; имя руководителя — нативная карточка"
+    if draft.get("manualInput"):
+        provenance += ("; " if provenance else "")+"Часть данных указана пользователем; не подтверждение фактов"
     data = mark_document_draft(data, provenance=provenance)
     if draft.get('partial') and draft.get('provisionalSuggestions'):
         draft_suggestions.verify_originals(con, p, draft)

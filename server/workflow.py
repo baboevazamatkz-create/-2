@@ -31,6 +31,8 @@ from .projects import Key, Model, now, require
 class Command(Model):
     query: str = Field(min_length=1, max_length=600)
     automatic: bool = False
+    chatOutput: bool = False
+    draftContext: Key | None = None
     task: Key | None = None
     version: int | None = None
     proposal: str | None = Field(default=None, max_length=32)
@@ -51,6 +53,8 @@ class Result(Model):
     context: str | None = None
     summary: str | None = None
     expanded: bool = False
+    draftContext: str | None = None
+    artifactSha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -825,7 +829,7 @@ def execute(
             )
             partial = partial or bool(table_template) or (
                 cmd.automatic
-                and intent == "aosr"
+                and (intent == "aosr" or cmd.chatOutput)
                 and not re.search(
                     "только полн|без пропуск|неполный не|сначала покажи", norm(q)
                 )

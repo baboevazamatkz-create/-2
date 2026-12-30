@@ -1,3 +1,4 @@
+import { openChatDraft } from './chat-helper'
 import { test, expect } from '@playwright/test'
 import {wordFixture,uploadFixture} from './word-fixture'
 
@@ -23,7 +24,7 @@ test('Непроверенные сведения показаны отдель�
   const input = page.getByLabel('Поручение',{exact:true}).last()
   await input.fill('Подготовь коммерческое предложение на замену теплоизоляции')
   await input.press('Enter')
-  await page.getByTestId('chat-turn').last().getByRole('button',{name:'Открыть',exact:true}).click()
+  await openChatDraft(page)
   const hint=page.getByTestId('provisional-field').filter({hasText:'УЧ-827'})
   await expect(hint).toContainText('не проверено')
   await expect(hint).toContainText('Договор.txt')

@@ -1,6 +1,15 @@
 import { expect, type Page } from '@playwright/test'
+// Explicit advanced editor for legacy review/selection tests; generated
+// files themselves are now delivered directly from chat.
 export async function openChatDraft(page: Page) {
   const turn=page.getByTestId('chat-turn').last()
-  await expect(turn.getByRole('button',{name:'Открыть',exact:true})).toBeVisible({timeout:40000})
-  await turn.getByRole('button',{name:'Открыть',exact:true}).click()
+  const card=turn.locator('.chat-file')
+  await expect(card).toBeVisible({timeout:60000})
+  const id=await card.getAttribute('data-draft-id')
+  const clarify=card.getByRole('button',{name:'Уточнить форму'})
+  if(await clarify.isVisible()){await clarify.click();return}
+  await page.locator('nav').getByText('Поручения',{exact:false}).first().click()
+  const row=page.locator('.orders-page .docrow[data-draft-id="'+id+'"]')
+  await expect(row).toBeVisible()
+  await row.getByRole('button',{name:'Настроить черновик'}).click()
 }

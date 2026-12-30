@@ -19,7 +19,7 @@ test('помощник отвечает в чате, черновик откры
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await ask('Подготовь АОСР на армирование плиты')
   await expect(history.getByTestId('chat-turn')).toHaveCount(2)
-  await expect(history.getByTestId('chat-turn').last().getByRole('button',{name:'Открыть',exact:true})).toBeVisible()
+  await expect(history.getByTestId('chat-turn').last().getByRole('button',{name:'Скачать Word',exact:true})).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await openChatDraft(page)
   await expect(page.locator('.paper')).toBeVisible()

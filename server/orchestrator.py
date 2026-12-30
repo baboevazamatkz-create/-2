@@ -657,6 +657,22 @@ def assemble(p, order):
             text = text.replace("{{Текст письма}}", LETTER_BODIES[kind])
         else:
             error = "В акте обнаружено поле текста письма. Проверьте назначение формы."
+    # Explicit user assertions are private to this exact draft and physical
+    # form. They do not create or confirm any source record or authorization.
+    from . import draft_chat
+    physical_keys=list(dict.fromkeys(TAG.findall(text)))
+    chat_binding=draft_chat.binding(order,template_id,template["revision"] if template else "",graph.site,graph.company)
+    manual_applied={}
+    if not error and not graph.blocked and order.get("manualBinding")==chat_binding:
+        for key,value in order.get("manualFields",{}).items():
+            if key not in physical_keys or key not in fields or fields[key] or not draft_chat.valid_value(value):
+                continue
+            if key=="Адресат" and recipient.get("provisional") or key=="Подписант" and executive.get("provisional",{}).get("inCell"):
+                continue
+            supplied=request_value(key,value,"Данные пользователя для этого черновика")[0]
+            fields[key]=supplied
+            values[key]=[supplied]
+            manual_applied[key]=value
     missing = [k for k, v in fields.items() if not v]
     pending = []
     for d in graph.pending:
@@ -875,6 +891,12 @@ def assemble(p, order):
     # Even a legacy partial/builtin preview uses empty missing fields.
     # Pending source values remain separately attributed in its advisory
     # registry and, when enabled, the verified Word appendix.
+    chat_fields=draft_chat.field_entries(physical_keys,fields,displayed,
+                    template["tableDerived"].get("fieldMap",[]) if template and template.get("derivedTable") else [],manual_applied)
+    if kind=="correspondence" and fields.get("Текст письма") and order.get("correspondenceText"):
+        for entry in chat_fields:
+            if entry["key"]=="Текст письма":
+                entry["manual"]=True
     body = error if shared_invalid else fill(text, displayed, blank_missing=True)
     if not body:
         body = error
@@ -948,6 +970,10 @@ def assemble(p, order):
         "warnings": warning,
         "conflicts": candidates,
         "missing": missing,
+        "chatFields": chat_fields,
+        "chatBinding": chat_binding,
+        "blankFields": [e for e in chat_fields if not e["filled"]],
+        "manualInput": bool(manual_applied),
         "blocked": blocked,
         "stage": (
             "paused"
@@ -1049,6 +1075,8 @@ def save_order(p, order, key=None):
                     edited=True,
                     omittedTerms=[],
                 )
+        if any(data.get(k)!=saved.get(k) for k in ("query","template","block","organization","record")):
+            saved.pop("manualFields",None);saved.pop("manualBinding",None)
         saved.update(data)
         if order.type=="custom" and order_sample.wants(order.query) and not saved.get("orderDate"):
             saved["orderDate"]=order_sample.creation_date(saved)

@@ -146,7 +146,11 @@ export type FormFieldHint = {
 }
 type PreliminaryParty = Source & {key: string; value: string; formalRole: string; ownParty: boolean; inCell?: boolean}
 type PlannedValue = { key: string; value: string; basisType: 'request' | 'plan' | 'execution-advisory'; sourceType?: 'cover' | 'contract' | 'execution'; partialAddress?: boolean; diagramRole?: string; formalRole?: string; doc: string; name: string; ref: string }
+export type DraftField = {key:string; label:string; canonical:string; number:number; filled:boolean; manual:boolean}
 export type Draft = Order & {
+  chatFields?: DraftField[]
+  blankFields?: DraftField[]
+  manualInput?: boolean
   formFieldMap?: FormFieldHint[]
   autoDraft?: {method: string; provenance?: string; edited?: boolean; neutral?: boolean; literal?: boolean; grounded?: boolean; omittedTerms?: string[]; sources: {doc: string; name: string; location: string}[]} | null
   autoDraftInvalid?: boolean
@@ -205,6 +209,8 @@ export type Project = {
 }
 export type FormChoice = { id: string; revision: string; digest: string }
 export type Outcome = {
+  draftContext?: string | null
+  artifactSha?: string | null
   context?: string | null
   summary?: string | null
   expanded?: boolean

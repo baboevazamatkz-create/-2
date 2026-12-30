@@ -1069,15 +1069,28 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             bind_own_organization(con, owner, identity_project, key)
             store(con, owner, identity_project)
             data = data.model_copy(update={"version": identity_project["version"]})
+        from . import draft_chat
+        draft_plan=draft_chat.prepare(identity_project,data,query)
         # Interpret user language centrally. Explicit approvals, actions and
         # form choices keep their original query and bound source handles.
-        if not (data.task or data.proposal or data.formChoice):
+        if draft_plan is None and not (data.task or data.proposal or data.formChoice):
             from .query_language import normalized_query
             entities=tuple(b.get("name","") for b in identity_project["blocks"])+tuple(d.get("name","") for d in identity_project["docs"])
             interpreted=normalized_query(query,entities)
             if interpreted!=query:
                 query=interpreted
                 data=data.model_copy(update={"query":query})
+    if draft_plan is not None:
+        with edit(owner,pid) as (con,p):
+            require(data.version is None or p["version"]==data.version,"Проект изменился. Обновите страницу.",409)
+            view=shared_library.project_view(con,owner,p)
+            result=draft_chat.reply(con,p,view,data,draft_plan)
+            shared_library.save_view(p,view)
+            p["lastCommand"]={"kind":result.kind,"draft":result.draft,"context":None,
+                              "awaitingPartial":False,"version":p["version"]+1}
+            draft_chat.attach(p,view,result,data.chatOutput)
+            remember_command_result(p,data,result,view)
+        return dict(**snapshot_for(owner,p),result=result.model_dump())
     if conversation.requested(query) or conversation.contract_fact_context(identity_project,data):
         # Explicit contextual references cannot fall through to a broad search,
         # draft action or model. Revalidate the exact owner-local source receipt.
@@ -1459,6 +1472,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             "awaitingPartial": bool(last_draft and last_draft.get("awaiting") == "partial"),
             "version": p["version"] + 1,
         }
+        draft_chat.attach(p,view,result,data.chatOutput)
         remember_command_result(p,data,result,view)
     return dict(**snapshot_for(owner, p), result=result.model_dump())
 
@@ -1515,11 +1529,12 @@ def delete_order(pid: str, key: str, owner: Owner):
 
 
 @app.get(BASE + "/orders/{key}/word")
-def word(pid: str, key: str, owner: Owner):
+def word(pid: str, key: str, owner: Owner, sha: str | None = None):
     with database() as con:
         con.execute("BEGIN")
         p = shared_library.project_view(con, owner, project(con, owner, pid))
         draft = tasks.assemble(p, find(p["drafts"], key))
+        require(not sha or draft["artifact"].get("sha256")==sha,"Редакция документа обновлена. Скачайте новый файл из чата.",409)
         return download(artifacts.read(con, p, draft))
 
 
