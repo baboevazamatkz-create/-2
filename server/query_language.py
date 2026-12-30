@@ -75,7 +75,7 @@ _PROTECTED=set("""договоры договоров договорами до�
 все весь всех каждого каждой каждый одна один одну двумя два две почему чтобы
 ли мне нам вам я мы ты вы он она его их куда как чем же таким таким-то
 оплати оплатите удали удалите отправь отправьте подпиши подпишите утверди утвердите опубликуй разошли выгрузи аннулируй отмени исправь убери
-пауза продолжи приостанови возобнови составление составлен составлена подписан подписали
+пауза продолжи приостанови возобнови составление составлен составлена составить подготовить создать оформить сделать написать сформировать подписан подписали
 заключен заключена заключено заключили заключения подписания подписывается согласование
 прошу пожалуйста ну нет тогда именно надо нужно необходимо будет были был есть уже еще
 составляет стоил стоит итог итого всего полностью целиком прочитай открыть скачай скачайте
@@ -193,6 +193,43 @@ def total_paraphrase(query, entities=()):
     kind="контракту" if any(w.startswith("контракт") for w in words) else "договору"
     return "Какая общая цена по "+kind+(" "+subtype[0] if subtype else "")+ident+"?"
 
+def normalize_draft_prefix(query):
+    """Correct the action and deliverable only; keep requested content exact.
+
+    Draft wording may be a verbatim instruction to include in a Word file.
+    A near dictionary match is not permission to rewrite that instruction.
+    """
+    tokens=list(_CYR.finditer(query))
+    if len(tokens)<2:return None
+    start=1 if norm(tokens[0][0])=="пожалуйста" else 0
+    if start+1>=len(tokens):return None
+    verb=norm(tokens[start][0])
+    resolved=_spell(verb)
+    if resolved not in _WORDS["draft_create"]:return None
+    noun=norm(tokens[start+1][0])
+    resolved_noun=_spell(noun)
+    families={"letter","act","order","spec","hidden","offer"}
+    if _CLASS.get(resolved_noun) not in families and noun!="кп":
+        return query if verb in _WORDS["draft_create"] else None
+    replacements=[]
+    def add(m,replacement):
+        original=m[0]
+        if replacement!=norm(original):
+            replacements.append((m.start(),m.end(),replacement.capitalize() if original[0].isupper() else replacement))
+    add(tokens[start],resolved)
+    add(tokens[start+1],resolved_noun)
+    # A recipient immediately after the deliverable is routing metadata;
+    # anything after that is the requested letter/act subject, not ours.
+    j=start+2
+    if j<len(tokens) and norm(tokens[j][0]) in {"на","для"}:j+=1
+    if j<len(tokens):
+        role=_spell(norm(tokens[j][0]))
+        if _CLASS.get(role) in {"customer","contractor","general_contractor","subcontractor"}:
+            add(tokens[j],role)
+    for a,b,replacement in sorted(replacements,reverse=True):query=query[:a]+replacement+query[b:]
+    return query
+
+
 def normalized_query(query, entities=()):
     """Only repair a verified question/explicit draft family; no action inference."""
     if _MULTI.search(query) or _FORBIDDEN.search(norm(query)) or len(query)>230:return query
@@ -201,6 +238,11 @@ def normalized_query(query, entities=()):
         return query
     from . import contract_clause, contract_terms, context_tax, conversation, matching, workflow
     from . import completion_cost, supplier_quote, passport_visual, drawing_cover, technical_pages
+    # Never spell-correct the body of an authored draft. A correction is
+    # allowed solely in a recognizable explicit creation prefix.
+    draft=normalize_draft_prefix(query)
+    if draft is not None:return draft
+    if matching.delivery_tail(query):return query
     # Already exact, narrowly parsed fact/continuation: preserve it.
     if (contract_clause.total_requested(query) or contract_clause.information_requested(query)
             or context_tax.requested(query) or contract_terms.followup_request(query)
@@ -222,10 +264,7 @@ def normalized_query(query, entities=()):
                 or completion_cost.gate(reordered) or supplier_quote.gate(reordered)):
             return reordered
     if candidate==query:return query
-    if matching.creation(candidate):
-        if not re.match(r"^(?:пожалуйста[, ]+)?(?:"+"|".join(_WORDS["draft_create"])+r")\b",norm(candidate)):return query
-        if not re.search(r"\b(?:письм\w*|акт\w*|аоср|приказ\w*|спецификац\w*|коммерческ\w*\s+предложени\w*|кп)\b",norm(candidate)):return query
-        return candidate
+    if matching.creation(candidate):return query
     if (contract_clause.information_requested(candidate) or contract_terms.request(candidate)
             or contract_terms.followup_request(candidate) or contract_terms.fragment_request(candidate)
             or context_tax.requested(candidate) or conversation.continuation(candidate) or conversation.contract_fact_subject(candidate)
