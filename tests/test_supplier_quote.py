@@ -63,6 +63,8 @@ class SupplierQuoteTests(unittest.TestCase):
         k,t,_=select("Сравни два коммерческих предложения на насос 50 л по цене и комплектации",[a,b])
         self.assertEqual(k,"answer"); self.assertIn("некорректно",t)
         self.assertIn("1260",t); self.assertIn("1440",t)
+        k,t,_=select("Сравни два предложения на насос 50 л по цене и условиям доставки",[a,b])
+        self.assertEqual(k,"answer",t)
         self.assertEqual(select("Какая цена по КП № неизвестный?",[a])[0],"clarify")
         self.assertEqual(select("Какая цена по ТКП иной модели?",[b])[0],"clarify")
         self.assertEqual(select("Сколько оплачено по КП № A17?",[a])[0],"clarify")

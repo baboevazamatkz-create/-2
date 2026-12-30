@@ -368,6 +368,8 @@ def wants_model(query):
     from .execution_grid import gate as execution_gate
     if quote_gate(query) or completion_gate(query) or execution_gate(query):
         return False
+    from .drawing_cover import requested as cover_requested
+    if cover_requested(query):return False
     from .passport_visual import requested as passport_requested
     if passport_requested(query):return False
     from . import technical_pages
