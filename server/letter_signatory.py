@@ -143,6 +143,15 @@ def executive(graph,template,*,allow_pending=True):
     if graph.blocked or graph.conflicts:
         return {}
     result=_people(graph,own,"Генеральный директор",lambda doc: correspondence.own_scope_document(graph,doc)) if own else {}
+    from .block_register import fact
+    block=graph.blocks.get(graph.p.get('own'))
+    registered=fact(graph.p,block,'Генеральный директор','Подписант') if block and own and party_names.equal_identity(block['name'],own) else None
+    if registered:
+        value={**registered,'value':'Генеральный директор · '+registered['value']}
+        warning=("Имя руководителя взято из утверждённой карточки; другое значение имеется в документе."
+                 if result.get('ambiguous') or (result and norm(result['person']['value'])!=norm(registered['value']))
+                 or _unreviewed_competitor(graph,template,registered['value']) else '')
+        return {'confirmed':value,'evidence':[registered],'warning':warning}
     if result.get("ambiguous"):
         return {"warning":"Руководитель не определён: текущие сведения о генеральном директоре расходятся."}
     if not result:

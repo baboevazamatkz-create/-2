@@ -1,0 +1,250 @@
+"""Project-local confirmed participant register (not a document attachment or grant)."""
+import re
+from hashlib import sha256
+from pydantic import BaseModel, Field
+from .projects import find, require, uid
+from .party_names import equal_identity
+
+COMPANY = ('Наименование', 'ИНН', 'КПП', 'ОГРН', 'Юридический адрес', 'Генеральный директор',
+           'Банк', 'БИК', 'Расчётный счёт', 'Корреспондентский счёт', 'Телефон', 'Электронная почта')
+SITE = ('Наименование', 'Адрес', 'Описание')
+DEPARTMENT = ('Наименование', 'Руководитель', 'Описание')
+DEPARTMENTS = {'pto': {'aosr', 'act'}, 'supply': {'offer'}}
+
+
+class Confirmation(BaseModel):
+    values: dict[str, str] = Field(max_length=20)
+    expectedRevision: str = Field(default='', max_length=64)
+
+
+def schema(b):
+    return COMPANY if b['type'] == 'organization' else DEPARTMENT if b['type'] in ('pto','supply','knowledge') else SITE
+
+
+def binding(b):
+    return [b['type'], b['kind'], b['name']]
+
+
+def current(p, b):
+    record = p.get('blockRegister', {}).get(b['id'], {})
+    return record if record.get('binding') == binding(b) else {}
+
+
+def revision(p,b):
+    return current(p,b).get('revision') or sha256('\0'.join(binding(b)).encode()).hexdigest()
+
+
+def suggestions(p, b):
+    """Offer only exact original, native, identity-associated fields. No OCR digit guesses."""
+    from .evidence import current_document, records, norm, ref
+    from . import mapped_participants, draft_visible_word
+    placeholder = b['type']=='organization' and norm(b['name']) in {norm(b['kind']), 'организация'}
+    def matches(value):
+        return placeholder or equal_identity(value,b['name'])
+    results = {k: [] for k in schema(b)}
+    replaced = {d.get('replaces') for d in p['docs']}
+    for doc in p['docs']:
+        if (doc.get('shared') or doc.get('demoSource') or doc['id'] in replaced
+                or doc['status'] not in ('review', 'confirmed') or not current_document(p['id'], doc)
+                or doc['scope'] not in ('organization','project') or doc['kind'] not in ('card','contract','subcontract')):
+            continue
+        if b['type']=='organization' and doc['kind']=='card' and not doc.get('ocr'):
+            proof = mapped_participants._card_proof(doc)
+            if proof and (not placeholder or proof['role']==b['kind']) and any(matches(value) for value in (proof['short'], proof['full']) if value) and (not proof['role'] or proof['role']==b['kind']):
+                exact = next((item for item in proof['pairs'] if matches(item['value'])),None)
+                if exact:
+                    results['Наименование'].append({**ref(doc,exact['ref']),'value':exact['value']})
+                labels = {label.casefold().replace('ё','е'):label for label in COMPANY[1:]}
+                labels.update({'р/с':'Расчётный счёт','к/с':'Корреспондентский счёт','e-mail':'Электронная почта','email':'Электронная почта','тел.':'Телефон','директор':'Генеральный директор'})
+                for line in doc['lines']:
+                    pair=re.fullmatch(r'\s*([^:\n]{1,80}?)\s*:\s*(\S.{0,499})',line['text'])
+                    if not pair:
+                        continue
+                    label=labels.get(pair[1].strip().casefold().replace('ё','е'))
+                    value=pair[2].strip()
+                    if not label or '\t' in value or not value.isprintable():
+                        continue
+                    if doc['name'].lower().endswith('.docx') and doc.get('provisional_visibility',{}).get('lines',{}).get(line['ref'])!=draft_visible_word.proof_digest(line['text']):
+                        continue
+                    results[label].append({**ref(doc,line['ref']),'value':value})
+        if b['type']=='organization' and doc['kind'] in ('contract','subcontract'):
+            if doc.get('ocr'):
+                from .letter_addressee import pdf_preamble
+                proof = pdf_preamble(doc)
+                for party in (proof or {}).get('parties',[]):
+                    if party['role']==b['kind'] and matches(party['displayCompany']) and not party.get('lowConfidence'):
+                        results['Наименование'].append({**ref(doc,' · '.join(party['refs'])),'value':party['displayCompany']})
+            else:
+                pairs=mapped_participants._native_pairs(doc,{b['kind']}) or []
+                for f in pairs:
+                    if matches(f['value']):
+                        results['Наименование'].append({**ref(doc,f['ref']),'value':f['value']})
+        if doc.get('ocr') or doc['status'] != 'confirmed':
+            continue
+        for row in records(doc):
+            if not row.valid():
+                continue
+            def originals(key):
+                return [f for f in row.get(key) if f['original'] and f.get('confidence') == 'text']
+            if b['type'] == 'organization':
+                names = originals(b['kind'])
+                # A card can supply our own entity using the legal identity, but never a different party.
+                if doc['kind'] == 'card' and b['id'] == p.get('own') and doc['scope'] == 'organization':
+                    names += originals('Генподрядчик')
+                names = [f for f in names if matches(f['value'])]
+                if not names:
+                    continue
+                results['Наименование'] += names
+                # Contract records regularly contain both parties. Never copy generic requisites/directors there.
+                if doc['kind'] != 'card':
+                    continue
+                roles = ('Генподрядчик','Заказчик','Подрядчик','Субподрядчик','Застройщик','Проектировщик','Поставщик','Технический заказчик','Инвестор','Технадзор')
+                if any(not equal_identity(f['value'], b['name']) for role in roles for f in originals(role)):
+                    continue
+                for f in originals('Реквизиты'):
+                    value = f['value']
+                    # Typed labels are essential; bare digits under generic «Реквизиты» are not assigned.
+                    for label, pattern in {'ИНН': r'ИНН\s*[:№]?\s*(\d{10}|\d{12})(?!\d)',
+                                           'КПП': r'КПП\s*[:№]?\s*(\d{9})(?!\d)',
+                                           'ОГРН': r'ОГРН\s*[:№]?\s*(\d{13}|\d{15})(?!\d)',
+                                           'БИК': r'БИК\s*[:№]?\s*(\d{9})(?!\d)',
+                                           'Расчётный счёт': r'(?:р/с|расч[её]тный сч[её]т)\s*[:№]?\s*(\d{20})(?!\d)',
+                                           'Корреспондентский счёт': r'(?:к/с|корреспондентский сч[её]т)\s*[:№]?\s*(\d{20})(?!\d)'}.items():
+                        for m in re.finditer(pattern,value,re.I):
+                            results[label].append({**f,'value':m.group(1)})
+                if any(norm(f['value'])=='генеральный директор' for f in originals('Должность')):
+                    results['Генеральный директор'] += originals('ФИО')
+            elif b['type'] in ('project','object','part','section'):
+                results['Наименование'] += [f for f in originals('Объект') if norm(f['value']) == norm(b['name'])]
+    if placeholder:
+        candidates=results['Наименование']
+        if (not candidates or norm(candidates[0]['value']) in {norm(b['kind']), 'организация'}
+                or any(not equal_identity(v['value'],candidates[0]['value']) for v in candidates)):
+            return {}
+        return suggestions(p,{**b,'name':candidates[0]['value']})
+    return {k: {'value': vals[0]['value'], 'source': vals[0]['name']+' · '+vals[0]['ref'],
+                'doc': vals[0]['doc'], 'revision': vals[0]['revision']}
+            for k,vals in results.items() if vals and len({norm(v['value']) for v in vals})==1}
+
+
+def read(p,b):
+    rec=current(p,b)
+    hints=suggestions(p,b)
+    vals={k: (rec.get('values',{}).get(k) or hints.get(k,{}).get('value',b['name'] if k=='Наименование' else ''))
+          if rec.get('rejected',{}).get(k)!=hints.get(k) or not rec else rec.get('values',{}).get(k,'') for k in schema(b)}
+    return {'values':vals,'revision':revision(p,b),'suggestions':hints,'confirmed':bool(rec and vals==rec.get('values'))}
+
+
+def confirm(p,b,body):
+    require(body.expectedRevision == revision(p,b), 'Данные блока изменились. Откройте его заново.',409)
+    require(set(body.values)==set(schema(b)), 'Неверный состав реквизитов')
+    vals={k:v.strip() for k,v in body.values.items()}
+    require(all(len(v)<=500 and '\x00' not in v for v in vals.values()), 'Допустимо не больше 500 символов')
+    require(vals['Наименование'] and len(vals['Наименование'])<=100,'Укажите наименование (до 100 символов)')
+    for label,sizes in {'ИНН':(10,12),'КПП':(9,),'ОГРН':(13,15),'БИК':(9,),'Расчётный счёт':(20,), 'Корреспондентский счёт':(20,)}.items():
+        val=vals.get(label,'')
+        require(not val or (val.isascii() and val.isdigit() and len(val) in sizes),'Проверьте '+label)
+    hints=suggestions(p,b)
+    sources={k: hints[k] if k in hints and hints[k]['value']==v else {'source':'Подтверждено пользователем'} for k,v in vals.items() if v}
+    # Name is a visible, editable block value. Organization binding safeguards are handled by caller.
+    b['name']=vals['Наименование']
+    p.setdefault('blockRegister',{})[b['id']]={'binding':binding(b),'revision':uid(),'values':vals,'sources':sources,
+                                            'rejected':{k:hints[k] for k,v in vals.items() if not v and k in hints}}
+    return read(p,b)
+
+
+def fact(p,b,field,key):
+    rec=current(p,b)
+    value=rec.get('values',{}).get(field,'')
+    if not value:
+        return None
+    label=f'Утверждённая карточка {b["kind"] or b["type"]} · {b["name"]} · {field}'
+    return dict(doc='request',ref=label,kind='request',name=label,version=1,key=key,value=value,
+                id=f'block-register-{b["id"]}-{rec["revision"]}-{field}', blockRegister=b['id'], registerRevision=rec['revision'],
+                registerSource=rec.get('sources',{}).get(field,{}))
+
+
+def participant(graph,key):
+    if graph.blocked or len(graph.contract_ids)>1:
+        return []
+    p=graph.p
+    roles=[b for b in graph.blocks.values() if b['type']=='organization' and b['kind']==key]
+    if key=='Генподрядчик' and graph.company:
+        roles=[b for b in roles if b['id']==graph.company]
+    if key=='Объект':
+        roles=[graph.blocks[graph.site]] if graph.site else [b for b in graph.blocks.values() if b['type']=='project']
+    if len(roles)!=1:
+        return []
+    val=fact(p,roles[0],'Наименование',key)
+    return [val] if val else []
+
+
+def role_block(graph, role):
+    blocks=[b for b in graph.blocks.values() if b['type']=='organization' and b['kind']==role]
+    return blocks[0] if len(blocks)==1 and not graph.blocked and not graph.conflicts else None
+
+
+def hinted_value(graph,hint):
+    """Only a role-labelled field can receive legal or bank requisites."""
+    roles=hint.get('participantRoles',[])
+    b=role_block(graph,roles[0]) if len(roles)==1 else None
+    if not b:
+        return []
+    label=hint.get('label','').casefold().replace('ё','е')
+    matched=[]
+    for field in COMPANY[1:]:
+        folded=field.casefold().replace('ё','е')
+        if re.search(r'(?<!\w)'+re.escape(folded)+r'(?!\w)',label):
+            matched.append(field)
+    for field,pattern in {'Расчётный счёт':r'\bр/с\b|\bрасчетн\w*\s+счет\w*',
+                          'Корреспондентский счёт':r'\bк/с\b|\bкорреспондентск\w*\s+счет\w*'}.items():
+        if field not in matched and re.search(pattern,label): matched.append(field)
+    if matched:
+        vals=[(f,fact(graph.p,b,f,hint['canonical'])) for f in matched]
+        if len(vals)==1:
+            return [vals[0][1]] if vals[0][1] else []
+        vals=[(f,v) for f,v in vals if v]
+        if vals:
+            return [{**vals[0][1],'value':'; '.join(f+': '+v['value'] for f,v in vals)}]
+        return []
+    if hint['canonical']=='Реквизиты':
+        fields=('ИНН','КПП','ОГРН','Юридический адрес','Банк','БИК','Расчётный счёт','Корреспондентский счёт')
+        vals=[fact(graph.p,b,f,hint['canonical']) for f in fields]
+        vals=[(f,v) for f,v in zip(fields,vals) if v]
+        if vals:
+            return [{**vals[0][1],'value':'; '.join(f+': '+v['value'] for f,v in vals)}]
+    return []
+
+
+def department(order):
+    query=order.get('query','').casefold().replace('ё','е')
+    if order['type']=='offer' or re.search(r'\b(?:накладн\w*|товарно-транспортн\w*|коммерческ\w+ предложен\w+|спецификац\w+)\b',query):
+        return 'supply'
+    if order['type'] in ('act','aosr') or re.search(r'\b(?:аоср|акт\w*|исполнительн\w+ (?:схем\w*|документац\w*))\b',query):
+        return 'pto'
+    return ''
+
+
+def destination(p,order):
+    dep=department(order)
+    if not dep:
+        return ''
+    matches=[b['id'] for b in p['blocks'] if b['type']==dep]
+    if order.get('block') in matches:
+        return order['block']
+    return matches[0] if len(matches)==1 else ''
+
+
+def assign_archive(p,order):
+    """Capture unique/explicit routing when output is actually generated."""
+    if order.get('archiveBlock'):
+        return
+    key=destination(p,order)
+    if key:
+        order['archiveBlock']=key
+
+
+def archive(p,b):
+    if b['type'] not in DEPARTMENTS:
+        return []
+    return [d for d in p['drafts'] if (d.get('archiveBlock') or destination(p,d))==b['id'] and d.get('artifact',{}).get('sha256') and not d.get('blocked')]

@@ -193,6 +193,10 @@ def resolve(graph, template, job, links):
         key = hint["canonical"]
         if key in IDENTITY:
             options = _contract(graph, key, template["id"]) or _own_card(graph,key,template["id"])
+            from . import block_register
+            registered = block_register.participant(graph, key)
+            if registered and (not options or all(norm(f['value']) == norm(registered[0]['value']) for f in options)):
+                options = registered
         elif key in WORK and job:
             related = links.get(key, [])
             if key == "Требуется":
@@ -208,4 +212,15 @@ def resolve(graph, template, job, links):
             continue
         if options:
             result[hint["field"]] = options
+    # Role-specific requisites may map to several distinct slots of a complex
+    # original form. Use only an unambiguous labelled, physical output slot.
+    from . import block_register
+    for hint in template['tableDerived'].get('fieldMap',[]):
+        if (hint.get('confidence') not in {'exact','semantic'} or not hint.get('outputSlot')
+                or hint.get('placement')=='label_cell' or not hint.get('canonical')):
+            continue
+        if hint['field'] not in result:
+            options=block_register.hinted_value(graph,hint)
+            if options:
+                result[hint['field']]=options
     return result if not graph.conflicts else {}

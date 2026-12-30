@@ -168,6 +168,8 @@ def save_block(p, b: Block):
     old = next((item for item in p["blocks"] if item["id"] == b.id), None)
     if old:
         require(b.type == old["type"], "Нельзя менять тип блока")
+        if old['name']!=b.name or old['kind']!=b.kind:
+            p.get('blockRegister',{}).pop(b.id,None)
         if old["kind"] != b.kind and old["type"] == "organization":
             require(
                 all(d.get("organization") != b.id for d in p["drafts"]),
@@ -203,20 +205,21 @@ def remove_block(p, key):
             "Сначала измените объект в связанном поручении",
         )
     p["blocks"] = [b for b in p["blocks"] if b["id"] != key]
+    p.get('blockRegister',{}).pop(key,None)
 
 
 def suggest(p, name, text):
-    """Attach to matching departments and organisations, keeping exact title matches."""
+    """Retain internal evidence scope, but never file sources into department archives."""
     import re
 
     s = (name + " " + text[:6000]).lower()
     ids = []
     for b in p["blocks"][1:]:
+        if b['type'] in ('pto','supply'):
+            continue
         label = b["name"].lower()
         clues = {
             "knowledge": "шаблон|бланк|регламент|приказ|форма ",
-            "pto": "исполнительн|схема|акт |кс-2|кс-3|журнал|ведомост",
-            "supply": "поставк|закупк|снабж|материал",
         }
         needle = clues.get(b["type"])
         if (

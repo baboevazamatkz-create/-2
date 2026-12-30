@@ -64,6 +64,7 @@ from . import (
 )
 from . import orchestrator as tasks
 from . import projects as graph
+from . import block_register
 from .bridge import authorize_mcp, endpoint, mcp
 from .demo import demo, field_lab
 from .documents import (
@@ -573,6 +574,28 @@ def block(pid: str, b: graph.Block, owner: Owner):
     with edit(owner, pid) as (con, p):
         organizations.before_card_update(con, owner, p, b)
         graph.save_block(p, b)
+    return snapshot_for(owner, p)
+
+
+@app.get(BASE + "/blocks/{key}/register")
+def read_block_register(pid: str, key: str, owner: Owner):
+    with database() as con:
+        p = project(con, owner, pid)
+        b = find(p["blocks"], key)
+        result = block_register.read(p, b)
+        view = shared_library.project_view(con, owner, p)
+        result['archive'] = [{'id': d['id'], 'title': assembled['title'], 'sha': d['artifact']['sha256']}
+                             for d in block_register.archive(p,b)
+                             if (assembled := tasks.assemble(view,d))['artifact'].get('basis')==assembled.get('basis') and not assembled['blocked']]
+        return result
+
+
+@app.post(BASE + "/blocks/{key}/register")
+def confirm_block_register(pid: str, key: str, body: block_register.Confirmation, owner: Owner):
+    with edit(owner, pid) as (con, p):
+        b = find(p["blocks"], key)
+        organizations.before_card_update(con, owner, p, graph.Block(**b))
+        block_register.confirm(p, b, body)
     return snapshot_for(owner, p)
 
 

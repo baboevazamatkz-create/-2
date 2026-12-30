@@ -600,6 +600,21 @@ class Evidence:
         return allowed
 
     def participants(self, key):
+        from . import block_register
+        registered = block_register.participant(self, key)
+        original = self._document_participants(key)
+        # Keep competing evidence visible, so uniqueness checks cannot silently
+        # select a conflicting legal identity. Prefer a confirmed register only
+        # where source evidence is absent or agrees exactly.
+        if registered:
+            from .party_names import equal_identity
+            agrees = (lambda a,b: norm(a)==norm(b)) if key=='Объект' else equal_identity
+            if original and any(not agrees(f['value'],registered[0]['value']) for f in original):
+                return original + registered
+            return registered
+        return original
+
+    def _document_participants(self, key):
         if len(self.contract_ids) > 1:
             return []
         if key == "Субподрядчик":
