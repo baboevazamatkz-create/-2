@@ -193,6 +193,8 @@ def request(query):
         return None
     elif _GUARANTEE.search(q):
         topic = "guarantee_validity" if _VALIDITY.search(q) and not _GUARANTEE_ACTION.search(q) else "guarantee"
+    elif re.search(r"\bгарант(?:ия|ии|ию|ий\w*)\b",q):
+        topic = "warranty" if re.search(r"\bгарантийн\w*\s+срок\w*|гарант\w*\s+(?:качества|на\s+работ\w*)",q) else "guarantee_unspecified"
     elif _NOTICE.search(q):
         topic = "notice"
     elif _PAYMENT.search(q):
@@ -291,6 +293,9 @@ def _topic(topic, text):
         return bool(_GUARANTEE.search(text) and _GUARANTEE_ACTION.search(text) and not _REMEDY.search(text))
     if topic == "guarantee_validity":
         return bool(_GUARANTEE.search(text) and _VALIDITY.search(text))
+    if topic == "warranty":
+        return bool(not _GUARANTEE.search(text) and re.search(
+            r"\b(?:гарантийн\w*\s+срок\w*|срок\w*\s+гарантии|гарантия\s+качества|гарант\w*\s+на\s+работ\w*)\b",text))
     if topic == "notice":
         if not _NOTICE.search(text):
             return False
@@ -724,6 +729,12 @@ def readout(graph, *, request_data=None, selected_doc=None):
         if groups:
             answer+="\n"+_quote(groups)
         return _clarify(answer,_sources(amend,cited,unsafe=not _complete(amend)))
+    if req["topic"]=="guarantee_unspecified":
+        # Two different legal concepts must not be collapsed into one term.
+        bank=_candidate_rows(doc,dict(req,topic="guarantee"))[:1]
+        warranty=_candidate_rows(doc,dict(req,topic="warranty"))[:1]
+        rows=[r for group in bank+warranty for r in group]
+        return _clarify("Имеете в виду гарантийный срок на работы или банковскую гарантию?",_sources(doc,rows,unsafe=not _complete(doc)))
     groups=_candidate_rows(doc,req)
     # If a general schedule question has no literal duration, an explicit
     # completion date is still the nearest supported answer.

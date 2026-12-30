@@ -1064,7 +1064,16 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             bind_own_organization(con, owner, identity_project, key)
             store(con, owner, identity_project)
             data = data.model_copy(update={"version": identity_project["version"]})
-    if conversation.requested(query):
+        # Interpret user language centrally. Explicit approvals, actions and
+        # form choices keep their original query and bound source handles.
+        if not (data.task or data.proposal or data.formChoice):
+            from .query_language import normalized_query
+            entities=tuple(b.get("name","") for b in identity_project["blocks"])+tuple(d.get("name","") for d in identity_project["docs"])
+            interpreted=normalized_query(query,entities)
+            if interpreted!=query:
+                query=interpreted
+                data=data.model_copy(update={"query":query})
+    if conversation.requested(query) or conversation.contract_fact_context(identity_project,data):
         # Explicit contextual references cannot fall through to a broad search,
         # draft action or model. Revalidate the exact owner-local source receipt.
         with edit(owner, pid) as (con, p):

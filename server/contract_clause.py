@@ -192,14 +192,18 @@ def _candidates(doc):
     return found
 
 
-def _single_contract(graph, *, price=False, allow_partial=False):
+def _single_contract(graph, *, price=False, allow_partial=False, selected_doc=None):
     if graph.blocked:
         return None
     docs = contract_selection(graph)
+    if selected_doc:
+        replaced={d.get("replaces") for d in graph.p.get("docs",[])}
+        docs=[d for d in graph.docs+graph.pending if d["id"]==selected_doc
+              and d["scope"]=="project" and d["kind"] in KINDS and d["id"] not in replaced]
     # Explicit contract ID disambiguates a generic multiple-contract issue,
     # but never overrides conflicting parties or another scope conflict.
     _, number = total_query(graph.query)
-    if graph.conflicts and not (number and len(docs)==1 and
+    if graph.conflicts and not ((number or selected_doc) and len(docs)==1 and
             graph.conflicts == ["Несколько договоров. Уточните номер в поручении."]):
         return None
     if len(docs)!=1 or docs[0].get("shared"):
@@ -229,12 +233,12 @@ def _read_pages(doc, rows):
                               and int(p[1]) not in coverage.get("incomplete",[]) for p in pages))
 
 
-def partial_total_readout(graph):
+def partial_total_readout(graph, *, selected_doc=None):
     """Expose a readable, unique literal clause without claiming the current price.
     Unread portions may change the original condition; no fact is promoted."""
-    if not total_requested(graph.query) or _single_contract(graph,price=True):
+    if not total_requested(graph.query) or _single_contract(graph,price=True,selected_doc=selected_doc):
         return None
-    doc=_single_contract(graph,price=True,allow_partial=True)
+    doc=_single_contract(graph,price=True,allow_partial=True,selected_doc=selected_doc)
     if not doc:
         return None
     candidates=_candidates(doc)
@@ -293,11 +297,11 @@ def _structured_pending_amount(doc):
 
 
 
-def total_readout(graph):
+def total_readout(graph, *, selected_doc=None):
     """Literal quoted total, only when a unique complete project contract supports it."""
     if not total_requested(graph.query):
         return None
-    doc = _single_contract(graph, price=True)
+    doc = _single_contract(graph, price=True, selected_doc=selected_doc)
     if not doc:
         return None
     candidates = _candidates(doc)
@@ -402,7 +406,7 @@ def _identity_readout(doc,query):
     return "\n".join(fields)+(" Сверьте оригинал." if preliminary else ""),sources
 
 
-def information_readout(graph, con=None):
+def information_readout(graph, con=None, *, selected_doc=None):
     """Read the declared parties or locate an explicit requisites section.
 
     The flattened OCR page may mix addresses of two legal parties on one line;
@@ -411,10 +415,10 @@ def information_readout(graph, con=None):
     query = norm(graph.query)
     mode=information_requested(query)
     if not mode:return None
-    doc = _single_contract(graph)
+    doc = _single_contract(graph, selected_doc=selected_doc)
     partial=False
     if not doc and mode in {"parties","identity"}:
-        doc=_single_contract(graph,allow_partial=True)
+        doc=_single_contract(graph,allow_partial=True,selected_doc=selected_doc)
         partial=bool(doc)
         if doc and not _read_pages(doc,[{"ref":"Стр. 1 · 1"}]):
             return None

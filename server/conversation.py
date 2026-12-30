@@ -186,14 +186,16 @@ def mint(con, owner, p, graph, result):
     anchor = getattr(graph, "tax_anchor", None)
     if (not anchor and repeat and contract_clause.total_requested(graph.query)
             and result.answer.startswith(("В договоре указана цена:","В прочитанном положении договора указана цена:"))):
-        fresh = contract_clause.total_readout(graph) or contract_clause.partial_total_readout(graph)
+        selected=getattr(graph,"selected_contract",None)
+        fresh = contract_clause.total_readout(graph,selected_doc=selected) or contract_clause.partial_total_readout(graph,selected_doc=selected)
         if fresh and fresh[1] == result.sources:
-            anchor = dict(query=graph.query, sources=fresh[1])
+            anchor = dict(query=graph.query, sources=fresh[1],selectedDoc=selected)
     receipt=secrets.token_hex(16)
     history=p.setdefault("chatReceipts",{})
     history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat,
                           **({"taxAnchor": anchor} if anchor else {}),
-                          termAnchor=bool(repeat and (getattr(graph,"term_request",False) or contract_terms.request(graph.query))))
+                          termAnchor=bool(repeat and (getattr(graph,"term_request",False) or contract_terms.request(graph.query))),
+                          contractAnchor=bool(repeat and len({s.get("doc") for s in result.sources})==1 and all(s.get("kind") in contract_clause.KINDS for s in result.sources)))
     for old in list(history)[:-MAX_RECEIPTS]:
         del history[old]
     result.context=receipt
@@ -255,7 +257,7 @@ def resolve_tax(con, owner, p, view, cmd, mode):
     # Narrow recomputation, not a new broad answer. No textual question
     # concatenation; contract_clause validates exact contract identity,
     # current document and amendment applicability as on the first answer.
-    fresh = contract_clause.total_readout(graph) or contract_clause.partial_total_readout(graph)
+    fresh = contract_clause.total_readout(graph,selected_doc=anchor.get("selectedDoc")) or contract_clause.partial_total_readout(graph,selected_doc=anchor.get("selectedDoc"))
     if (not fresh or fresh[1] != anchor["sources"]
             or not fresh[0].startswith(("В договоре указана цена:","В прочитанном положении договора указана цена:"))):
         return clarify("Прежнее положение о цене больше не подтверждается. Повторите исходный вопрос."), None
@@ -267,8 +269,79 @@ def resolve_tax(con, owner, p, view, cmd, mode):
     if any(s.get("provisional") for s in fresh[1]):
         answer += " По распознанному тексту; сверьте оригинал."
     graph.tax_anchor = anchor
+    graph.term_request=bool(saved.get("termAnchor"))
     return workflow.Result(kind="clarify" if partial else "answer", intent="search", answer=answer, sources=fresh[1],
                            method=METHOD), graph
+
+
+def contract_fact_subject(query):
+    """Short context switches between factual fields, not arbitrary text."""
+    if len(query)>100 or any(c in query for c in ";\n\r:«»"):
+        return ""
+    text=norm(query).strip(" ?.! ,")
+    text=re.sub(r"^(?:(?:а|ну|и|тогда|теперь|а потом)\b[, ]+){1,3}","",text)
+    rules=(
+        (r"(?:(?:какая|какова|какую)\s+)?(?:(?:общая|итоговая)\s+)?(?:цена|сумма|стоимость)(?:\s+какая)?|сколько\s+(?:он\s+)?стоит","Какая общая цена по договору?"),
+        (r"(?:(?:какой|каков)\s+)?(?:его\s+)?номер(?:\s+какой)?","Номер договора"),
+        (r"(?:(?:какая|какова)\s+)?(?:его\s+)?дата(?:\s+подписания)?(?:\s+какая)?","Дата договора"),
+        (r"(?:кто\s+)?(?:стороны|участники|заказчик|подрядчик|субподрядчик|генподрядчик)(?:\s+кто)?","Стороны договора"),
+        (r"(?:(?:какие|где)\s+)?реквизиты(?:\s+сторон)?","Реквизиты сторон договора"),
+    )
+    return next((canonical for pattern,canonical in rules if re.fullmatch(pattern,text)), "")
+
+
+def contract_fact_context(p,cmd):
+    if not contract_fact_subject(cmd.query) or cmd.task or cmd.proposal or cmd.formChoice:
+        return False
+    receipt=cmd.context or p.get("lastCommand",{}).get("context")
+    if not receipt:return False
+    saved=p.get("chatReceipts",{}).get(receipt)
+    if not saved:return bool(cmd.context)
+    prior=saved.get("repeat") or {}
+    used={r.get("doc") for r in prior.get("result",{}).get("sources",[])}
+    contract_ids={d["id"] for d in p["docs"] if d["kind"] in contract_clause.KINDS}
+    return bool(len(used)==1 and (used<=contract_ids or saved.get("contractAnchor")))
+
+
+def resolve_contract_fact(con,owner,p,view,cmd):
+    canonical=contract_fact_subject(cmd.query)
+    receipt=cmd.context or p.get("lastCommand",{}).get("context")
+    saved=p.get("chatReceipts",{}).get(receipt or "",{})
+    repeat=saved.get("repeat")
+    if not canonical or not repeat:
+        return clarify("Прежний источник недоступен. Уточните документ."),None
+    if repeat["signature"]!=repeat_signature(con,owner,p,view):
+        return clarify("Источники или проект изменились. Повторите исходный вопрос."),None
+    graph=Evidence(view,canonical,repeat.get("site"),repeat.get("company"))
+    previous=workflow.Result(**repeat["result"])
+    if graph.blocked or not repeat_receipt(con,owner,p,graph,previous):
+        return clarify("Прежний источник изменился или недоступен. Уточните договор."),None
+    docs={d["id"]:d for d in graph.docs+graph.pending if d["kind"] in contract_clause.KINDS}
+    used={s.get("doc") for s in previous.sources}
+    if len(used)!=1 or not used<=docs.keys():
+        return clarify("Не удалось определить единственный договор. Уточните источник."),None
+    selected=next(iter(used))
+    graph.selected_contract=selected
+    # Retain a recent typed deadline topic while moving to other facts of
+    # exactly the same contract. Never carry it to a different source.
+    graph.term_request=bool(saved.get("termAnchor"))
+    if contract_clause.total_requested(canonical):
+        found=contract_clause.total_readout(graph,selected_doc=selected) or contract_clause.partial_total_readout(graph,selected_doc=selected)
+        if not found and len(docs)==1:
+            # Existing confirmed-record reader is safe only with a unique
+            # contract and if every returned source is that exact contract.
+            fallback=workflow.search_result(con,graph,principal=None)
+            if fallback.sources and {s.get("doc") for s in fallback.sources}=={selected}:
+                return fallback,graph
+    else:
+        found=contract_clause.information_readout(graph,con,selected_doc=selected)
+    if not found:
+        return clarify("Не удалось подтвердить это поле в ранее выбранном договоре."),None
+    answer,sources=found
+    if not sources or {s.get("doc") for s in sources}!={selected}:
+        return clarify("Не удалось однозначно связать ответ с ранее выбранным договором."),None
+    return workflow.Result(kind="clarify" if any(s.get("unresolvedPrice") or s.get("partialRead") for s in sources) else "answer",
+                           intent="search",method=METHOD,answer=answer,sources=sources),graph
 
 
 def resolve_contract_followup(con, owner, p, view, cmd, req, fragment=False):
@@ -313,6 +386,8 @@ def resolve(con, owner, p, view, cmd):
         return resolve_contract_followup(con,owner,p,view,cmd,term or fragment,fragment=bool(fragment))
     if workflow.classify(text) == "restricted" or ACTION.search(text) or matching.creation(text) or cmd.task or cmd.proposal or cmd.formChoice:
         return clarify("Уточнение ссылки на источник доступно только для чтения. Для нового поручения укажите источник и действие явно."), None
+    if contract_fact_context(p,cmd):
+        return resolve_contract_fact(con,owner,p,view,cmd)
     if continuation(text):
         return replay(con,owner,p,view,cmd)
     if mode := context_tax.requested(text):

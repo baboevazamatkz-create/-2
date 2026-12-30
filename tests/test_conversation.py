@@ -149,6 +149,59 @@ class Conversation(unittest.TestCase):
         stale=self.ask("работ",third["context"])["result"]
         self.assertFalse(stale["sources"])
 
+    def test_typo_robustness_through_command_entry_point(self):
+        d=self.upload("Договор Маяк.txt",
+            "Договор строительного подряда № МК-810\n"
+            "1.1. Цена договора составляет 798 400 рублей.\n"
+            "2.1. Начало выполнения работ: с даты подписания договора.\n"
+            "2.2. Окончание выполнения работ: 28 календарных дней с момента подписания договора.\n"
+            "3.1. Оплата производится в течение 13 рабочих дней после подписания акта.\n"
+            "4.1. Подрядчик оплачивает страховую премию в течение 2 рабочих дней.\n")
+        self.upload("Памятка.txt","Цена материалов: 999 999 рублей. Срок хранения 98 недель.")
+        for q in ("цена по договорову какая?", "какова суммма договра", "по договру сколко цена",
+                  "общая стоимсть договора какая", "сколько договор стоит", "ценна договора какая"):
+            r=self.ask(q)["result"]
+            self.assertIn("798 400",r["answer"],(q,r))
+            self.assertNotIn("999 999",r["answer"])
+            self.assertEqual({src["doc"] for src in r["sources"]},{d["id"]})
+        for q,value in (("а слоки?","28 календарных"),("рабт","28 календарных"),
+                        ("оплты","13 рабочих"),("когда сдавать?","28 календарных")):
+            r=self.ask(q,r["context"])["result"]
+            self.assertIn(value,r["summary"] or r["answer"],(q,r))
+            self.assertEqual({src["doc"] for src in r["sources"]},{d["id"]})
+        # Different doc revision still invalidates the same typo-tolerant receipt.
+        self.review(d)
+        self.assertFalse(self.ask("рабт",r["context"])["result"]["sources"])
+
+    def test_context_switches_different_fact_classes_and_contract_identity(self):
+        for number,amount,duration in (("ЗВ-701","1 101 000","38"),("ЗВ-702","9 902 000","91")):
+            body=("Договор строительного подряда № "+number+"\n"
+                  "1.1. Цена договора составляет "+amount+" рублей, без учёта НДС.\n"
+                  "2.1. Окончание выполнения работ: "+duration+" календарных дней с момента подписания договора.\n"
+                  "3.1. Оплата производится в течение 14 рабочих дней после подписания акта.\n")
+            self.c.post(self.url+"/upload",params={"scope":"project","block":"site"},
+                        files={"file":("Договор "+number+".txt",body.encode())}).raise_for_status()
+        original=self.ask("цена договора № ЗВ-701 какая?")["result"]
+        self.assertIn("1 101 000",original["answer"],original)
+        self.assertNotIn("9 902 000",original["answer"])
+        self.assertTrue(original["context"],original)
+        deadline=self.ask("а слоки?",original["context"])["result"]
+        self.assertIn("38 календарных",deadline["summary"] or deadline["answer"],deadline)
+        self.assertNotIn("91 календарных",deadline["answer"])
+        price=self.ask("а суммма?",deadline["context"])["result"]
+        self.assertIn("1 101 000",price["answer"],price)
+        self.assertNotIn("9 902 000",price["answer"])
+        vat=self.ask("ндс",price["context"])["result"]
+        self.assertTrue(vat["sources"],vat)
+        self.assertEqual({s["doc"] for s in vat["sources"]},{s["doc"] for s in original["sources"]})
+        number=self.ask("а номр?",vat["context"])["result"]
+        self.assertIn("ЗВ-701",number["answer"],number)
+        self.assertNotIn("ЗВ-702",number["answer"])
+        payment=self.ask("оплты",number["context"])["result"]
+        self.assertIn("14 рабочих",payment["summary"] or payment["answer"],payment)
+        wrong=self.ask("а цена?","bogus")["result"]
+        self.assertFalse(wrong["sources"],wrong)
+
     def test_elliptical_contract_terms_do_not_authorize_actions(self):
         from server.contract_terms import followup_request
         from server.semantic_lookup import wants_model
