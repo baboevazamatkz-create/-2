@@ -81,15 +81,18 @@ SCHEMA = {
 }
 WORKERS = BoundedSemaphore(1)
 _INTERACTIVE_DEADLINE = ContextVar("bis_interactive_deadline", default=None)
+_EXECUTED_MODEL = ContextVar("bis_executed_local_model", default=None)
 
 
 @contextmanager
 def interactive_budget(enabled):
     token = _INTERACTIVE_DEADLINE.set(monotonic()+55 if enabled else None)
+    model_token = _EXECUTED_MODEL.set(None)
     try:
         yield
     finally:
         _INTERACTIVE_DEADLINE.reset(token)
+        _EXECUTED_MODEL.reset(model_token)
 
 
 def remaining():
@@ -264,6 +267,11 @@ def chat_paths():
         return None
 
 
+def executed_model_name():
+    """The model that actually returned bytes in this request, not a setting."""
+    return _EXECUTED_MODEL.get()
+
+
 def chat_model_name():
     return "Qwen3-1.7B Q4_K_M" if chat_paths() else "Qwen3-4B" if paths() else ""
 
@@ -420,7 +428,10 @@ def complete(prompt_text, schema_value, mode="fields"):
                     return ""
             if returncode != 0 or output.stat().st_size > 16384:
                 return ""
-            return output.read_text("utf-8")
+            raw=output.read_text("utf-8")
+            if raw.strip():
+                _EXECUTED_MODEL.set("Qwen3-1.7B Q4_K_M" if smaller else "Qwen3-4B")
+            return raw
     except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, subprocess.TimeoutExpired):
         return ""
     finally:
