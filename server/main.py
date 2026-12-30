@@ -1108,7 +1108,7 @@ def command_result(pid: str, request_id: str, owner: Owner):
 @app.post(BASE + "/command")
 def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
     from . import chat_ai
-    with local_intent.interactive_budget(data.requestId is not None):
+    with local_intent.interactive_budget(data.requestId is not None,seconds=80 if workflow.classify(data.query)=="search" else 55):
         with database() as con:
             p = project(con, owner, pid)
             require(data.version is None or p["version"] == data.version,
@@ -1134,6 +1134,73 @@ def command(pid: str, data: workflow.Command, owner: Owner, request: Request):
             result = _command(pid, data, owner, request,
                               language_mentions=plan.mentions, language_attempted=plan.attempted)
         return chat_ai.present(result, plan)
+
+
+def grounded_scope(con,owner,p,view,data,query):
+    """Revalidate the prior answer and use its source, never its old topic.
+
+    A genuinely ambiguous project/contract may be narrowed by an explicit
+    conversation receipt, not a guessed file name or the last active draft.
+    Independently named objects, other documents and source classes are not
+    silently replaced by a previous source.
+    """
+    from . import contract_clause,source_lookup
+    from .evidence import referenced_scope,norm,mentioned
+    graph=workflow.search_graph(view,query)
+    saved=p.get("chatReceipts",{}).get(data.context or "",{})
+    repeat=saved.get("repeat")
+    if not repeat or repeat.get("signature")!=conversation.repeat_signature(con,owner,p,view):
+        return graph,[],"",None
+    old=workflow.Result(**repeat["result"])
+    if not conversation.repeat_receipt(con,owner,p,graph,old):
+        return graph,[],"",None
+    used={src.get("doc") for src in old.sources}
+    context=(saved.get("query","")+"\n"+(old.summary or old.answer))[:400]
+    docs={d["id"]:d for d in view["docs"]}
+    named_other=any(d["id"] not in used and len(d["name"])>4 and norm(d["name"]) in norm(query) for d in view["docs"])
+    scope=referenced_scope(view["blocks"],query)
+    if named_other or not scope.matches({"block":repeat.get("site",""),"organization":repeat.get("company","")}):
+        return graph,[],"",None
+    selected=next(iter(used)) if len(used)==1 else None
+    if selected not in docs:
+        return graph,[],context,None
+    doc=docs[selected]
+    types=source_lookup.parse(query).kinds
+    if types and doc["kind"] not in types:
+        return graph,[],"",None
+    # Preserve exact explicit new contract numbers; only unspecified/implicit
+    # source requests can use the prior receipt to narrow ambiguity.
+    from .contract_terms import request as term_request
+    req=term_request(query) or {}
+    if req.get("numbers") and not req["numbers"] <= contract_clause.contract_numbers(doc):
+        return graph,[],"",None
+    if doc["kind"] in contract_clause.KINDS:
+        if any(d["id"]!=selected and d["kind"] in contract_clause.KINDS and any(mentioned(n,query) for n in contract_clause.contract_numbers(d)-contract_clause.contract_numbers(doc)) for d in graph.docs+graph.pending):
+            return graph,[],"",None
+        if len(graph.contract_ids)==1 and not set(graph.contract_ids) & contract_clause.contract_numbers(doc):
+            return graph,[],"",None
+    if graph.blocked or graph.conflicts:
+        narrowed=workflow.Evidence(view,query,repeat.get("site",""),repeat.get("company",""))
+        if narrowed.blocked or selected not in {d["id"] for d in narrowed.docs+narrowed.pending}:
+            return graph,[],"",None
+        if narrowed.conflicts==["Несколько договоров. Уточните номер в поручении."] and doc["kind"] in contract_clause.KINDS:
+            narrowed.conflicts=[]
+        if narrowed.conflicts:
+            return graph,[],"",None
+        allowed={selected}
+        if doc["kind"] in contract_clause.KINDS:
+            allowed.update(a["id"] for a in contract_clause.relevant_amendments(narrowed,contract_clause.contract_numbers(doc)))
+        return narrowed,old.sources,context,allowed
+    if doc["kind"] in contract_clause.KINDS and any(d["id"]!=selected and d["kind"] in contract_clause.KINDS for d in graph.docs+graph.pending):
+        # The previous answer names one authorized contract. Other documents
+        # may answer a new topic, but a competing contract is not evidence of
+        # the selected agreement unless the user explicitly names/switches it.
+        allowed={selected}
+        allowed.update(d["id"] for d in graph.docs+graph.pending if d["kind"] not in contract_clause.KINDS|{"amendment"})
+        allowed.update(a["id"] for a in contract_clause.relevant_amendments(graph,contract_clause.contract_numbers(doc)))
+        return graph,old.sources,context,allowed
+    prior=old.sources if query.strip().casefold().startswith(("а ","и ","а,", "ещё ","еще ")) or len(query.split())<=3 else []
+    return graph,prior,context,None
 
 
 def _command(pid, data, owner, request, *, external_mentions=(), external_letter=None,
@@ -1301,6 +1368,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
     grounded_candidates=()
     grounded_context=""
     grounded_prior=[]
+    grounded_allowed=None
     if (excerpt_enabled or grounded_enabled) and not form_candidates:
         # Preserve all established typed, conflicting and legacy answers.
         # This second read snapshot is closed before the excerpt model starts.
@@ -1332,19 +1400,9 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             baseline = workflow.search_result(con, search_graph, owner, proposal)
             # Keep authoritative typed readers and conflict/ACL refusals intact.
             # The general LLM handles otherwise unresolved or raw-fragment questions.
-            if grounded_enabled and baseline.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD} and not search_graph.blocked and not search_graph.conflicts:
-                # Earlier conversation is only evidence with a current, owner-bound receipt.
-                saved=current.get("chatReceipts",{}).get(data.context or "",{})
-                repeat=saved.get("repeat")
-                if repeat and repeat.get("signature")==conversation.repeat_signature(con,owner,current,current_view):
-                    old=workflow.Result(**repeat["result"])
-                    if conversation.repeat_receipt(con,owner,current,search_graph,old):
-                        grounded_context=(saved.get("query","")+"\n"+(old.summary or old.answer))[:400]
-                        # Explicit conversational continuation, not every next
-                        # independent question, influences source ranking.
-                        if query.strip().casefold().startswith(("а ","и ","а,", "ещё ","еще ")) or len(query.split())<=3:
-                            grounded_prior=old.sources
-                grounded_candidates=grounded_answer.prepare(document_context.candidates(con,search_graph,prior_sources=grounded_prior))
+            if grounded_enabled and (baseline.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD} or (data.context and (search_graph.blocked or search_graph.conflicts))):
+                scoped,grounded_prior,grounded_context,grounded_allowed=grounded_scope(con,owner,current,current_view,data,query)
+                grounded_candidates=grounded_answer.prepare(document_context.candidates(con,scoped,allowed_docs=grounded_allowed,prior_sources=grounded_prior))
             if excerpt_enabled and not grounded_candidates and baseline.answer == rag.UNKNOWN and not baseline.sources:
                 excerpt_candidates = excerpt_intent.candidates(con, search_graph)
     selected_grounded=grounded_answer.propose(query,grounded_candidates,grounded_context) if grounded_candidates else None
@@ -1510,9 +1568,10 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
             result.answer += (" Для выдержек из подтверждённых документов отдельно разрешите "
                               "локальной модели читать выдержки в разделе «Три базы».")
         if selected_grounded:
-            live_graph=workflow.search_graph(view,query)
-            require(result.intent=="search" and result.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD}
-                and grounded_answer.prepare(document_context.candidates(con,live_graph,prior_sources=grounded_prior))==grounded_candidates,
+            live_graph,live_prior,live_context,live_allowed=grounded_scope(con,owner,p,view,data,query)
+            require(result.intent=="search" and (result.method in {"Локально · три базы",document_context.METHOD,provisional.METHOD} or grounded_allowed is not None)
+                and live_allowed==grounded_allowed and live_prior==grounded_prior and live_context==grounded_context
+                and grounded_answer.prepare(document_context.candidates(con,live_graph,allowed_docs=live_allowed,prior_sources=live_prior))==grounded_candidates,
                 "Основания для ответа изменились. Повторите поручение.",409)
             selected_model=selected_grounded.get("model")
             result=workflow.Result(intent="search",kind=selected_grounded["kind"],answer=selected_grounded["answer"],
@@ -1589,7 +1648,7 @@ def _command(pid, data, owner, request, *, external_mentions=(), external_letter
         shared_library.save_view(p, view)
         conversation.present(result)
         if result.kind in ("answer", "clarify") and result.sources:
-            conversation.mint(con, owner, p, workflow.search_graph(view, query, data.task), result)
+            conversation.mint(con, owner, p, live_graph if selected_grounded else workflow.search_graph(view, query, data.task), result)
         # Record EVERY completed command outcome, even branches which don't
         # append a journey event. The next bare approval can apply only to the
         # immediately preceding partial-draft proposal in this exact version.

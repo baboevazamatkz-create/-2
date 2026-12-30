@@ -85,8 +85,8 @@ _EXECUTED_MODEL = ContextVar("bis_executed_local_model", default=None)
 
 
 @contextmanager
-def interactive_budget(enabled):
-    token = _INTERACTIVE_DEADLINE.set(monotonic()+55 if enabled else None)
+def interactive_budget(enabled, seconds=55):
+    token = _INTERACTIVE_DEADLINE.set(monotonic()+max(1,min(90,seconds)) if enabled else None)
     model_token = _EXECUTED_MODEL.set(None)
     try:
         yield

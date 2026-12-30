@@ -34,6 +34,17 @@ class Passage(unittest.TestCase):
         d=self.doc(['Начало длинного условия']+['продолжение без конца']*15)
         self.assertFalse(dc.rows_for(d,'Стр. 5 · 1','Начало длинного условия'))
 
+    def test_table_keeps_only_explicit_parser_context(self):
+        d=self.doc([])
+        row={'ref':'Таблица 1 · строка 4','text':'Крепление | 21 | 7',
+             'context':[{'ref':'Таблица 1 · строка 2 · ячейка 2','text':'Количество','relation':'column-header'},
+                        {'ref':'Таблица 1 · строка 2 · ячейка 3','text':'Резерв','relation':'column-header'}]}
+        d['lines']=[row,{'ref':'Таблица 2 · строка 4','text':'Другой раздел | 999'}]
+        group=dc._group(d,dc.rows_for(d,row['ref'],row['text']))
+        self.assertEqual([r['text'] for r in group['sources']],['Количество','Резерв',row['text']])
+        self.assertNotIn('999',group['text'])
+        self.assertTrue(grounded_answer.prepare([group]))
+
     def test_literal_catalogue_scope_and_revision(self):
         d=self.doc(['2. Комплектность','Передаются три отдельных комплекта документов.'])
         rows=dc.rows_for(d,'Стр. 5 · 1','2. Комплектность')

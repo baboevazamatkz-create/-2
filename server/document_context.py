@@ -116,8 +116,20 @@ def _source(doc,row):
 
 
 def _group(doc,rows):
-    sources=[_source(doc,r) for r in rows]
-    return {'text':'\n'.join(r['text'] for r in rows),'sources':sources}
+    sources=[]; seen=set()
+    for row in rows:
+        for context in row.get('context',[]):
+            if (context.get('relation') not in {'section','merged-above','label-above','column-header'}
+                    or not context.get('ref') or not _visible(context) or len(context['text'])>150):
+                continue
+            k=(context['ref'],context['text'])
+            if k in seen: continue
+            seen.add(k); related=_source(doc,context); related['heading']=True
+            related['relation']=context['relation']; sources.append(related)
+        k=(row['ref'],row['text'])
+        if k not in seen:
+            seen.add(k); sources.append(_source(doc,row))
+    return {'text':'\n'.join(r['text'] for r in sources),'sources':sources}
 
 
 # Grammatical interrogatives are retrieval hints across every document type.
@@ -215,6 +227,17 @@ def candidates(con,graph,*,allowed_docs=None,prior_sources=()):
         refs=[s for s in prior_sources if s.get('doc')==ident and s.get('revision')==d['revision'] and s.get('version')==d['version']]
         for row in _nearby(d,refs):
             add(dict(doc=ident,revision=d['revision'],version=d['version'],ref=row['ref'],text=row['text']),0.18)
+    # Prefer literal grammatical slot labels in the expanded search view,
+    # not only the broad subject shared by dozens of unrelated obligations.
+    if len(views)>1:
+        hint=next((h for pattern,h in _INTERROGATIVES if re.match(pattern,norm(graph.query).strip(" ?!.,"))),"")
+        for key,g in group_by_key.items():
+            text=norm(g['text'])
+            words=hint.split()
+            # Multiple generic label matches strengthen ranking; no facts are
+            # inferred from them and the raw source remains the only answer.
+            rank[key]+=sum(0.16 for w in words if len(w)>3 and re.search(r"\b"+re.escape(w[:5])+r"[а-яё]*\b",text))
+            rank[key]+=sum(0.30 for a,b in zip(words,words[1:]) if (a+" "+b) in text)
     prior_ids={s.get('doc') for s in prior_sources}
     if prior_ids:
         # Prior source is an explicit, revision-checked conversational anchor,

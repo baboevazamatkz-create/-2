@@ -150,13 +150,20 @@ class SyntheticHTTP(unittest.TestCase):
         self.load("two.docx",word("Договор строительного подряда № КР-202",
              "Цена договора составляет 1 120 000 рублей.",
              "Срок выполнения работ составляет 36 календарных недель."))
-        with patch.dict("os.environ",{"BIS_AUTO_LOCAL_AI":"1"}),              patch("server.local_intent.available",return_value=True),              patch("server.local_intent.complete",return_value='{"topic":"work_schedule","mentions":[]}') as model:
+        def select_grounded(prompt,schema,mode):
+            import json
+            self.assertEqual(mode,"grounded_answer")
+            passages=json.loads(prompt)["passages"]
+            self.assertNotIn("36 календарных недель",str(passages))
+            selected=next(x["id"] for x in passages if "12 календарных недель" in x["text"])
+            return json.dumps({"status":"answer","evidence":[selected],"answer":"По документу: ["+selected+"]"},ensure_ascii=False)
+        with patch.dict("os.environ",{"BIS_AUTO_LOCAL_AI":"1"}),              patch("server.local_intent.available",return_value=True),              patch("server.local_intent.complete",side_effect=select_grounded) as model:
             first=self.query("Какая цена по договору № КР-201?")
             self.assertIn("7 120 000",first["answer"])
             self.assertTrue(first["context"])
             follow=self.query(QUESTION,context=first["context"])
         self.assertTrue(model.called)
-        self.assertEqual(follow["aiRoute"],"local-intent")
+        self.assertEqual(follow["aiRoute"],"local-model")
         self.assertIn("12 календарных недель",follow["answer"])
         self.assertNotIn("36 календарных недель",follow["answer"])
         self.assertEqual({s["doc"] for s in follow["sources"]},{a["id"]})

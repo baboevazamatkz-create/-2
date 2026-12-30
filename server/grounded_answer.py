@@ -15,11 +15,11 @@ from . import knowledge, local_intent, matching
 from .model_json import loads as strict_json
 
 METHOD = "Локальная модель · ответ на основании точных фрагментов документов"
-MAX_SEGMENTS = 6
+MAX_SEGMENTS = 4
 MAX_TEXT = 1000
-MAX_TOTAL = 2050
+MAX_TOTAL = 1500
 MAX_SELECTED = 4
-MAX_PROMPT = 2800
+MAX_PROMPT = 2500
 MAX_ANSWER_TEMPLATE = 280
 RECEIPT = re.compile(r"\[e([1-9][0-9]*)\]")
 # Keep unnecessary contacts and identifiers away from model prompt. Avoid
