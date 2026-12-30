@@ -38,6 +38,23 @@ def graph(docs, q="Какая общая цена по договору?"):
 
 
 class ContractClause(unittest.TestCase):
+    def test_joint_declared_roles_and_identity_from_header_only(self):
+        doc=source()
+        answer,refs=information_readout(graph([doc],"Кто подрядчик и субподрядчик по договору?"))
+        self.assertIn("Омега",answer)
+        self.assertIn("Меридиан",answer)
+        doc["lines"][0]["text"]="Договор субподряда № С-418 от 18.08.2028"
+        # Date regex is scoped to heading/preamble, not a later appendix.
+        answer,refs=information_readout(graph([doc],"Какой номер и дата договора?"))
+        self.assertIn("С-418",answer)
+        self.assertIn("18.08.2028",answer)
+        doc["lines"][0]["text"]="Договор субподряда №"
+        doc["name"]="Договор от 14.06.2028.pdf"
+        answer,refs=information_readout(graph([doc],"Какой номер и дата договора?"))
+        self.assertIn("не удалось",answer)
+        self.assertIn("не подтверждение",answer)
+        self.assertIn("14.06.2028",answer)
+
     def test_pending_scanned_total_across_adjacent_rows(self):
         g=graph([source()])
         answer, refs=cost(g,[])

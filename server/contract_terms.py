@@ -219,6 +219,20 @@ def request(query):
     numbers = {_identifier(m.group(1)) for m in _NUMBER.finditer(q)}
     numbers.update(_identifier(m.group(1)) for m in _BARE_NUMBER.finditer(q) if any(c.isdigit() for c in m.group(1)))
     roles = set(_PARTY.findall(q))
+    recipient = ""
+    notice_subject = set()
+    if topic == "notice":
+        recipient_match = re.search(
+            r"\b(?:сообщени\w*|уведомлени\w*|извещени\w*|сообщить|уведомить|известить)"
+            r"\s+(?:письменно\s+)?(заказчику|подрядчику|субподрядчику|генподрядчику|поставщику|покупателю|исполнителю)\b", q)
+        if recipient_match:
+            recipient=recipient_match[1]
+            # The recipient in dative case is not the actor of the obligation.
+            roles.difference_update(_PARTY.findall(recipient))
+        subject=re.search(r"\b(?:о|об)\s+(.+?)(?:[?!.]|$)",q)
+        if subject:
+            notice_subject={w[:5] for w in re.findall(r"[а-яa-z]{3,}",subject[1])
+                            if w not in {"договору","договора","договоре","контракту","контракта","условиях","этом","том","сроках","данном"}}
     point = {m.group(1) for m in _POINT.finditer(q)}
     phrase=_TARGET_PHRASE.search(q) if topic in {"start","end","execution","duration","general"} else None
     target={w[:5] for w in re.findall(r"[а-яa-z]{3,}",phrase.group(1))
@@ -228,7 +242,7 @@ def request(query):
                 "penalty" if _PENALTY.search(q) else "notice" if _NOTICE.search(q) else ""
                 ) if topic=="obligations" else ""
     return dict(topic=topic, numbers=numbers, roles=roles, points=point, target=target, obligation=obligation,
-                action=action, object_roots=object_roots,
+                action=action, object_roots=object_roots,recipient=recipient,notice_subject=notice_subject,
                 interpret=bool(_ASK_INTERPRET.search(q)),defaulted_work=defaulted_work,
                 qualifier=("performed" if topic=="payment" and _PERFORMED.search(q) else
                            "replacement" if topic=="guarantee" and _REPLACEMENT.search(q) else
@@ -436,6 +450,11 @@ def _eligible(req,text):
         return False
     if req["target"] and not req["target"] <= roots:
         return False
+    if t=="notice":
+        if req.get("notice_subject") and not req["notice_subject"] <= roots:
+            return False
+        if req.get("recipient") and not re.search(r"\b"+re.escape(req["recipient"])+r"\b",text):
+            return False
     target=req["obligation"]
     if target=="penalty" and not _PENALTY.search(text) or target=="payment" and not _PAYMENT.search(text) or target=="notice" and not _NOTICE.search(text) or target=="execution" and (
         not _WORK.search(text) or _PAYMENT.search(text) or _NOTICE.search(text)
@@ -559,10 +578,10 @@ def _amendment_issue(doc, req):
 # arbitrary command or previous chat text. The caller validates the source.
 _FOLLOWUP_WORDS = re.compile(
     r"^(?:нет|ну|а|и|же|тогда|теперь|еще|именно|пожалуйста|уточни(?:те)?|скажи(?:те)?|"
-    r"покажи(?:те)?|како[йея]|каков[аоы]?|какие|какую|когда|сколько|в|на|за|до|по|"
+    r"покажи(?:те)?|како[йея]|каков[аоы]?|какие|какую|когда|сколько|в|на|за|до|по|нужно|надо|необходимо|должен|должны|должна|требуется|"
     r"каког[оа]|срок\w*|дат\w*|продолжительност\w*|длительност\w*|времен\w*|"
     r"дн\w*|день|недел\w*|месяц\w*|год\w*|час\w*|"
-    r"начал\w*|начина\w*|оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*|"
+    r"начал\w*|начат\w*|начина\w*|оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*|"
     r"общ\w*|планов\w*|начальн\w*|конечн\w*|календарн\w*|рабоч\w*|"
     r"выполнени\w*|выполненн\w*|исполнени\w*|производств\w*|"
     r"работ(?:а|ы|у|е|ой|ою|ам|ами|ах)?|строительств\w*|монтаж\w*|поставк\w*|услуг\w*|"
@@ -570,9 +589,9 @@ _FOLLOWUP_WORDS = re.compile(
     r"действи\w*|банковск\w*|гарант\w*|уведомлени\w*|извещени\w*)$"
 )
 _FOLLOWUP_TIME = re.compile(r"\b(?:срок\w*|дат\w*|когда|продолжительност\w*|длительност\w*|"
-                            r"начал\w*|начина\w*|оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*|"
+                            r"начал\w*|начат\w*|начина\w*|оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*|"
                             r"сколько\s+(?:врем\w*|дней|недель|месяцев|лет|часов))\b")
-_FOLLOWUP_START = re.compile(r"\b(?:начал\w*|начина\w*)\b")
+_FOLLOWUP_START = re.compile(r"\b(?:начал\w*|начат\w*|начина\w*)\b")
 _FOLLOWUP_END = re.compile(r"\b(?:оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*)\b")
 
 

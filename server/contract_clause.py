@@ -302,6 +302,67 @@ _REQUISITES_QUERY = re.compile(
     r"\s+(?:(?:по|в|из)\s+)?(?:договор[ауе]|контракт[ауе])[?.!]*$", re.I)
 
 
+_ROLE_WORD = r"(?:заказчик|генподрядчик|подрядчик|субподрядчик|поставщик|исполнитель)(?:а|и|ов|ом|ами)?"
+_PARTY_LIST_QUERY = re.compile(
+    r"^(?:(?:кто|назови(?:те)?|укажи(?:те)?|перечисли(?:те)?)\s+)?"
+    + _ROLE_WORD + r"(?:\s*(?:,|и|а также)\s*" + _ROLE_WORD + r"){1,3}"
+    r"\s+(?:(?:по|в)\s+)?(?:договор[ауе]|контракт[ауе])[?.!]*$",re.I
+)
+_IDENTITY_QUERY = re.compile(
+    r"^(?:(?:какой|какая|какие|укажи(?:те)?|назови(?:те)?|покажи(?:те)?)\s+)?"
+    r"(?:(?:номер|дата)(?:\s+(?:и|,\s*)\s*(?:номер|дата))?(?:\s+(?:заключения|подписания))?"
+    r"|(?:номер\s+и\s+дата|дата\s+и\s+номер))\s+(?:договор[ауе]|контракт[ауе])[?.!]*$",re.I
+)
+_HEADER_DATE = re.compile(r"(?<!\d)(?:\d{1,2}[./]\d{1,2}[./](?:19|20)\d{2}|(?:19|20)\d{2}-\d{2}-\d{2})(?!\d)")
+
+
+def information_requested(query):
+    q=norm(query)
+    if _IDENTITY_QUERY.fullmatch(q):return "identity"
+    if _PARTY_QUERY.fullmatch(q) or _PARTY_RELATION_QUERY.fullmatch(q) or _PARTY_LIST_QUERY.fullmatch(q):return "parties"
+    if _REQUISITES_QUERY.fullmatch(q):return "requisites"
+    return ""
+
+
+def _identity_readout(doc,query):
+    from . import letter_addressee
+    # Only the beginning of this contract, not dates from its appendices.
+    head=letter_addressee.top_rows(doc)[:12]
+    heading=next((r for r in head if letter_addressee.CONTRACT_TITLE.match(r["text"].strip())),None)
+    if not heading:return None
+    i=head.index(heading)
+    rows=[heading]+head[i+1:i+3]
+    number=re.search(r"№\s*([\w./—-]+)",heading["text"])
+    from datetime import datetime
+    def valid_date(value):
+        for fmt in ("%d.%m.%Y","%d/%m/%Y","%Y-%m-%d"):
+            try:
+                datetime.strptime(value,fmt)
+                return True
+            except ValueError:
+                pass
+        return False
+    dates=[(m.group(),row) for row in rows for m in _HEADER_DATE.finditer(row["text"]) if valid_date(m.group())]
+    dates=list(dict.fromkeys((value,row["ref"]) for value,row in dates))
+    q=norm(query); fields=[]; used=[heading]
+    if "номер" in q:
+        fields.append("Номер договора: "+(number[1] if number else "не удалось однозначно прочитать в шапке."))
+    if "дата" in q:
+        if len(dates)==1:
+            fields.append("Дата договора: "+dates[0][0])
+            used.extend(r for r in rows if r["ref"]==dates[0][1])
+        else:
+            clue=_HEADER_DATE.search(doc["name"])
+            fields.append("Дата договора: в шапке не установлена."
+                          +(" В имени файла указано "+clue[0]+", это не подтверждение даты." if clue else ""))
+            used.extend(rows[1:])
+    preliminary=bool(doc.get("ocr") or doc["status"]!="confirmed")
+    extra={"provisional":True,"sourceStatus":doc["status"],
+           "warning":"Распознанная шапка; сверьте оригинал."} if preliminary else {}
+    sources=[dict(**ref(doc,r["ref"]),text=r["text"],**extra) for r in {r["ref"]:r for r in used}.values()]
+    return "\n".join(fields)+(" Сверьте оригинал." if preliminary else ""),sources
+
+
 def information_readout(graph, con=None):
     """Read the declared parties or locate an explicit requisites section.
 
@@ -309,13 +370,13 @@ def information_readout(graph, con=None):
     do not invent associations or expose it as an already verified field.
     """
     query = norm(graph.query)
-    parties_requested = bool(_PARTY_QUERY.fullmatch(query) or _PARTY_RELATION_QUERY.fullmatch(query))
-    requisites_requested = bool(_REQUISITES_QUERY.fullmatch(query))
-    if not (parties_requested or requisites_requested):
-        return None
+    mode=information_requested(query)
+    if not mode:return None
     doc = _single_contract(graph)
     if not doc:
         return None
+    if mode=="identity":return _identity_readout(doc,query)
+    requisites_requested=mode=="requisites"
     from . import letter_addressee, party_names, letter_requisites
 
     preliminary = doc.get("ocr") or doc["status"] != "confirmed"
