@@ -72,10 +72,10 @@ def suggestions(p, b):
                 from .letter_addressee import pdf_preamble
                 proof = pdf_preamble(doc)
                 for party in (proof or {}).get('parties',[]):
-                    if party['role']==b['kind'] and matches(party['displayCompany']) and not party.get('lowConfidence'):
+                    if (not placeholder or party['role']==b['kind']) and matches(party['displayCompany']) and not party.get('lowConfidence'):
                         results['Наименование'].append({**ref(doc,' · '.join(party['refs'])),'value':party['displayCompany']})
             else:
-                pairs=mapped_participants._native_pairs(doc,{b['kind']}) or []
+                pairs=mapped_participants._native_pairs(doc,{b['kind']} if placeholder else set(mapped_participants.ROLES) if hasattr(mapped_participants,'ROLES') else {'Заказчик','Подрядчик','Генподрядчик','Субподрядчик','Застройщик','Проектировщик','Технический заказчик','Поставщик'}) or []
                 for f in pairs:
                     if matches(f['value']):
                         results['Наименование'].append({**ref(doc,f['ref']),'value':f['value']})
@@ -139,7 +139,8 @@ def confirm(p,b,body):
     require(body.expectedRevision == revision(p,b), 'Данные блока изменились. Откройте его заново.',409)
     require(set(body.values)==set(schema(b)), 'Неверный состав реквизитов')
     vals={k:v.strip() for k,v in body.values.items()}
-    require(all(len(v)<=500 and '\x00' not in v for v in vals.values()), 'Допустимо не больше 500 символов')
+    from .evidence import acceptable
+    require(all(len(v)<=500 and '\x00' not in v and acceptable(v) for v in vals.values()), 'Допустимо не больше 500 символов без служебных меток')
     require(vals['Наименование'] and len(vals['Наименование'])<=100,'Укажите наименование (до 100 символов)')
     for label,sizes in {'ИНН':(10,12),'КПП':(9,),'ОГРН':(13,15),'БИК':(9,),'Расчётный счёт':(20,), 'Корреспондентский счёт':(20,)}.items():
         val=vals.get(label,'')
@@ -181,7 +182,7 @@ def participant(graph,key):
 
 def role_block(graph, role):
     blocks=[b for b in graph.blocks.values() if b['type']=='organization' and b['kind']==role]
-    return blocks[0] if len(blocks)==1 and not graph.blocked and not graph.conflicts else None
+    return blocks[0] if len(blocks)==1 and not graph.blocked and len(graph.contract_ids)<=1 else None
 
 
 def hinted_value(graph,hint):
@@ -216,11 +217,44 @@ def hinted_value(graph,hint):
     return []
 
 
+def _combined(p,b,key,fields):
+    vals=[(f,fact(p,b,f,key)) for f in fields]
+    vals=[(f,v) for f,v in vals if v]
+    if not vals:return []
+    return [{**vals[0][1],"value":"; ".join(f+": "+v["value"] for f,v in vals),
+             "registerSources":{f:v.get("registerSource",{}) for f,v in vals}}]
+
+
+def direct_value(graph,template,key,kind):
+    """Return None for an unrelated slot; [] for a role-labelled blank.
+
+    A qualified field whose register value is absent must never fall
+    through to an ordinary company-name field. The signature/authority
+    pathway is separate from this printed-requisite lookup.
+    """
+    if not template or graph.blocked or len(graph.contract_ids)>1:return None
+    from .form_fields import participant_roles
+    slots=[s for s in template.get("slots",[]) if s.get("key")==key]
+    if not slots:return None
+    if kind=="correspondence" and key=="Реквизиты организации":
+        own=graph.blocks.get(graph.p.get("own"))
+        if own and own["type"]=="organization":
+            return _combined(graph.p,own,key,("ИНН","КПП","ОГРН","Юридический адрес","Банк","БИК","Расчётный счёт","Корреспондентский счёт","Телефон","Электронная почта"))
+        return []
+    if len(slots)!=1:return None
+    label=" ".join(str(slots[0].get(k) or "") for k in ("label","raw"))
+    roles=participant_roles(label)
+    qualifier=re.search(r"\b(?:директор\w*|представител\w*|адрес\w*|банк\w*|реквизит\w*|инн|кпп|огрн|бик|счет\w*|счёт\w*)\b|\b[рк]/с\b",label,re.I)
+    if qualifier:
+        return hinted_value(graph,{"label":label,"participantRoles":roles,"canonical":key}) if len(roles)==1 else []
+    return participant(graph,key) or None
+
+
 def department(order):
     query=order.get('query','').casefold().replace('ё','е')
     if order['type']=='offer' or re.search(r'\b(?:накладн\w*|товарно-транспортн\w*|коммерческ\w+ предложен\w+|спецификац\w+)\b',query):
         return 'supply'
-    if order['type'] in ('act','aosr') or re.search(r'\b(?:аоср|акт\w*|исполнительн\w+ (?:схем\w*|документац\w*))\b',query):
+    if order['type'] in ('act','aosr') or re.search(r'\b(?:аоср|акт(?:а|ы|ов|у|ом|е|ами|ах)?|исполнительн\w+ (?:схем\w*|документац\w*))\b',query):
         return 'pto'
     return ''
 

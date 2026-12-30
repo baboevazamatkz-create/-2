@@ -166,7 +166,7 @@ def eligible(template):
             continue
         if key == "Объект" and re.search(r"\b(?:адрес\w*|местоположени\w*)\b", label):
             continue
-        if key in form_fields.ORG_FIELDS and re.search(r"\b(?:представител\w*|реквизит\w*|подпис\w*|адрес\w*)\b", label):
+        if key in form_fields.ORG_FIELDS and re.search(r"\b(?:представител\w*|реквизит\w*|подпис\w*|адрес\w*|директор\w*|банк\w*|инн|кпп|огрн|бик)\b", label):
             continue
         if key == "Протокол" and re.search(r"\bрезультат\w*\b", label):
             continue
@@ -189,13 +189,17 @@ def resolve(graph, template, job, links):
     result = {}
     if graph.blocked or graph.conflicts:
         return result
+    from . import block_register
     for hint in eligible(template):
         key = hint["canonical"]
+        register_field=block_register.hinted_value(graph,hint)
+        if register_field:
+            result[hint["field"]]=register_field
+            continue
         if key in IDENTITY:
             options = _contract(graph, key, template["id"]) or _own_card(graph,key,template["id"])
-            from . import block_register
             registered = block_register.participant(graph, key)
-            if registered and (not options or all(norm(f['value']) == norm(registered[0]['value']) for f in options)):
+            if registered:
                 options = registered
         elif key in WORK and job:
             related = links.get(key, [])

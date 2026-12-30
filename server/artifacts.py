@@ -623,6 +623,8 @@ def ensure(con, p, order, *, retry=False):
         else:
             con.execute("RELEASE materialize")
             order["artifact"] = item
+            from . import block_register
+            block_register.assign_archive(p,order)
             event(
                 order,
                 "Проверка DOCX",

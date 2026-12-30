@@ -434,6 +434,12 @@ def assemble(p, order):
                      version=1,key=key,value=value)] if value else []
 
     def source(key):
+        # Explicit native form role/requisites slots use a user-confirmed
+        # register (never an automatically suggested/unconfirmed card).
+        from . import block_register
+        if template and not template.get("derivedTable") and not template.get("derivedOrder") and key not in ("Адресат","Подписант","Текст письма"):
+            registered=block_register.direct_value(graph,template,key,kind)
+            if registered is not None:return registered
         if template and template.get("derivedOrder"):
             return order_sample.values(graph,template,order,key)
         if layout_only:
@@ -453,7 +459,7 @@ def assemble(p, order):
             # No guessed outgoing number, signer, person or contract amount.
             if key not in correspondence.CONTEXT:
                 return []
-            opts = graph.contractual(key)
+            opts = graph.participants(key) if block_register.participant(graph,key) else graph.contractual(key)
             if key in ("Объект", "Генподрядчик"):
                 card = graph.site if key == "Объект" else graph.company
                 if card and any(

@@ -395,12 +395,13 @@ def resolve(graph,template):
             or native_pending(graph,doc,own,role,asked,strict=bool(image))
             or pdf_candidate(doc,own,role,asked,strict=bool(image),own_full=image["proof"]["full"] if image else "",graph=graph))
     if not result:
+        if registered and not image:return registered_recipient()
         return {"warning":"Адресат не определён: договор не связывает однозначно нашу организацию и запрошенную сторону.",
                 "diagnostic":{"phase":"contract-or-party","contractProof":pdf_preamble_gate(doc)[1] if doc["name"].lower().endswith(".pdf") else "native-party-not-proved"}}
     if registered and not image:
         identity=result.get('company') or (result.get('provisional') or {}).get('value')
         if identity and not party_names.equal_identity(identity,registered['value']):
-            return {'warning':'Адресат не определён: утверждённая карточка и договор расходятся.'}
+            return {**registered_recipient(),'warning':'Использован адресат из утверждённой карточки; договор содержит другое наименование.'}
         if identity:
             return registered_recipient(result)
     result["askedRole"]=asked

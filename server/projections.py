@@ -25,6 +25,7 @@ def fingerprint(p):
         p["id"],
         date.today().isoformat(),
         p.get("preferences", {}),
+        {k:v.get("revision") for k,v in p.get("blockRegister",{}).items()},
         [(b["id"], b["name"], b["type"], b["kind"]) for b in p["blocks"]],
         p["links"],
         p.get("sharedIncomplete", False),

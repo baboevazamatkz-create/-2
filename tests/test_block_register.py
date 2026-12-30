@@ -83,6 +83,19 @@ class BlockRegister(unittest.TestCase):
         self.assertFalse(values('ИНН',['Заказчик','Генподрядчик']))
         self.assertFalse(values('ИНН генподрядчика',['Генподрядчик']))
 
+    def test_native_slot_role_qualifier_never_falls_back_to_company_name(self):
+        self.create("client","Заказчик","ООО «Парус»")
+        self.confirm("client")
+        p=self.confirm("company",ИНН="7701234567",БИК="044525001")
+        graph=Evidence(p,"")
+        def value(key,label,kind="custom"):
+            return block_register.direct_value(graph,{"slots":[{"key":key,"label":label,"raw":label}]},key,kind)
+        self.assertEqual(value("Заказчик","Заказчик")[0]["value"],"ООО «Парус»")
+        self.assertEqual(value("Заказчик","Генеральный директор заказчика"),[])
+        self.assertEqual(value("Реквизиты","ИНН заказчика"),[])
+        self.assertIn("ИНН: 7701234567",value("Реквизиты организации","Реквизиты организации","correspondence")[0]["value"])
+        self.assertEqual(value("Реквизиты","ИНН"),[])
+
     def test_archive_type_and_explicit_assignment(self):
         blocks=[dict(id='a',type='pto'),dict(id='s',type='supply')]
         order=dict(id='x',type='custom',query='Составь акт испытаний',artifact={'sha256':'ok'})
