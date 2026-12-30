@@ -188,7 +188,11 @@ class Conversation(unittest.TestCase):
         deadline=self.ask("а слоки?",original["context"])["result"]
         self.assertIn("38 календарных",deadline["summary"] or deadline["answer"],deadline)
         self.assertNotIn("91 календарных",deadline["answer"])
-        price=self.ask("а суммма?",deadline["context"])["result"]
+        direct_vat=self.ask("а ндс?",deadline["context"])["result"]
+        self.assertIn("без учёта НДС",direct_vat["answer"],direct_vat)
+        self.assertEqual({s["doc"] for s in direct_vat["sources"]},{s["doc"] for s in original["sources"]})
+        self.assertNotIn("9 902 000",direct_vat["answer"])
+        price=self.ask("а суммма?",direct_vat["context"])["result"]
         self.assertIn("1 101 000",price["answer"],price)
         self.assertNotIn("9 902 000",price["answer"])
         vat=self.ask("ндс",price["context"])["result"]

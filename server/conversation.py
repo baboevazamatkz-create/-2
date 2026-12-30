@@ -248,21 +248,31 @@ def resolve_tax(con, owner, p, view, cmd, mode):
     receipt = cmd.context or p.get("lastCommand", {}).get("context")
     saved = p.get("chatReceipts", {}).get(receipt or "", {})
     anchor, repeat = saved.get("taxAnchor"), saved.get("repeat")
-    if not anchor or not repeat:
+    if not repeat or not (anchor or saved.get("contractAnchor")):
         return clarify("В предыдущем ответе нет однозначного положения о цене для проверки НДС. Уточните нужный договор."), None
     if repeat["signature"] != repeat_signature(con, owner, p, view):
         return clarify("Источники или проект изменились. Повторите исходный вопрос о цене договора."), None
-    graph = Evidence(view, anchor["query"], saved["site"], saved["company"])
+    query=anchor["query"] if anchor else "Какая общая цена по договору?"
+    graph = Evidence(view, query, saved["site"], saved["company"])
     previous = workflow.Result(**repeat["result"])
     if graph.blocked or not repeat_receipt(con, owner, p, graph, previous):
         return clarify("Прежний источник изменился или недоступен. Повторите исходный вопрос."), None
-    # Narrow recomputation, not a new broad answer. No textual question
-    # concatenation; contract_clause validates exact contract identity,
-    # current document and amendment applicability as on the first answer.
-    fresh = contract_clause.total_readout(graph,selected_doc=anchor.get("selectedDoc")) or contract_clause.partial_total_readout(graph,selected_doc=anchor.get("selectedDoc"))
-    if (not fresh or fresh[1] != anchor["sources"]
+    # Short tax follow-ups can also switch from any exact, revision-bound
+    # contract fact (e.g. deadline or parties), not only the price answer.
+    selected=anchor.get("selectedDoc") if anchor else None
+    if not anchor:
+        docs={d["id"] for d in graph.docs+graph.pending if d["kind"] in contract_clause.KINDS}
+        used={r.get("doc") for r in previous.sources}
+        if len(used)!=1 or not used<=docs:
+            return clarify("Уточните нужный договор."),None
+        selected=next(iter(used))
+    fresh = contract_clause.total_readout(graph,selected_doc=selected) or contract_clause.partial_total_readout(graph,selected_doc=selected)
+    if (not fresh or (anchor and fresh[1] != anchor["sources"])
+            or (not anchor and {r.get("doc") for r in fresh[1]}!={selected})
             or not fresh[0].startswith(("В договоре указана цена:","В прочитанном положении договора указана цена:"))):
         return clarify("Прежнее положение о цене больше не подтверждается. Повторите исходный вопрос."), None
+    if not anchor:
+        anchor=dict(query=query,sources=fresh[1],selectedDoc=selected)
     partial=any(s.get("unresolvedPrice") for s in fresh[1])
     answer = ("Договор прочитан не полностью; итоговую сумму и НДС нельзя вычислять по неполной редакции."
               if partial and mode not in {"included","rate"} else context_tax.clarify(mode, fresh))
