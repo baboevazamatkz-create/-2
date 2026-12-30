@@ -36,7 +36,7 @@ MODEL_SHA = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
 CHAT_MODEL_SHA = "d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5"
 CHAT_MODEL_BYTES = 1282439264
 CHAT_MODEL_FILENAME="Qwen3-1.7B-Q4_K_M.gguf"
-CHAT_MODES={"fields","chat_intent","chat_presentation"}
+CHAT_MODES={"fields","chat_intent","chat_presentation","grounded_answer"}
 
 FIELDS = (
     "Требуется",
@@ -344,7 +344,7 @@ def validate(query, raw):
 def complete(prompt_text, schema_value, mode="fields"):
     """One verified, resource-limited worker; callers validate output separately."""
     if (
-        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "drafting_compact", "field_hints", "chat_intent", "chat_presentation"}
+        mode not in {"fields", "forms", "excerpts", "correspondence", "drafting", "drafting_compact", "field_hints", "chat_intent", "chat_presentation", "grounded_answer"}
         or len(prompt_text) > 3000
     ):
         return ""
