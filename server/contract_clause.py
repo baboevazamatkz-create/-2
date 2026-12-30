@@ -357,10 +357,44 @@ _IDENTITY_QUERY = re.compile(
     r"|(?:номер\s+и\s+дата|дата\s+и\s+номер))\s+(?:договор[ауе]|контракт[ауе])[?.!]*$",re.I
 )
 _HEADER_DATE = re.compile(r"(?<!\d)(?:\d{1,2}[./]\d{1,2}[./](?:19|20)\d{2}|(?:19|20)\d{2}-\d{2}-\d{2})(?!\d)")
+# Paper forms often print separate day/month blanks rather than a dotted date.
+# Require a closing day quote or an explicit year suffix, and all three
+# numeric components; unreadable handwritten digits are never guessed.
+_HEADER_SPACED_DATE = re.compile(
+    r"(?<!\d)[«\"„“]?\s*(?P<day>\d{1,2})\s*(?P<daymark>[»\"”]|[._/\-])?\s+"
+    r"(?P<month>\d{1,2})\s*[_./\-]?\s+(?P<year>(?:19|20)\d{2})(?P<yearmark>\s*г(?:ода)?\.?)?(?!\d)",re.I
+)
+
+
+
+# Past-tense or passive signing questions ask for a historical date;
+# they are never commands to sign a draft or check someone's authority.
+_SIGN_DATE = re.compile(
+    r"^(?:(?:а|и|ну|тогда|теперь)[, ]+){0,2}"
+    r"(?:когда|какого\s+числа|в\s+какую\s+дату)\s+"
+    r"(?:(?:был\s+)?(?:подписан|заключ[её]н|оформлен)|подписали|заключили|оформили)"
+    r"\s+(?:этот\s+)?(?:договор|контракт)(?:\s+(?:был\s+)?(?:подписан|заключ[её]н))?[?.!]*$"
+    r"|^(?:(?:а|и|ну|тогда|теперь)[, ]+){0,2}"
+    r"(?:когда|какого\s+числа|в\s+какую\s+дату)\s+(?:этот\s+)?(?:договор|контракт)"
+    r"\s+(?:был\s+)?(?:подписан|заключ[её]н|оформлен|подписали|заключили)[?.!]*$",
+    re.I,
+)
+_SIGN_DATE_CONTEXT = re.compile(
+    r"^(?:(?:а|и|ну|тогда|теперь)[, ]+){0,2}(?:когда|какого\s+числа|в\s+какую\s+дату)"
+    r"\s+(?:(?:его|он)\s+)?(?:был\s+)?(?:подписан|заключ[её]н|оформлен|подписали|заключили|оформили)[?.!]*$",
+    re.I,
+)
+
+
+def signing_date_requested(query, *, implicit=False):
+    q=norm(query).strip()
+    return bool(_SIGN_DATE.fullmatch(q) or implicit and _SIGN_DATE_CONTEXT.fullmatch(q))
 
 
 def information_requested(query):
     q=norm(query)
+    if signing_date_requested(q):return "identity"
+    q=re.sub(r"^(?:(?:а|и|ну)[, ]+){1,2}", "", q)
     if _IDENTITY_QUERY.fullmatch(q):return "identity"
     if _PARTY_QUERY.fullmatch(q) or _PARTY_RELATION_QUERY.fullmatch(q) or _PARTY_LIST_QUERY.fullmatch(q):return "parties"
     if _REQUISITES_QUERY.fullmatch(q):return "requisites"
@@ -386,11 +420,16 @@ def _identity_readout(doc,query):
                 pass
         return False
     dates=[(m.group(),row) for row in rows for m in _HEADER_DATE.finditer(row["text"]) if valid_date(m.group())]
+    for row in rows:
+        for m in _HEADER_SPACED_DATE.finditer(row["text"]):
+            if not (m["daymark"] or m["yearmark"]):continue
+            value=f'{int(m["day"]):02d}.{int(m["month"]):02d}.{m["year"]}'
+            if valid_date(value):dates.append((value,row))
     dates=list(dict.fromkeys((value,row["ref"]) for value,row in dates))
     q=norm(query); fields=[]; used=[heading]
     if "номер" in q:
         fields.append("Номер договора: "+(number[1] if number else "не удалось однозначно прочитать в шапке."))
-    if "дата" in q:
+    if "дата" in q or signing_date_requested(q):
         if len(dates)==1:
             fields.append("Дата договора: "+dates[0][0])
             used.extend(r for r in rows if r["ref"]==dates[0][1])

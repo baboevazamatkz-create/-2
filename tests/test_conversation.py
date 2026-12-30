@@ -206,6 +206,35 @@ class Conversation(unittest.TestCase):
         wrong=self.ask("а цена?","bogus")["result"]
         self.assertFalse(wrong["sources"],wrong)
 
+    def test_historical_signing_date_is_not_current_draft_signers(self):
+        from server.workflow import classify
+        from server.contract_clause import information_requested
+        for q in ("а когда подписан договор?", "Когда был заключён договор?",
+                  "какого числа заключили контракт?", "В какую дату договор подписан?",
+                  "а дата подписания договора?"):
+            self.assertEqual(classify(q),"search",q)
+            self.assertEqual(information_requested(q),"identity",q)
+        self.assertEqual(classify("кто должен подписать этот акт?"),"signers")
+        self.assertEqual(classify("кто подписал договор?"),"search")
+        self.assertEqual(classify("кем подписан акт?"),"search")
+        self.assertEqual(classify("подпиши договор"),"restricted")
+        self.assertNotEqual(classify("составь письмо о подписании договора"),"search")
+        doc=self.upload("Договор Н-419.txt","Договор строительного подряда № Н-419\nг. Казань «17» 04 2024 г.\nЦена договора составляет 3 150 000 рублей.\n")
+        self.c.post(self.url+"/orders",json={"type":"letter","query":"Уведомление о паузе","template":"builtin","partial":True}).raise_for_status()
+        for q in ("а когда подписан договор?", "Когда договор был заключен?", "какого числа заключили контракт?"):
+            r=self.ask(q)["result"]
+            self.assertIn("17.04.2024",r["answer"],r)
+            self.assertNotEqual(r["intent"],"signers")
+            self.assertEqual({x["doc"] for x in r["sources"]},{doc["id"]})
+        self.upload("Договор Н-420.txt","Договор строительного подряда № Н-420\nг. Омск «27» 02 2025 г.\nЦена договора составляет 6 270 000 рублей.\n")
+        first=self.ask("цена договора № Н-419 какая?")["result"]
+        self.assertTrue(first["context"],first)
+        for q in ("а когда подписан договор?","когда его подписали?"):
+            r=self.ask(q,first["context"])["result"]
+            self.assertIn("17.04.2024",r["answer"],r)
+            self.assertNotIn("27.02.2025",r["answer"])
+            self.assertEqual({x["doc"] for x in r["sources"]},{doc["id"]})
+
     def test_elliptical_contract_terms_do_not_authorize_actions(self):
         from server.contract_terms import followup_request
         from server.semantic_lookup import wants_model

@@ -221,7 +221,16 @@ def classify(query):
         # No generic fixed-document choice from words in the work description.
         return "search"
     from .contract_terms import read_only_contract_question
-    if read_only_contract_question(query):
+    from .contract_clause import information_requested
+    if information_requested(query) or read_only_contract_question(query):
+        return "search"
+    # A question about when a document was signed is not a request for
+    # the active draft's signatory permissions, even for an unknown form.
+    if re.match(r"^(?:(?:а|и|ну|тогда)[, ]+){0,2}(?:когда|какого числа|в какую дату|дата)\b",text) and re.search(r"\b(?:подписан\w*|подписали|подписывали|подписания|подписано|заключ[её]н\w*)\b",text):
+        return "search"
+    # Past-tense questions about an existing source also cannot be treated
+    # as checking the signatory of the currently active artifact.
+    if re.match(r"^(?:(?:а|и|ну|тогда)[, ]+){0,2}(?:кто|кем)\b",text) and re.search(r"\b(?:подписал[аи]?|подписан[оа]?|заключил[аи]?|заключ[её]н)\b",text) and re.search(r"\b(?:договор\w*|контракт\w*|акт\w*|приказ\w*|письм\w*)\b",text):
         return "search"
     if re.search("часть цены.*до (?:выхода|начала)|до мобилизации.*плат", text):
         return "advance"

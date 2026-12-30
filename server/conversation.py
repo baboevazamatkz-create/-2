@@ -290,6 +290,8 @@ def contract_fact_subject(query):
     """Short context switches between factual fields, not arbitrary text."""
     if len(query)>100 or any(c in query for c in ";\n\r:«»"):
         return ""
+    if contract_clause.signing_date_requested(query, implicit=True):
+        return "Дата договора"
     text=norm(query).strip(" ?.! ,")
     text=re.sub(r"^(?:(?:а|ну|и|тогда|теперь|а потом)\b[, ]+){1,3}","",text)
     rules=(
