@@ -30,6 +30,19 @@ class LanguageBoundary(unittest.TestCase):
         self.assertNotIn(KEY,model.call_args.args[0])
         self.assertNotIn('"contractAnchor"',model.call_args.args[0])
 
+    def test_model_provenance_follows_validated_plan_and_not_current_installation(self):
+        with patch("server.local_intent.available",return_value=True), \
+             patch("server.local_intent.complete",return_value='{"topic":"work_schedule","mentions":[]}'), \
+             patch("server.local_intent.executed_model_name",return_value="Qwen3-1.7B Q4_K_M"):
+            plan=chat_ai.plan(PROJECT,self.command(context=KEY))
+        self.assertEqual(plan.model,"Qwen3-1.7B Q4_K_M")
+        result=workflow.Result(kind="answer",intent="search",answer="12 недель")
+        with chat_ai.route(plan.route,plan.model), \
+             patch("server.local_intent.chat_model_name",return_value="Qwen3-4B"):
+            chat_ai.mark(result)
+        self.assertEqual(result.aiModel,"Qwen3-1.7B Q4_K_M")
+        self.assertEqual(result.aiRoute,"local-intent")
+
     def test_malformed_or_action_proposals_never_execute(self):
         for response in ('{"topic":"delete","mentions":[]}', '{"topic":"work_schedule","mentions":[],"action":"send"}',
                          '{"topic":"work_start","topic":"work_schedule","mentions":[]}',
