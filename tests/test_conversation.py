@@ -115,6 +115,40 @@ class Conversation(unittest.TestCase):
         self.assertEqual(stale["kind"],"clarify")
         self.assertFalse(stale["sources"])
 
+    def test_bare_deadline_and_single_word_refinement_chain(self):
+        d=self.upload("Контракт Кварц.txt",
+            "Договор строительного подряда № КВ-57\n"
+            "1.1. Цена договора составляет 543 200 рублей.\n"
+            "2.1. Начало выполнения работ: с даты подписания договора.\n"
+            "2.2. Окончание выполнения работ: 19 недель с момента подписания договора.\n"
+            "3.1. Оплата производится в течение 16 рабочих дней после подписания акта.\n"
+            "4.1. Подрядчик сообщает заказчику о повышении цены за 4 календарных дня.\n"
+            "5.1. Подрядчик обязан оплатить страховую премию в течение 2 рабочих дней.\n")
+        self.upload("Журнал.txt","Работ;\nСрок выполнения работ 99 недель.")
+        first=self.ask("какая цена по договору")["result"]
+        second=self.ask("а сроки?",first["context"])["result"]
+        self.assertIn("19 недель",second["summary"] or second["answer"],second)
+        self.assertNotIn("4 календарных",second["answer"])
+        self.assertTrue(second["context"])
+        third=self.ask("работ",second["context"])["result"]
+        self.assertIn("19 недель",third["summary"] or third["answer"],third)
+        self.assertNotIn("99 недель",third["answer"])
+        self.assertEqual({s["doc"] for s in third["sources"]},{d["id"]})
+        fourth=self.ask("оплаты",third["context"])["result"]
+        self.assertIn("16 рабочих дней",fourth["summary"] or fourth["answer"],fourth)
+        self.assertNotIn("19 недель",fourth["answer"])
+        for q,wanted in (("по срокам", "19 недель"),("сколько по времени?", "19 недель"),
+                         ("когда сдавать?", "19 недель"),("когда нам заплатят?", "16 рабочих дней"),
+                         ("по оплате", "16 рабочих дней"),("а по работам", "19 недель")):
+            r=self.ask(q,fourth["context"])["result"]
+            self.assertIn(wanted,r["summary"] or r["answer"],(q,r))
+            self.assertEqual({x["doc"] for x in r["sources"]},{d["id"]})
+        wrong=self.ask("работ",first["context"])["result"]
+        self.assertFalse(wrong["sources"])
+        self.review(d)
+        stale=self.ask("работ",third["context"])["result"]
+        self.assertFalse(stale["sources"])
+
     def test_elliptical_contract_terms_do_not_authorize_actions(self):
         from server.contract_terms import followup_request
         from server.semantic_lookup import wants_model

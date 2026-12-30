@@ -38,7 +38,7 @@ def continuation(query):
 
 def requested(query):
     text = norm(query)
-    return bool(continuation(text) or context_tax.requested(text) or contract_terms.followup_request(query) or ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
+    return bool(continuation(text) or context_tax.requested(text) or contract_terms.followup_request(query) or contract_terms.fragment_request(query) or ORDINAL_REF.search(text) or DEICTIC.search(text) or PRONOUN.search(text))
 
 
 def present(result):
@@ -46,7 +46,7 @@ def present(result):
     answer = result.answer.strip()
     # A completeness audit is itself a requested checklist, not a single
     # fact. Cutting the first lines can hide missing mandatory positions.
-    if result.intent == "checklist":
+    if result.intent == "checklist" or result.summary:
         return
     if result.kind not in {"answer", "clarify"} or (len(answer)<=280 and not answer.startswith("В договоре указана цена:")):
         return
@@ -56,9 +56,9 @@ def present(result):
     if first.startswith("В договоре указана цена:"):
         text = " ".join(str(s.get("text", "")) for s in result.sources)
         tax = re.search(r"(?i)\b(?:без\s+(?:уч[её]та\s+)?ндс|(?:включая|с\s+уч[её]том|в\s+том\s+числе)\s+ндс|ндс\s+(?:начисляется|исчисляется|уплачивается|входит|не\s+включ[её]н))\b", text)
-        summary = first.replace(" Условие о НДС приведено в цитате; итог с НДС отдельно не рассчитан.", "")
+        summary = first.replace(" Условие о НДС приведено в цитате; итог с НДС отдельно не рассчитан.", "").replace(" По распознанному тексту; обязательно сверьте оригинал.", "")
         if tax:
-            summary += " НДС: «" + tax.group(0) + "». Итог отдельно не рассчитан."
+            summary = summary + " " + tax.group(0) + "."
         elif "НДС" in first:
             summary = first
     elif answer.startswith("Стороны прямо указаны"):
@@ -76,8 +76,8 @@ def present(result):
             head = head[:cut].rstrip(" ,;:") + "…"
         summary = head
     if any(s.get("provisional") for s in result.sources) and not re.search(r"(?i)распознан|не проверен|сверьте", summary):
-        summary += "\nПо распознанным данным; сверьте оригинал."
-    if "Внимание:" in answer and "Внимание:" not in summary:
+        summary += "\nПо распознанному тексту."
+    if "Внимание:" in answer and "Внимание:" not in summary and not any(s.get("provisional") for s in result.sources):
         summary += "\nЕсть предупреждения к источникам."
     if summary != answer:
         result.summary = summary
@@ -192,7 +192,8 @@ def mint(con, owner, p, graph, result):
     receipt=secrets.token_hex(16)
     history=p.setdefault("chatReceipts",{})
     history[receipt]=dict(site=graph.site,company=graph.company,signature=signature,refs=refs,repeat=repeat,
-                          **({"taxAnchor": anchor} if anchor else {}))
+                          **({"taxAnchor": anchor} if anchor else {}),
+                          termAnchor=bool(repeat and (getattr(graph,"term_request",False) or contract_terms.request(graph.query))))
     for old in list(history)[:-MAX_RECEIPTS]:
         del history[old]
     result.context=receipt
@@ -270,15 +271,19 @@ def resolve_tax(con, owner, p, view, cmd, mode):
                            method=METHOD), graph
 
 
-def resolve_contract_followup(con, owner, p, view, cmd, req):
+def resolve_contract_followup(con, owner, p, view, cmd, req, fragment=False):
     """Use the prior authorized contract, not the last free-text answer."""
     receipt = cmd.context or p.get("lastCommand", {}).get("context")
     if not receipt:
+        if fragment:
+            return clarify("Уточните, что именно нужно узнать о сроках договора."),None
         graph=Evidence(view,cmd.query)
         found=contract_terms.readout(graph,request_data=req)
     else:
         saved=p.get("chatReceipts", {}).get(receipt, {})
         repeat=saved.get("repeat")
+        if fragment and not saved.get("termAnchor"):
+            return clarify("Уточните вопрос о сроках договора."),None
         if not repeat:
             return clarify("Не удалось определить прежний договор. Уточните его номер или название."),None
         if repeat["signature"] != repeat_signature(con,owner,p,view):
@@ -294,6 +299,7 @@ def resolve_contract_followup(con, owner, p, view, cmd, req):
         found=contract_terms.readout(graph,request_data=req,selected_doc=next(iter(used)))
     if not found:
         return clarify("Однозначное договорное условие не найдено. Уточните источник."),None
+    graph.term_request=True
     return workflow.Result(intent="search",method=METHOD,**found),graph
 
 
@@ -302,8 +308,9 @@ def resolve(con, owner, p, view, cmd):
     # The noun 'выполнения' is not an instruction to execute an action.
     # Only the strict, read-only term grammar can enter this special path.
     term = contract_terms.followup_request(cmd.query)
-    if term and workflow.classify(text) != "restricted" and not (cmd.task or cmd.proposal or cmd.formChoice):
-        return resolve_contract_followup(con,owner,p,view,cmd,term)
+    fragment = contract_terms.fragment_request(cmd.query) if not term else None
+    if (term or fragment) and workflow.classify(text) != "restricted" and not (cmd.task or cmd.proposal or cmd.formChoice):
+        return resolve_contract_followup(con,owner,p,view,cmd,term or fragment,fragment=bool(fragment))
     if workflow.classify(text) == "restricted" or ACTION.search(text) or matching.creation(text) or cmd.task or cmd.proposal or cmd.formChoice:
         return clarify("Уточнение ссылки на источник доступно только для чтения. Для нового поручения укажите источник и действие явно."), None
     if continuation(text):

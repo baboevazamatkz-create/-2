@@ -212,7 +212,7 @@ def request(query):
     else:
         topic = "general"
     defaulted_work=(topic=="general" and bool(re.search(
-        r"\b(?:какой|каков)\s+срок\b|^срок\s+по\s+(?:договору|контракту)\b",q))
+        r"\b(?:какой|каков|какие|каковы)\s+срок(?:и)?\b|^срок(?:и)?\s+по\s+(?:договору|контракту)\b",q))
         and not _VALIDITY.search(q))
     if defaulted_work:
         topic="duration"
@@ -308,7 +308,7 @@ def _topic(topic, text):
             return bool(payment and (not notice or payment.start()<notice.start()))
         return True
     if topic == "validity":
-        return bool(_VALIDITY.search(text) and _CONTRACT.search(text))
+        return bool(_VALIDITY.search(text) and _CONTRACT.search(text) and not _GUARANTEE.search(text) and re.search(r"\b(?:договор\w*|контракт\w*)\s+(?:вступ\w*\s+в\s+силу|действует|действител\w*)|\bсрок\s+действия\s+(?:настоящего\s+)?(?:договора|контракта)\b",text))
     if topic == "start":
         return bool(_START.search(text) and _WORK.search(text) and not _NOTICE.search(text) and not _PAYMENT.search(text))
     if topic == "end":
@@ -595,10 +595,39 @@ _FOLLOWUP_START = re.compile(r"\b(?:начал\w*|начат\w*|начина\w*)
 _FOLLOWUP_END = re.compile(r"\b(?:оконч\w*|законч\w*|заканчива\w*|заверш\w*|сдач\w*)\b")
 
 
+# Normalize conversational framing separately from the factual subject.
+# These are intent classes, not fixed answer strings or document names.
+def _short_subject(query):
+    q=norm(query).strip(" ?.! ,")
+    return re.sub(r"^(?:(?:а|и|ну|нет|тогда|именно|по поводу|насчет|насчёт)\b[, ]+){1,3}","",q).strip()
+
+
+def _colloquial_schedule(query):
+    q=_short_subject(query)
+    if re.fullmatch(r"(?:по\s+)?срок(?:ам|и|у|ов)?(?:\s+(?:выполнения|исполнения)(?:\s+работ)?)?",q):
+        return "срок выполнения работ"
+    if re.fullmatch(r"(?:сколько\s+(?:по\s+)?времени|как\s+долго|сколько\s+(?:займут|занимают)\s+работы)(?:\s+(?:на\s+)?(?:работы|работу|выполнение\s+работ))?",q):
+        return "срок выполнения работ"
+    if re.fullmatch(r"когда\s+(?:(?:нужно|надо|необходимо)\s+)?(?:сдавать|сдать|заканчивать|завершать|закончить|завершить)(?:\s+работы)?",q):
+        return "срок окончания работ"
+    if re.fullmatch(r"когда\s+(?:(?:нужно|надо|необходимо)\s+)?(?:начинать|начать|приступать|приступить)(?:\s+(?:к\s+)?работ(?:ам|ы))?",q):
+        return "срок начала работ"
+    if re.fullmatch(r"когда\s+(?:(?:нужно|надо|необходимо|нам)\s+)?(?:оплатят|оплачивают|платят|заплатят|перечислят)(?:\s+(?:за\s+)?работы)?",q):
+        return "срок оплаты"
+    return ""
+
+
 def followup_request(query):
     if len(query) > 150 or any(c in query for c in ";\n\r:«»"):
         return None
     q=norm(query)
+    if not _CONTRACT.search(q) and (canonical := _colloquial_schedule(query)):
+        req=request(canonical+" по договору")
+        if req and canonical=="срок выполнения работ":
+            req["defaulted_work"]=True
+        if req and canonical=="срок оплаты":
+            req["defaulted_payment"]=True
+        return req
     if _CONTRACT.search(q) or not _FOLLOWUP_TIME.search(q):
         return None
     if not re.fullmatch(r"[а-яa-z ,?.!-]+", q):
@@ -614,7 +643,10 @@ def followup_request(query):
     canon=q.rstrip(" ?.!")
     if not _CLOCK.search(canon):
         canon="срок "+canon
-    req=request(canon+" по договору")
+    # A bare conversational deadline question means the main work schedule,
+    # rather than an indiscriminate list of unrelated notification deadlines.
+    bare_schedule=bool(re.fullmatch(r"(?:а\s+|ну\s+|и\s+|нет\s*,?\s*)?(?:(?:какие|какой|каковы|каков)\s+)?срок(?:и)?",canon))
+    req=request(("срок выполнения работ" if bare_schedule else canon)+" по договору")
     if not req:
         return None
     if _WORK.search(q) and not (_PAYMENT.search(q) or _GUARANTEE.search(q) or _NOTICE.search(q)):
@@ -623,7 +655,36 @@ def followup_request(query):
         # Generic work inflections are not specific target entities. Named
         # scope words such as монтаж/поставка remain target constraints.
         req["target"]={r for r in req["target"] if r != "работ"}
+    if bare_schedule:
+        req["defaulted_work"]=True
+    if req["topic"]=="payment" and not any(req[k] for k in ("roles","qualifier","target","points")) and re.fullmatch(r"(?:какой\s+)?срок(?:и)?\s+оплаты",_short_subject(q)):
+        req["defaulted_payment"]=True
     return req
+
+
+# A short answer to a preceding contract deadline question is a typed
+# refinement, not an independent keyword search. No arbitrary concatenation.
+def fragment_request(query):
+    if len(query)>100 or any(c in query for c in ";\n\r:«»"):
+        return None
+    q=_short_subject(query)
+    subjects=(
+        (r"(?:по\s+)?(?:работ(?:ам|ы|а|е)?|выполнени(?:я|ю|е)(?:\s+работ)?|исполнени(?:я|ю|е))", "срок выполнения работ"),
+        (r"(?:по\s+)?монтаж(?:а|у|е)?", "срок монтажа"),
+        (r"(?:по\s+)?(?:оплат(?:а|ы|е|у)|платеж(?:а|ей|ам|и|у))", "срок оплаты"),
+        (r"(?:по\s+)?(?:аванс(?:а|у|е)?|предоплат(?:а|ы|е|у))", "срок оплаты аванса"),
+        (r"(?:по\s+)?начал(?:а|о|у)(?:\s+работ)?", "срок начала работ"),
+        (r"(?:по\s+)?(?:окончани|завершени|сдач)(?:я|е|ю|и|а)(?:\s+работ)?", "срок окончания работ"),
+        (r"(?:по\s+)?действи(?:я|ю|е)(?:\s+договора)?", "срок действия договора"),
+        (r"(?:по\s+)?банковск(?:ой|ая)\s+гаранти(?:и|я)", "срок банковской гарантии"),
+    )
+    for pattern,canon in subjects:
+        if re.fullmatch(pattern,q):
+            req=request(canon+" по договору")
+            if req and canon=="срок оплаты":
+                req["defaulted_payment"]=True
+            return req
+    return None
 
 
 def readout(graph, *, request_data=None, selected_doc=None):
@@ -664,6 +725,20 @@ def readout(graph, *, request_data=None, selected_doc=None):
             answer+="\n"+_quote(groups)
         return _clarify(answer,_sources(amend,cited,unsafe=not _complete(amend)))
     groups=_candidate_rows(doc,req)
+    # If a general schedule question has no literal duration, an explicit
+    # completion date is still the nearest supported answer.
+    if req.get("defaulted_payment") and req["topic"]=="payment" and not req.get("qualifier"):
+        # A generic conversational payment question is about remuneration for
+        # the contract subject, not the contractor's incidental insurance bill.
+        # If no direct work-payment condition exists, preserve ambiguity.
+        performed=_candidate_rows(doc,dict(req,qualifier="performed"))
+        main=[rows for rows in groups if re.search(
+            r"\b(?:оплат\w*|расчет\w*|платеж\w*)\s+(?:за\s+)?(?:(?:фактически\s+)?выполненн\w*\s+)?(?:работ\w*|услуг\w*|поставленн\w*\s+товар\w*)\b"
+            r"|\b(?:после|с\s+даты|с\s+момента)\s+(?:подписан\w*\s+акт\w*|приемк\w*\s+(?:работ\w*|услуг\w*|товар\w*))\b",
+            norm(" ".join(row["text"] for row in rows)))]
+        groups=performed or main or groups
+    if not groups and req.get("defaulted_work"):
+        groups=_candidate_rows(doc,dict(req,topic="end"))
     if not groups:
         return _clarify("Однозначное условие по запросу в договоре не найдено. Уточните пункт или вид обязательства.")
     incomplete=not _complete(doc)
@@ -682,8 +757,44 @@ def readout(graph, *, request_data=None, selected_doc=None):
              ("Найдено "+str(len(groups))+" разных условий о неустойке. Уточните вид нарушения." if req["topic"]=="penalty" else
               "Найдены несколько относящихся к вопросу условий. Уточните пункт или обязательство.") if len(groups)>1 else
              "В договоре указано следующее; наступление обязательства или расчёт по нему не определены.")
-        return _clarify(why+"\n"+_quote(chosen),sources)
+        result=_clarify(why+"\n"+_quote(chosen),sources)
+        if len(groups)>1 and not incomplete and not req["interpret"]:
+            prompts={
+                "payment":"Найдено несколько сроков оплаты. Уточните вид платежа.",
+                "duration":"В договоре несколько сроков выполнения. Уточните этап или вид работ.",
+                "execution":"В договоре несколько сроков выполнения. Уточните этап или вид работ.",
+                "notice":"Есть разные сроки уведомления. Уточните, о чём уведомлять.",
+                "general":"Уточните, какой срок нужен: выполнения, оплаты или другой.",
+                "penalty":why,
+            }
+            result["summary"]=prompts.get(req["topic"],"Найдено несколько условий. Уточните, какое имеется в виду.")
+            if sources and sources[0].get("provisional"):
+                result["summary"]+=" По распознанному тексту."
+        return result
     note=" По автоматически прочитанному тексту; сверьте оригинал." if sources and sources[0].get("provisional") else ""
     lead = ("Если речь о сроке выполнения работ, в договоре указано:\n"
             if req.get("defaulted_work") else "В договоре указано:\n")
-    return dict(kind="answer",answer=lead+_quote(chosen)+note,sources=sources)
+    # The literal clause stays inspectable; chat displays only its substance.
+    short=" ".join(r["text"] for r in chosen[0]).strip()
+    short=re.sub(r"^\s*\d+(?:\.\d+)+\.?\s*", "", short)
+    if short:
+        short=short[0].upper()+short[1:].rstrip(";")
+        if not short.endswith((".", "!", "?")):
+            short+="."
+    if len(short)<=240 and short:
+        if sources and sources[0].get("provisional"):
+            short+=" По распознанному тексту."
+    else:
+        # For a long unique clause present the exact single duration, but
+        # keep all triggers/conditions in the expandable original clause.
+        labels={"payment":"Срок оплаты","duration":"Срок выполнения","execution":"Срок выполнения",
+                "notice":"Срок уведомления","guarantee":"Срок предоставления гарантии",
+                "guarantee_validity":"Срок действия гарантии","validity":"Срок действия договора"}
+        spans=list(_DURATION.finditer(short))
+        if len(spans)==1 and req["topic"] in labels:
+            short=labels[req["topic"]]+": "+spans[0].group()+". Условия отсчёта — в источнике."
+            if sources and sources[0].get("provisional"):
+                short+=" По распознанному тексту."
+        else:
+            short=None
+    return dict(kind="answer",answer=lead+_quote(chosen)+note,sources=sources,summary=short)

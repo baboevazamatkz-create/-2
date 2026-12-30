@@ -40,6 +40,7 @@ test('Хандыга · условное согласие, тот же файл 
   await page.reload()
   await ask(page, 'Кто должен подписать этот акт?')
   await expect(page.locator('.reply-body').last()).toContainText('Примеров')
+  await page.getByTestId('chat-turn').last().locator('.chat-details summary').click()
   await expect(page.getByTestId('chat-turn').last().locator('.source').first()).toContainText('Приказ')
   await page.keyboard.press('Escape')
   await ask(page, 'Какой у нас аванс по этому объекту?')
